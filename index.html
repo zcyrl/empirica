@@ -47,10 +47,23 @@
 <!-- DYNAMIC ISLAND FLOATING NAVIGATION -->
 <header class="dynamic-island-header">
   <div class="dynamic-island">
-    <a class="brand" href="#top" aria-label="Empirica Home">
-      <svg width="28" height="28"><use href="#logo"/></svg>
-      <span>Empirica</span>
-    </a>
+    <div class="brand-group" style="display:flex;align-items:center;gap:10px;">
+      <a class="brand" href="#top" aria-label="Empirica Home">
+        <svg width="28" height="28"><use href="#logo"/></svg>
+        <span>Empirica</span>
+      </a>
+
+      <!-- Theme Switcher next to branding like Paper Sync -->
+      <div class="theme">
+        <button id="themeBtn" class="icon" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" title="Switch theme">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+        </button>
+        <div id="themeMenu" class="theme-menu" role="menu"></div>
+      </div>
+    </div>
 
     <nav class="island-nav" aria-label="Main Navigation">
       <a href="#paths" data-tab="igcse">IGCSE</a>
@@ -61,17 +74,6 @@
     </nav>
 
     <div class="actions">
-      <!-- Half-circle Theme Switcher with Distinct Swatches -->
-      <div class="theme">
-        <button id="themeBtn" class="icon" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" title="Switch theme">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="9"/>
-            <path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>
-          </svg>
-        </button>
-        <div id="themeMenu" class="theme-menu" role="menu"></div>
-      </div>
-
       <a class="link" href="/login" data-login>Log in</a>
       <a class="btn" href="/register" data-signup>Sign up</a>
     </div>

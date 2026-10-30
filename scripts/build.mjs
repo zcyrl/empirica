@@ -28,6 +28,16 @@ writeFileSync(
 `,
 )
 
+writeFileSync(
+  join(dist, '_redirects'),
+  `/login    /app/login    302
+/signup   /app/signup   302
+/register /app/signup   302
+/feedback /app/feedback 302
+/profile  /app/profile  302
+`,
+)
+
 // 2. React SPA build output → dist/app
 const appDist = join(root, 'app', 'dist')
 if (!existsSync(appDist)) {

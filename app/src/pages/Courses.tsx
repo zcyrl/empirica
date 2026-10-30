@@ -132,16 +132,25 @@ export default function Courses() {
             >
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <div
-                    className={cn(
-                      'bg-accent/10 text-accent group-hover:bg-accent group-hover:text-bg flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors',
-                      c.enrolled && 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
-                    )}
-                  >
-                    <GraduationCap size={18} />
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-border bg-accent/10 overflow-hidden shadow-xs">
+                      {c.teacherAvatarUrl ? (
+                        <img src={c.teacherAvatarUrl} alt={c.teacherName} className="h-full w-full object-cover" />
+                      ) : (
+                        <GraduationCap size={16} className="text-accent" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-ui text-[12px] font-semibold text-text leading-tight truncate">
+                        {c.teacherName}
+                      </p>
+                      <p className="font-ui text-[10.5px] text-muted truncate">
+                        {c.teacherTitle || `${c.subject} · ${c.level}`}
+                      </p>
+                    </div>
                   </div>
                   {c.enrolled && (
-                    <span className="font-ui inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    <span className="font-ui shrink-0 inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
                       <Check size={11} /> Enrolled
                     </span>
                   )}
@@ -152,7 +161,7 @@ export default function Courses() {
                     {c.name}
                   </h3>
                   <p className="font-ui mt-0.5 text-[11.5px] text-muted">
-                    {c.lessonCount} lesson{c.lessonCount === 1 ? '' : 's'} · {c.teacherName}
+                    {c.lessonCount} lesson{c.lessonCount === 1 ? '' : 's'} · {c.level}
                   </p>
                   {c.description && (
                     <p className="font-ui mt-1.5 line-clamp-2 text-[12px] leading-snug text-muted">

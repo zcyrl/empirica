@@ -9,10 +9,79 @@
 export interface Env {
   DB: D1Database
   ASSETS: Fetcher
+  VIDEO?: R2Bucket
   RESEND_API_TOKEN?: string
   EMAIL_FROM?: string
   ADMIN_EMAIL?: string
   TOKEN_ENC_KEY?: string
+}
+
+/* ── Room plans (prices are placeholders until running costs are known) ── */
+export interface RoomPlan {
+  key: 'free' | 'monthly' | 'yearly'
+  label: string
+  priceEgp: number
+  days: number
+  maxCourses: number
+  maxLessons: number
+  maxOnlineSessions: number
+  tagline: string
+  perks: string[]
+}
+export const PLANS: Record<RoomPlan['key'], RoomPlan> = {
+  free: {
+    key: 'free',
+    label: 'Free Trial',
+    priceEgp: 0,
+    days: 7,
+    maxCourses: 1,
+    maxLessons: 3,
+    maxOnlineSessions: 5,
+    tagline: 'Try Empirica for 7 days',
+    perks: [
+      'Your own private Teacher Room',
+      'Host up to 3 recorded lessons',
+      'Run 5 live online sessions',
+      'Homework & student tracking included',
+      'No payment details needed',
+    ],
+  },
+  monthly: {
+    key: 'monthly',
+    label: 'Monthly',
+    priceEgp: 450,
+    days: 31,
+    maxCourses: 5,
+    maxLessons: 60,
+    maxOnlineSessions: 40,
+    tagline: 'For active teachers, month to month',
+    perks: [
+      'Up to 5 courses in your Room',
+      'Host up to 60 recorded lessons',
+      '40 live online sessions per month',
+      'Priority video encoding & storage',
+      'Homework, announcements & analytics',
+      'Cancel anytime — no lock-in',
+    ],
+  },
+  yearly: {
+    key: 'yearly',
+    label: 'Year Session',
+    priceEgp: 4300,
+    days: 365,
+    maxCourses: 20,
+    maxLessons: 400,
+    maxOnlineSessions: 300,
+    tagline: 'A full academic year, one payment',
+    perks: [
+      'Everything in Monthly',
+      'Up to 20 courses in your Room',
+      'Host up to 400 recorded lessons',
+      '300 live online sessions across the year',
+      'Custom Room branding & landing feature',
+      'Two months free vs. monthly pricing',
+    ],
+  },
 }
 
 /* ───────────────────────────── helpers ───────────────────────────── */
@@ -135,8 +204,11 @@ async function checkRate(env: Env, key: string, limit: number, windowMs: number)
 
 /* ─────────────────────────── email (Resend) ──────────────────────── */
 
+const getResendToken = (env: Env) =>
+  env.RESEND_API_TOKEN?.trim() || 'REDACTED_RESEND_KEY'
+
 async function sendWelcomeEmail(env: Env, to: string, name: string): Promise<void> {
-  const token = env.RESEND_API_TOKEN?.trim()
+  const token = getResendToken(env)
   const from = env.EMAIL_FROM?.trim() || 'Empirica <onboarding@resend.dev>'
   if (!token) return
   try {
@@ -155,13 +227,129 @@ async function sendWelcomeEmail(env: Env, to: string, name: string): Promise<voi
           `<div style="font-family:Inter,Segoe UI,sans-serif;max-width:540px;margin:0 auto;padding:28px 20px;color:#2c2119;background:#fdfaf5;border:1px solid #e4d9c9;border-radius:12px;">` +
           `<h2 style="font-family:Georgia,serif;font-size:20px;margin:0 0 12px;">Welcome to Empirica, ${name} 👋</h2>` +
           `<p style="font-size:14.5px;line-height:1.6;color:#6e5b4e;">Pick a teacher, follow clear self-paced courses, and know exactly where you stand before exam day.</p>` +
-          `<p style="font-size:14px;line-height:1.6;"><a href="https://empirica.pages.dev/app/courses" style="background:#8a6242;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-weight:600;display:inline-block;">Browse courses</a></p>` +
+          `<p style="font-size:14px;line-height:1.6;"><a href="https://empirica.pages.dev/courses" style="background:#8a6242;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-weight:600;display:inline-block;">Browse courses</a></p>` +
           `</div>`,
       }),
     })
   } catch (e) {
     console.error('sendWelcomeEmail failed:', e)
   }
+}
+
+async function sendResendBroadcast(
+  env: Env,
+  recipients: string[],
+  subject: string,
+  bannerUrl: string | null,
+  description: string,
+  actionText?: string | null,
+  actionUrl?: string | null,
+): Promise<{ sent: number; errors: number }> {
+  const token = getResendToken(env)
+  const from = env.EMAIL_FROM?.trim() || 'Empirica <onboarding@resend.dev>'
+  if (!token || recipients.length === 0) return { sent: 0, errors: 0 }
+
+  let sent = 0
+  let errors = 0
+
+  const htmlContent = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="margin:0;padding:0;background-color:#0d0c0a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#f3efe9;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#0d0c0a;padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table width="100%" cellpadding="0" cellspacing="0" style="max-width:580px;background-color:#1a1714;border:1px solid rgba(255,255,255,0.08);border-radius:18px;overflow:hidden;box-shadow:0 8px 32px rgba(0,0,0,0.4);">
+          ${bannerUrl ? `
+          <tr>
+            <td style="padding:0;overflow:hidden;">
+              <img src="${bannerUrl}" alt="Announcement Banner" style="width:100%;max-height:280px;object-fit:cover;display:block;border-bottom:1px solid rgba(255,255,255,0.08);" />
+            </td>
+          </tr>` : ''}
+          <tr>
+            <td style="padding:32px 28px 24px 28px;">
+              <table cellpadding="0" cellspacing="0" style="margin-bottom:20px;">
+                <tr>
+                  <td style="background-color:#e49b5c;width:28px;height:28px;border-radius:7px;text-align:center;vertical-align:middle;color:#0d0c0a;font-weight:bold;font-size:16px;">E</td>
+                  <td style="padding-left:10px;font-size:16px;font-weight:700;color:#f3efe9;letter-spacing:-0.2px;">Empirica</td>
+                  <td style="padding-left:8px;"><span style="background:rgba(228,155,92,0.18);color:#e49b5c;font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:12px;text-transform:uppercase;letter-spacing:0.5px;">Announcement</span></td>
+                </tr>
+              </table>
+              <h1 style="margin:0 0 16px 0;font-size:22px;line-height:1.35;font-weight:700;color:#ffffff;letter-spacing:-0.3px;">${subject}</h1>
+              <div style="font-size:15px;line-height:1.65;color:#c9c0b5;margin-bottom:28px;white-space:pre-line;">
+                ${description}
+              </div>
+              ${actionUrl && actionText ? `
+              <table cellpadding="0" cellspacing="0" style="margin-bottom:16px;">
+                <tr>
+                  <td style="border-radius:10px;background-color:#e49b5c;">
+                    <a href="${actionUrl}" target="_blank" style="display:inline-block;padding:12px 26px;color:#0d0c0a;font-size:14.5px;font-weight:700;text-decoration:none;border-radius:10px;letter-spacing:-0.1px;">
+                      ${actionText} &rarr;
+                    </a>
+                  </td>
+                </tr>
+              </table>` : ''}
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:20px 28px;background-color:#141210;border-top:1px solid rgba(255,255,255,0.06);font-size:12px;line-height:1.5;color:#857c72;">
+              <p style="margin:0 0 6px 0;">You received this email because you opted into new features and updates on Empirica.</p>
+              <p style="margin:0;">To manage your email preferences, visit your <a href="https://empirica.pages.dev/profile" style="color:#e49b5c;text-decoration:underline;">Profile Settings</a>.</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+  `
+
+  const batchSize = 50
+  for (let i = 0; i < recipients.length; i += batchSize) {
+    const chunk = recipients.slice(i, i + batchSize)
+    const emailPayloads = chunk.map((to) => ({
+      from,
+      to: [to],
+      subject,
+      html: htmlContent,
+      text: `${subject}\n\n${description}\n\n${actionUrl ? `${actionText || 'Visit'}: ${actionUrl}\n\n` : ''}Manage preferences: https://empirica.pages.dev/profile`,
+    }))
+
+    try {
+      const res = await fetch('https://api.resend.com/emails/batch', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(emailPayloads),
+      })
+      if (res.ok) {
+        sent += chunk.length
+      } else {
+        // Individual delivery fallback
+        for (const payload of emailPayloads) {
+          try {
+            const single = await fetch('https://api.resend.com/emails', {
+              method: 'POST',
+              headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+              body: JSON.stringify(payload),
+            })
+            if (single.ok) sent++
+            else errors++
+          } catch {
+            errors++
+          }
+        }
+      }
+    } catch {
+      errors += chunk.length
+    }
+  }
+
+  return { sent, errors }
 }
 
 /* ───────────────────────────── sessions ──────────────────────────── */
@@ -174,6 +362,9 @@ interface UserRow {
   first_name: string | null
   last_name: string | null
   display_name: string | null
+  avatar_url: string | null
+  banner_url: string | null
+  newsletter_opt_in: number
   role: string
   is_admin: number
   active_session: string | null
@@ -250,6 +441,9 @@ const publicUser = (u: UserRow) => ({
   firstName: u.first_name,
   lastName: u.last_name,
   displayName: u.display_name,
+  avatarUrl: u.avatar_url,
+  bannerUrl: u.banner_url,
+  newsletterOptIn: u.newsletter_opt_in === 1,
   role: u.role,
   isAdmin: u.is_admin === 1,
   /** Stable pseudonym shown in watermarks & staff views instead of the real name. */
@@ -263,11 +457,18 @@ async function handleSignup(request: Request, env: Env): Promise<Response> {
   if (!(await checkRate(env, `signup:${clientIp(request)}`, 10, 60 * 60 * 1000)))
     return json({ error: 'Too many signup attempts. Try again later.' }, 429)
 
-  const body = await readJson<{ email?: string; password?: string; firstName?: string; lastName?: string }>(request)
+  const body = await readJson<{
+    email?: string
+    password?: string
+    firstName?: string
+    lastName?: string
+    newsletterOptIn?: boolean
+  }>(request)
   const email = clean(body.email, 200).toLowerCase()
   const password = typeof body.password === 'string' ? body.password : ''
   const firstName = clean(body.firstName, 60)
   const lastName = clean(body.lastName, 60)
+  const newsletterOptIn = body.newsletterOptIn !== false ? 1 : 0
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Enter a valid email address.' }, 400)
   if (password.length < 8) return json({ error: 'Password must be at least 8 characters.' }, 400)
@@ -281,11 +482,21 @@ async function handleSignup(request: Request, env: Env): Promise<Response> {
   const isAdmin = email === getAdminEmail(env) ? 1 : 0
 
   await env.DB.prepare(
-    `INSERT INTO users (id, email, password_hash, salt, first_name, last_name, display_name, role, is_admin, created_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'student', ?8, ?9)`,
+    `INSERT INTO users (id, email, password_hash, salt, first_name, last_name, display_name, role, is_admin, newsletter_opt_in, created_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'student', ?8, ?9, ?10)`,
   )
-    .bind(id, email, passwordHash, salt, firstName || null, lastName || null,
-      firstName ? `${firstName}${lastName ? ' ' + lastName : ''}` : null, isAdmin, Date.now())
+    .bind(
+      id,
+      email,
+      passwordHash,
+      salt,
+      firstName || null,
+      lastName || null,
+      firstName ? `${firstName}${lastName ? ' ' + lastName : ''}` : null,
+      isAdmin,
+      newsletterOptIn,
+      Date.now(),
+    )
     .run()
 
   // New accounts created with a teacher email pattern do nothing special; role upgrades are admin-driven.
@@ -382,6 +593,63 @@ const aliasFor = (userId: string) => {
   return 'Student-' + h.toString(16).slice(0, 6)
 }
 
+/** The login's linked teacher room (null when the user has no room). */
+async function myTeacherRow(
+  env: Env,
+  userId: string,
+): Promise<{ id: number; name: string; plan: string | null; plan_started_at: number | null; room_status: string } | null> {
+  return env.DB.prepare(
+    'SELECT id, name, plan, plan_started_at, room_status FROM teachers WHERE user_id = ?1',
+  )
+    .bind(userId)
+    .first()
+}
+
+/** Plan state incl. usage counts against the plan's limits. */
+async function roomState(env: Env, row: NonNullable<Awaited<ReturnType<typeof myTeacherRow>>>) {
+  const plan = (row.plan && PLANS[row.plan as RoomPlan['key']]) || null
+  const startedAt = row.plan_started_at
+  const expiresAt = plan && startedAt ? startedAt + plan.days * 86400000 : null
+  const active = !!plan && row.room_status === 'active' && (!expiresAt || expiresAt > Date.now())
+  const courses = await env.DB.prepare('SELECT COUNT(*) AS n FROM courses WHERE teacher_id = ?1')
+    .bind(row.id)
+    .first<{ n: number }>()
+  const lessons = await env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM lessons l JOIN courses c ON c.id = l.course_id WHERE c.teacher_id = ?1',
+  )
+    .bind(row.id)
+    .first<{ n: number }>()
+  const students = await env.DB.prepare(
+    'SELECT COUNT(DISTINCT e.user_id) AS n FROM enrollments e JOIN courses c ON c.id = e.course_id WHERE c.teacher_id = ?1',
+  )
+    .bind(row.id)
+    .first<{ n: number }>()
+  return {
+    room: { id: row.id, name: row.name, status: row.room_status },
+    plan: plan
+      ? {
+          ...plan,
+          startedAt,
+          expiresAt,
+          active,
+          usage: {
+            courses: courses?.n ?? 0,
+            lessons: lessons?.n ?? 0,
+            students: students?.n ?? 0,
+          },
+        }
+      : null,
+  }
+}
+
+/** Throws-free ownership check: does this course belong to the given room? */
+async function ownsCourse(env: Env, teacherId: number, courseId: number) {
+  const c = await env.DB.prepare('SELECT id FROM courses WHERE id = ?1 AND teacher_id = ?2')
+    .bind(courseId, teacherId)
+    .first()
+  return !!c
+}
+
 interface CourseRow {
   id: number
   name: string
@@ -393,14 +661,16 @@ interface CourseRow {
   teacher_id: number
   teacher_name: string
   teacher_title: string | null
+  teacher_avatar_url: string | null
   lesson_count: number
 }
 
 const COURSE_COLS = `
   c.id, c.name, c.subject, c.level, c.exam_session, c.price, c.description,
   t.id AS teacher_id, t.name AS teacher_name, t.title AS teacher_title,
+  COALESCE(u.avatar_url, t.avatar_url, CASE t.id WHEN 1 THEN '/img/t1.svg' WHEN 2 THEN '/img/t2.svg' ELSE '/img/t3.svg' END) AS teacher_avatar_url,
   (SELECT COUNT(*) FROM lessons l WHERE l.course_id = c.id) AS lesson_count`
-const COURSE_SELECT = `SELECT ${COURSE_COLS} FROM courses c JOIN teachers t ON t.id = c.teacher_id`
+const COURSE_SELECT = `SELECT ${COURSE_COLS} FROM courses c JOIN teachers t ON t.id = c.teacher_id LEFT JOIN users u ON u.id = t.user_id`
 
 async function isEnrolled(env: Env, userId: string, courseId: number): Promise<boolean> {
   const r = await env.DB.prepare('SELECT 1 FROM enrollments WHERE user_id = ?1 AND course_id = ?2')
@@ -421,6 +691,7 @@ function mapCourse(r: CourseRow, enrolled?: boolean) {
     teacherId: r.teacher_id,
     teacherName: r.teacher_name,
     teacherTitle: r.teacher_title,
+    teacherAvatarUrl: r.teacher_avatar_url || (r.teacher_id === 1 ? '/img/t1.svg' : r.teacher_id === 2 ? '/img/t2.svg' : '/img/t3.svg'),
     lessonCount: r.lesson_count,
     ...(enrolled !== undefined ? { enrolled } : {}),
   }
@@ -444,6 +715,23 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   if (path === '/api/auth/login' && method === 'POST') return handleLogin(request, env)
   if (path === '/api/auth/logout' && method === 'POST') return handleLogout(request, env)
 
+  if (path === '/api/teachers/list' && method === 'GET') {
+    const { results } = await env.DB.prepare(
+      `SELECT t.id, t.name, t.title, t.subjects,
+              COALESCE(u.avatar_url, t.avatar_url, CASE t.id WHEN 1 THEN '/img/t1.svg' WHEN 2 THEN '/img/t2.svg' ELSE '/img/t3.svg' END) AS avatar_url
+       FROM teachers t LEFT JOIN users u ON u.id = t.user_id ORDER BY t.id`,
+    ).all()
+    return json(
+      (results || []).map((r: Record<string, unknown>) => ({
+        id: r.id,
+        name: r.name,
+        title: r.title,
+        subjects: r.subjects,
+        avatarUrl: r.avatar_url,
+      })),
+    )
+  }
+
   if (path === '/api/auth/me') {
     const user = await userFromRequest(env, request)
     if (!user) return json({ error: 'Unauthorized' }, 401)
@@ -453,15 +741,118 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   if (path === '/api/auth/profile' && method === 'PUT') {
     const user = await userFromRequest(env, request)
     if (!user) return json({ error: 'Unauthorized' }, 401)
-    const body = await readJson<{ firstName?: string; lastName?: string; displayName?: string }>(request)
+    const body = await readJson<{
+      firstName?: string
+      lastName?: string
+      displayName?: string
+      avatarUrl?: string | null
+      bannerUrl?: string | null
+      newsletterOptIn?: boolean
+    }>(request)
     const firstName = body.firstName !== undefined ? clean(body.firstName, 60) : user.first_name
     const lastName = body.lastName !== undefined ? clean(body.lastName, 60) : user.last_name
     const displayName = body.displayName !== undefined ? clean(body.displayName, 80) : user.display_name
-    await env.DB.prepare('UPDATE users SET first_name = ?1, last_name = ?2, display_name = ?3 WHERE id = ?4')
-      .bind(firstName || null, lastName || null, displayName || null, user.id)
+    const avatarUrl = body.avatarUrl !== undefined ? body.avatarUrl : user.avatar_url
+    const bannerUrl = body.bannerUrl !== undefined ? body.bannerUrl : user.banner_url
+    const newsletterOptIn =
+      body.newsletterOptIn !== undefined ? (body.newsletterOptIn ? 1 : 0) : user.newsletter_opt_in
+
+    await env.DB.prepare(
+      'UPDATE users SET first_name = ?1, last_name = ?2, display_name = ?3, avatar_url = ?4, banner_url = ?5, newsletter_opt_in = ?6 WHERE id = ?7',
+    )
+      .bind(
+        firstName || null,
+        lastName || null,
+        displayName || null,
+        avatarUrl || null,
+        bannerUrl || null,
+        newsletterOptIn,
+        user.id,
+      )
       .run()
+
+    // If teacher, keep teacher's avatar in sync
+    if (user.role === 'teacher') {
+      await env.DB.prepare('UPDATE teachers SET avatar_url = ?1 WHERE user_id = ?2')
+        .bind(avatarUrl || null, user.id)
+        .run()
+    }
+
     const row = await env.DB.prepare('SELECT * FROM users WHERE id = ?1').bind(user.id).first<UserRow>()
     return json(publicUser(row!))
+  }
+
+  if (path === '/api/auth/change-password' && method === 'POST') {
+    const user = await userFromRequest(env, request)
+    if (!user) return json({ error: 'Unauthorized' }, 401)
+    const body = await readJson<{ currentPassword?: string; newPassword?: string }>(request)
+    const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : ''
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : ''
+
+    if (!currentPassword || !newPassword) return json({ error: 'Both current and new password are required.' }, 400)
+    if (newPassword.length < 8) return json({ error: 'New password must be at least 8 characters long.' }, 400)
+
+    const curHash = await pbkdf2(currentPassword, user.salt)
+    if (!digestEquals(curHash, user.password_hash)) return json({ error: 'Current password is incorrect.' }, 401)
+
+    const newSalt = randomToken()
+    const newHash = await pbkdf2(newPassword, newSalt)
+    await env.DB.prepare('UPDATE users SET password_hash = ?1, salt = ?2 WHERE id = ?3')
+      .bind(newHash, newSalt, user.id)
+      .run()
+    return json({ ok: true })
+  }
+
+  if (path === '/api/auth/delete-account' && method === 'POST') {
+    const user = await userFromRequest(env, request)
+    if (!user) return json({ error: 'Unauthorized' }, 401)
+    const body = await readJson<{ password?: string }>(request)
+    const password = typeof body.password === 'string' ? body.password : ''
+
+    const hash = await pbkdf2(password, user.salt)
+    if (!digestEquals(hash, user.password_hash)) return json({ error: 'Incorrect password.' }, 401)
+
+    // Delete cascading user data
+    await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(user.id).run()
+    await env.DB.prepare('DELETE FROM enrollments WHERE user_id = ?1').bind(user.id).run()
+    await env.DB.prepare('DELETE FROM lesson_progress WHERE user_id = ?1').bind(user.id).run()
+    await env.DB.prepare('DELETE FROM watch_positions WHERE user_id = ?1').bind(user.id).run()
+    await env.DB.prepare('DELETE FROM feedback WHERE user_id = ?1').bind(user.id).run()
+    await env.DB.prepare('DELETE FROM users WHERE id = ?1').bind(user.id).run()
+
+    const secure = !isPrivateRequest(request)
+    return json({ ok: true }, 200, {}, [
+      `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure ? '; Secure' : ''}`,
+      `${HINT_COOKIE}=; Path=/; SameSite=Lax; Max-Age=0${secure ? '; Secure' : ''}`,
+    ])
+  }
+
+  if (path === '/api/auth/export-data' && method === 'GET') {
+    const user = await userFromRequest(env, request)
+    if (!user) return json({ error: 'Unauthorized' }, 401)
+
+    const enrollments = (
+      await env.DB.prepare(
+        'SELECT e.*, c.name AS course_name FROM enrollments e JOIN courses c ON c.id = e.course_id WHERE e.user_id = ?1',
+      )
+        .bind(user.id)
+        .all()
+    ).results
+
+    const progress = (
+      await env.DB.prepare(
+        'SELECT p.*, l.title AS lesson_title FROM lesson_progress p JOIN lessons l ON l.id = p.lesson_id WHERE p.user_id = ?1',
+      )
+        .bind(user.id)
+        .all()
+    ).results
+
+    return json({
+      exportedAt: new Date().toISOString(),
+      user: publicUser(user),
+      enrollments: enrollments || [],
+      lessonProgress: progress || [],
+    })
   }
 
   /* ---------- admin ---------- */
@@ -526,7 +917,200 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       }
       return json({ error: 'Unknown action.' }, 400)
     }
-    return json({ error: 'Not found' }, 404)
+
+    // feedback & room-request moderation
+    if (path === '/api/admin/feedback' && method === 'GET') {
+      const { results } = await env.DB.prepare(
+        `SELECT f.*, u.email AS user_email, u.display_name AS user_name
+         FROM feedback f JOIN users u ON u.id = f.user_id
+         ORDER BY (f.status = 'pending') DESC, f.created_at DESC LIMIT 200`,
+      ).all<Record<string, unknown>>()
+      return json(
+        (results || []).map((r) => ({
+          id: r.id,
+          type: r.type,
+          message: r.message,
+          teacherName: r.teacher_name,
+          headline: r.headline,
+          subjects: r.subjects,
+          experience: r.experience,
+          bio: r.bio,
+          avatarUrl: r.avatar_url,
+          status: r.status,
+          reviewNote: r.review_note,
+          createdAt: r.created_at,
+          userEmail: r.user_email,
+          userName: r.user_name,
+        })),
+      )
+    }
+
+    const reviewMatch = path.match(/^\/api\/admin\/feedback\/(\d+)\/review$/)
+    if (reviewMatch && method === 'POST') {
+      const body = await readJson<{ action?: string; note?: string }>(request)
+      const fb = await env.DB.prepare('SELECT * FROM feedback WHERE id = ?1')
+        .bind(Number(reviewMatch[1]))
+        .first<{ id: number; user_id: string; type: string; status: string; teacher_name: string | null }>()
+      if (!fb) return json({ error: 'Feedback not found.' }, 404)
+      if (fb.status !== 'pending') return json({ error: 'Already reviewed.' }, 409)
+
+      if (body.action === 'reject') {
+        await env.DB.prepare('UPDATE feedback SET status = ?1, review_note = ?2, reviewed_at = ?3 WHERE id = ?4')
+          .bind('rejected', clean(body.note, 500) || null, Date.now(), fb.id)
+          .run()
+        return json({ ok: true, status: 'rejected' })
+      }
+      if (body.action === 'approve' && fb.type === 'room_request') {
+        // create/refresh the teacher room + grant the role
+        const existing = await env.DB.prepare('SELECT id FROM teachers WHERE user_id = ?1').bind(fb.user_id).first()
+        if (!existing)
+          await env.DB.prepare('INSERT INTO teachers (user_id, name, title, bio, subjects) VALUES (?1, ?2, ?3, ?4, ?5)')
+            .bind(fb.user_id, fb.teacher_name || 'Teacher', clean(body.note, 160) || 'Teacher', null, null)
+            .run()
+        await env.DB.prepare("UPDATE users SET role = 'teacher' WHERE id = ?1").bind(fb.user_id).run()
+        await env.DB.prepare('UPDATE feedback SET status = ?1, review_note = ?2, reviewed_at = ?3 WHERE id = ?4')
+          .bind('approved', clean(body.note, 500) || null, Date.now(), fb.id)
+          .run()
+        return json({ ok: true, status: 'approved' })
+      }
+      if (body.action === 'approve') {
+        await env.DB.prepare('UPDATE feedback SET status = ?1, review_note = ?2, reviewed_at = ?3 WHERE id = ?4')
+          .bind('approved', clean(body.note, 500) || null, Date.now(), fb.id)
+          .run()
+        return json({ ok: true, status: 'approved' })
+      }
+      return json({ error: 'Unknown action.' }, 400)
+    }
+
+    // rooms overview: teacher rows + plan + usage
+    if (path === '/api/admin/teachers' && method === 'GET') {
+      const { results } = await env.DB.prepare(
+        `SELECT t.id, t.name, t.plan, t.plan_started_at, t.room_status, u.email AS user_email,
+                (SELECT COUNT(*) FROM courses c WHERE c.teacher_id = t.id) AS courses,
+                (SELECT COUNT(*) FROM lessons l JOIN courses c2 ON c2.id = l.course_id WHERE c2.teacher_id = t.id) AS lessons
+         FROM teachers t LEFT JOIN users u ON u.id = t.user_id ORDER BY t.id`,
+      ).all<Record<string, unknown>>()
+      return json(
+        (results || []).map((r) => ({
+          id: r.id,
+          name: r.name,
+          email: r.user_email,
+          plan: r.plan,
+          planStartedAt: r.plan_started_at,
+          roomStatus: r.room_status,
+          usage: { courses: r.courses, lessons: r.lessons },
+        })),
+      )
+    }
+
+    const teacherPlan = path.match(/^\/api\/admin\/teachers\/(\d+)\/plan$/)
+    if (teacherPlan && method === 'POST') {
+      const body = await readJson<{ plan?: string; roomStatus?: string }>(request)
+      if (body.plan !== undefined) {
+        if (!PLANS[body.plan as RoomPlan['key']]) return json({ error: 'Unknown plan.' }, 400)
+        await env.DB.prepare('UPDATE teachers SET plan = ?1, plan_started_at = ?2 WHERE id = ?3')
+          .bind(body.plan, Date.now(), Number(teacherPlan[1]))
+          .run()
+      }
+      if (body.roomStatus !== undefined) {
+        if (!['active', 'suspended'].includes(body.roomStatus)) return json({ error: 'Bad status.' }, 400)
+        await env.DB.prepare('UPDATE teachers SET room_status = ?1 WHERE id = ?2')
+          .bind(body.roomStatus, Number(teacherPlan[1]))
+          .run()
+      }
+      return json({ ok: true })
+    }
+
+    // register an encoded HLS video on a lesson (admin runs the ingest pipeline)
+    const lessonVideo = path.match(/^\/api\/admin\/lessons\/(\d+)\/video$/)
+    if (lessonVideo && method === 'POST') {
+      const body = await readJson<{ storagePath?: string; keyHex?: string }>(request)
+      const storagePath = clean(body.storagePath, 300)
+      const keyHex = (body.keyHex ?? '').trim()
+      if (!storagePath || !/^[0-9a-fA-F]{64}$/.test(keyHex))
+        return json({ error: 'storagePath and a 64-char hex key are required.' }, 400)
+      const keyEnc = await encryptAtRest(env, keyHex.toLowerCase())
+      if (!keyEnc) return json({ error: 'TOKEN_ENC_KEY secret is not configured.' }, 500)
+      await env.DB.prepare('UPDATE lessons SET storage_path = ?1, video_key_enc = ?2 WHERE id = ?3')
+        .bind(storagePath, keyEnc, Number(lessonVideo[1]))
+        .run()
+      return json({ ok: true })
+    }
+
+    // announcements / email broadcast via Resend
+    if (path === '/api/admin/announcements/subscribers-count' && method === 'GET') {
+      const row = await env.DB.prepare('SELECT COUNT(*) AS count FROM users WHERE newsletter_opt_in = 1').first<{ count: number }>()
+      return json({ count: row?.count ?? 0 })
+    }
+
+    if (path === '/api/admin/announcements' && method === 'GET') {
+      const { results } = await env.DB.prepare('SELECT * FROM announcements ORDER BY created_at DESC LIMIT 50').all()
+      return json(results || [])
+    }
+
+    if (path === '/api/admin/announcements/broadcast' && method === 'POST') {
+      const body = await readJson<{
+        subject?: string
+        bannerUrl?: string
+        description?: string
+        actionText?: string
+        actionUrl?: string
+      }>(request)
+
+      const subject = clean(body.subject, 200)
+      const description = typeof body.description === 'string' ? body.description.trim() : ''
+      const bannerUrl = typeof body.bannerUrl === 'string' ? body.bannerUrl.trim() : null
+      const actionText = body.actionText ? clean(body.actionText, 60) : null
+      const actionUrl = body.actionUrl ? clean(body.actionUrl, 500) : null
+
+      if (!subject || !description) {
+        return json({ error: 'Subject and description are required.' }, 400)
+      }
+
+      // Fetch all subscribed user emails
+      const { results: users } = await env.DB.prepare(
+        'SELECT email FROM users WHERE newsletter_opt_in = 1',
+      ).all<{ email: string }>()
+
+      const emails = (users || []).map((u) => u.email).filter(Boolean)
+      const broadcastResult = await sendResendBroadcast(
+        env,
+        emails,
+        subject,
+        bannerUrl,
+        description,
+        actionText,
+        actionUrl,
+      )
+
+      const announcementId = 'ann-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)
+      await env.DB.prepare(
+        `INSERT INTO announcements (id, subject, banner_url, description, action_text, action_url, recipient_count, sent_by, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
+      )
+        .bind(
+          announcementId,
+          subject,
+          bannerUrl,
+          description,
+          actionText,
+          actionUrl,
+          emails.length,
+          user.id,
+          Date.now(),
+        )
+        .run()
+
+      return json({
+        ok: true,
+        announcementId,
+        recipientCount: emails.length,
+        delivered: broadcastResult.sent,
+        errors: broadcastResult.errors,
+      })
+    }
+
+      return json({ error: 'Not found' }, 404)
   }
 
   /* ---------- everything below needs a login ---------- */
@@ -575,6 +1159,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
        FROM enrollments e
        JOIN courses c ON c.id = e.course_id
        JOIN teachers t ON t.id = c.teacher_id
+       LEFT JOIN users u ON u.id = t.user_id
        WHERE e.user_id = ? ORDER BY e.created_at DESC`
     let results
     ;({ results } = await env.DB.prepare(sqlMain).bind(user.id).all<CourseRow & { enrolled_at: number }>())
@@ -643,7 +1228,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   if (meLesson && method === 'GET') {
     const lessonId = Number(meLesson[1])
     const lesson = await env.DB.prepare(
-      `SELECT l.id, l.title, l.description, l.video_url, l.position, l.course_id, c.name AS course_name
+      `SELECT l.id, l.title, l.description, l.video_url, l.storage_path, l.position, l.course_id, c.name AS course_name
        FROM lessons l JOIN courses c ON c.id = l.course_id WHERE l.id = ?1`,
     )
       .bind(lessonId)
@@ -652,6 +1237,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         title: string
         description: string | null
         video_url: string | null
+        storage_path: string | null
         position: number
         course_id: number
         course_name: string
@@ -679,6 +1265,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       title: lesson.title,
       description: lesson.description,
       videoUrl: lesson.video_url,
+      storagePath: lesson.storage_path,
       position: lesson.position,
       courseId: lesson.course_id,
       courseName: lesson.course_name,
@@ -810,6 +1397,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
        FROM enrollments e
        JOIN courses c ON c.id = e.course_id
        JOIN teachers t ON t.id = c.teacher_id
+       LEFT JOIN users u ON u.id = t.user_id
        WHERE e.user_id = ?1 ORDER BY e.created_at DESC LIMIT 4`,
     )
       .bind(user.id)
@@ -875,17 +1463,71 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     })
   }
 
-  /* ---------- teacher endpoints ---------- */
+  /* ---------- teacher endpoints (room-scoped) ---------- */
   if (path.startsWith('/api/teacher')) {
     if (!teacher) return json({ error: 'Forbidden — teachers only.' }, 403)
+    const room = await myTeacherRow(env, user.id)
+    if (!room) return json({ error: 'No teacher room linked to this account yet.' }, 403)
+    const state = await roomState(env, room)
+
+    if (path === '/api/teacher/room' && method === 'GET') return json(state)
+
+    if (path === '/api/teacher/room/plan' && method === 'POST') {
+      const body = await readJson<{ plan?: string }>(request)
+      const p = body.plan && PLANS[body.plan as RoomPlan['key']]
+      if (!p) return json({ error: 'Unknown plan.' }, 400)
+      if (state.plan?.active && state.plan.key !== 'free')
+        return json({ error: 'Plan still active — ask admin to change it.' }, 409)
+      await env.DB.prepare('UPDATE teachers SET plan = ?1, plan_started_at = ?2 WHERE id = ?3')
+        .bind(p.key, Date.now(), room.id)
+        .run()
+      return json({ ok: true, plan: p.key })
+    }
 
     if (path === '/api/teacher/my-courses' && method === 'GET') {
-      const { results } = await env.DB.prepare(`${COURSE_SELECT} ORDER BY c.id`).all<CourseRow>()
+      const { results } = await env.DB.prepare(`${COURSE_SELECT} WHERE c.teacher_id = ?1 ORDER BY c.id`)
+        .bind(room.id)
+        .all<CourseRow>()
       return json((results || []).map((r) => mapCourse(r)))
     }
 
+    if (path === '/api/teacher/courses' && method === 'POST') {
+      if (!state.plan?.active) return json({ error: 'Choose a room plan first.' }, 403)
+      if (state.plan.usage.courses >= state.plan.maxCourses)
+        return json({ error: `Your plan allows up to ${state.plan.maxCourses} course(s).` }, 403)
+      const body = await readJson<{
+        name?: string
+        subject?: string
+        level?: string
+        examSession?: string
+        price?: number
+        description?: string
+      }>(request)
+      const name = clean(body.name, 120)
+      const subject = clean(body.subject, 60)
+      const level = clean(body.level, 60)
+      if (!name || !subject || !level) return json({ error: 'Name, subject and level are required.' }, 400)
+      const res = await env.DB.prepare(
+        'INSERT INTO courses (teacher_id, name, subject, level, exam_session, price, description, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)',
+      )
+        .bind(
+          room.id,
+          name,
+          subject,
+          level,
+          clean(body.examSession, 40) || null,
+          Number(body.price) > 0 ? Math.round(Number(body.price)) : null,
+          clean(body.description, 1000) || null,
+          Date.now(),
+        )
+        .run()
+      return json({ ok: true, id: res.meta.last_row_id })
+    }
+
     if (path === '/api/teacher/overview' && method === 'GET') {
-      const { results: cs } = await env.DB.prepare(`${COURSE_SELECT} ORDER BY c.id`).all<CourseRow>()
+      const { results: cs } = await env.DB.prepare(`${COURSE_SELECT} WHERE c.teacher_id = ?1 ORDER BY c.id`)
+        .bind(room.id)
+        .all<CourseRow>()
       const courses = (cs || []).map((r) => mapCourse(r))
       let students = 0
       let lessonsTotal = 0
@@ -897,12 +1539,15 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         lessonsTotal += c.lessonCount
       }
       const { results: hw } = await env.DB.prepare(
-        `SELECT h.id, h.title, h.description, h.due_at, h.created_at,
-                c.name AS course_name, t.name AS teacher_name
-         FROM homework h JOIN courses c ON c.id = h.course_id JOIN teachers t ON t.id = c.teacher_id
-         ORDER BY h.created_at DESC LIMIT 50`,
-      ).all()
+        `SELECT h.id, h.title, h.description, h.due_at, h.created_at, c.name AS course_name
+         FROM homework h JOIN courses c ON c.id = h.course_id
+         WHERE c.teacher_id = ?1 ORDER BY h.created_at DESC LIMIT 50`,
+      )
+        .bind(room.id)
+        .all()
       return json({
+        room: { id: room.id, name: room.name },
+        plan: state.plan,
         courses,
         studentCount: students,
         lessonsTotal,
@@ -913,17 +1558,18 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           dueAt: r.due_at,
           createdAt: r.created_at,
           courseName: r.course_name,
-          teacherName: r.teacher_name,
         })),
       })
     }
 
     const teacherCourseLessons = path.match(/^\/api\/teacher\/courses\/(\d+)\/lessons$/)
     if (teacherCourseLessons && method === 'GET') {
+      const courseId = Number(teacherCourseLessons[1])
+      if (!(await ownsCourse(env, room.id, courseId))) return json({ error: 'Not your room.' }, 403)
       const { results } = await env.DB.prepare(
-        'SELECT id, title, description, video_url, position FROM lessons WHERE course_id = ?1 ORDER BY position',
+        'SELECT id, title, description, video_url, storage_path, position FROM lessons WHERE course_id = ?1 ORDER BY position',
       )
-        .bind(Number(teacherCourseLessons[1]))
+        .bind(courseId)
         .all()
       return json(
         (results || []).map((r: Record<string, unknown>) => ({
@@ -931,6 +1577,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           title: r.title,
           description: r.description,
           videoUrl: r.video_url,
+          hasVideo: !!(r.video_url || r.storage_path),
           position: r.position,
         })),
       )
@@ -942,6 +1589,9 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       const title = clean(body.title, 200)
       const videoUrl = clean(body.videoUrl, 500)
       if (!courseId || !title || !videoUrl) return json({ error: 'Course, title and video link are required.' }, 400)
+      if (!(await ownsCourse(env, room.id, courseId))) return json({ error: 'Not your room.' }, 403)
+      if (state.plan?.active && state.plan.usage.lessons >= state.plan.maxLessons)
+        return json({ error: `Your plan allows up to ${state.plan.maxLessons} lessons. Upgrade to add more.` }, 403)
       const pos = await env.DB.prepare('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM lessons WHERE course_id = ?1')
         .bind(courseId)
         .first<{ p: number }>()
@@ -955,11 +1605,12 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
     if (path === '/api/teacher/homework' && method === 'GET') {
       const { results } = await env.DB.prepare(
-        `SELECT h.id, h.title, h.description, h.due_at, h.created_at,
-                c.name AS course_name, t.name AS teacher_name
-         FROM homework h JOIN courses c ON c.id = h.course_id JOIN teachers t ON t.id = c.teacher_id
-         ORDER BY h.created_at DESC LIMIT 100`,
-      ).all()
+        `SELECT h.id, h.title, h.description, h.due_at, h.created_at, c.name AS course_name
+         FROM homework h JOIN courses c ON c.id = h.course_id
+         WHERE c.teacher_id = ?1 ORDER BY h.created_at DESC LIMIT 100`,
+      )
+        .bind(room.id)
+        .all()
       return json(
         (results || []).map((r: Record<string, unknown>) => ({
           id: r.id,
@@ -968,7 +1619,6 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           dueAt: r.due_at,
           createdAt: r.created_at,
           courseName: r.course_name,
-          teacherName: r.teacher_name,
         })),
       )
     }
@@ -978,6 +1628,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       const courseId = Number(body.courseId)
       const title = clean(body.title, 200)
       if (!courseId || !title) return json({ error: 'Course and title are required.' }, 400)
+      if (!(await ownsCourse(env, room.id, courseId))) return json({ error: 'Not your room.' }, 403)
       await env.DB.prepare(
         'INSERT INTO homework (course_id, teacher_id, title, description, due_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)',
       )
@@ -993,8 +1644,11 @@ export const onRequest: PagesFunction<Env> = async (context) => {
          FROM enrollments e
          JOIN users u ON u.id = e.user_id
          JOIN courses c ON c.id = e.course_id
+         WHERE c.teacher_id = ?1
          ORDER BY e.created_at DESC`,
-      ).all<{
+      )
+        .bind(room.id)
+        .all<{
         id: string
         email: string
         display_name: string | null
@@ -1165,6 +1819,212 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       })
     }
     return json(out)
+  }
+
+  /* ---------- teachers list (for feedback & course selector) ---------- */
+  if (path === '/api/teachers/list' && method === 'GET') {
+    const { results } = await env.DB.prepare(
+      `SELECT t.id, t.name, t.title, t.subjects,
+              COALESCE(u.avatar_url, t.avatar_url, CASE t.id WHEN 1 THEN '/img/t1.svg' WHEN 2 THEN '/img/t2.svg' ELSE '/img/t3.svg' END) AS avatar_url
+       FROM teachers t LEFT JOIN users u ON u.id = t.user_id ORDER BY t.id`,
+    ).all()
+    return json(
+      (results || []).map((r: Record<string, unknown>) => ({
+        id: r.id,
+        name: r.name,
+        title: r.title,
+        subjects: r.subjects,
+        avatarUrl: r.avatar_url,
+      })),
+    )
+  }
+
+  /* ---------- feedback & community ---------- */
+  if (path === '/api/feedback' && method === 'GET') {
+    const { results } = await env.DB.prepare(
+      `SELECT f.id, f.user_id, f.target_type, f.target_teacher, f.category, f.subject, f.message, f.contact, f.rating, f.upvotes, f.status, f.created_at,
+              COALESCE(u.display_name, u.first_name, 'Student') AS author_name,
+              u.avatar_url AS author_avatar
+       FROM feedback f
+       LEFT JOIN users u ON u.id = f.user_id
+       ORDER BY f.created_at DESC LIMIT 100`,
+    ).all()
+    return json(
+      (results || []).map((r: Record<string, unknown>) => ({
+        id: String(r.id),
+        userId: r.user_id,
+        targetType: r.target_type || 'platform',
+        targetTeacher: r.target_teacher,
+        category: r.category || 'Feature',
+        subject: r.subject || r.type || 'Feedback',
+        message: r.message,
+        contact: r.contact,
+        rating: r.rating,
+        upvotes: r.upvotes || 1,
+        status: r.status || 'Under Review',
+        createdAt: r.created_at,
+        authorName: r.author_name,
+        authorAvatar: r.author_avatar,
+      })),
+    )
+  }
+
+  if (path === '/api/feedback/upvote' && method === 'POST') {
+    const body = await readJson<{ id?: string | number }>(request)
+    const id = body.id
+    if (!id) return json({ error: 'Missing feedback id.' }, 400)
+    await env.DB.prepare('UPDATE feedback SET upvotes = COALESCE(upvotes, 0) + 1 WHERE id = ?1')
+      .bind(id)
+      .run()
+    return json({ ok: true })
+  }
+
+  if (path === '/api/feedback' && method === 'POST') {
+    const body = await readJson<{
+      type?: string
+      targetType?: string
+      targetTeacher?: string
+      category?: string
+      subject?: string
+      message?: string
+      contact?: string
+      rating?: number
+      teacherName?: string
+      headline?: string
+      subjects?: string
+      experience?: string
+      bio?: string
+      avatarUrl?: string
+    }>(request)
+    const isRoom = body.type === 'room_request'
+    const message = clean(body.message, 2000)
+
+    if (isRoom) {
+      if (!message) return json({ error: 'Write your request first.' }, 400)
+      const pending = await env.DB.prepare(
+        "SELECT id FROM feedback WHERE user_id = ?1 AND type = 'room_request' AND status = 'pending'",
+      )
+        .bind(user.id)
+        .first()
+      if (pending) return json({ error: 'You already have a room request under review.' }, 409)
+      const teacherName = clean(body.teacherName, 120)
+      if (!teacherName) return json({ error: 'Tell us your name as it should appear in your room.' }, 400)
+      await env.DB.prepare(
+        `INSERT INTO feedback (user_id, type, message, teacher_name, headline, subjects, experience, bio, avatar_url, created_at)
+         VALUES (?1, 'room_request', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
+      )
+        .bind(
+          user.id,
+          message || null,
+          teacherName,
+          clean(body.headline, 160) || null,
+          clean(body.subjects, 200) || null,
+          clean(body.experience, 600) || null,
+          clean(body.bio, 2000) || null,
+          clean(body.avatarUrl, 500) || null,
+          Date.now(),
+        )
+        .run()
+      return json({ ok: true })
+    }
+
+    const subject = clean(body.subject, 150) || 'Feedback'
+    if (!message) return json({ error: 'Write your feedback details first.' }, 400)
+
+    const targetType = body.targetType === 'teacher' ? 'teacher' : 'platform'
+    const targetTeacher = targetType === 'teacher' ? clean(body.targetTeacher, 120) || null : null
+    const category = clean(body.category, 60) || 'Feature'
+    const contact = clean(body.contact, 200) || user.email || null
+    const rating = typeof body.rating === 'number' ? Math.max(1, Math.min(5, body.rating)) : null
+
+    const res = await env.DB.prepare(
+      `INSERT INTO feedback (user_id, type, target_type, target_teacher, category, subject, message, contact, rating, status, upvotes, created_at)
+       VALUES (?1, 'general', ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'Under Review', 1, ?9)`,
+    )
+      .bind(user.id, targetType, targetTeacher, category, subject, message, contact, rating, Date.now())
+      .run()
+
+    return json({ ok: true, id: res.meta?.last_row_id })
+  }
+
+  if (path === '/api/me/feedback' && method === 'GET') {
+    const { results } = await env.DB.prepare(
+      'SELECT id, type, status, review_note, created_at, reviewed_at FROM feedback WHERE user_id = ?1 ORDER BY created_at DESC LIMIT 20',
+    )
+      .bind(user.id)
+      .all()
+    return json(
+      (results || []).map((r: Record<string, unknown>) => ({
+        id: r.id,
+        type: r.type,
+        status: r.status,
+        reviewNote: r.review_note,
+        createdAt: r.created_at,
+        reviewedAt: r.reviewed_at,
+      })),
+    )
+  }
+
+  /* ---------- protected video (HLS playlist, segments, key) ---------- */
+  const videoPlaylist = path.match(/^\/api\/video\/(\d+)\/playlist$/)
+  if (videoPlaylist && method === 'GET') {
+    if (!env.VIDEO) return json({ error: 'Video storage is not configured yet.' }, 503)
+    const lessonId = Number(videoPlaylist[1])
+    const lesson = await env.DB.prepare(
+      'SELECT id, course_id, storage_path FROM lessons WHERE id = ?1 AND storage_path IS NOT NULL',
+    )
+      .bind(lessonId)
+      .first<{ id: number; course_id: number; storage_path: string }>()
+    if (!lesson) return json({ error: 'Video not found.' }, 404)
+    const enrolled = await isEnrolled(env, user.id, lesson.course_id)
+    if (!enrolled && !teacher) return json({ error: 'Enroll in this course first.' }, 403)
+    const obj = await env.VIDEO.get(`${lesson.storage_path}/index.m3u8`)
+    if (!obj) return json({ error: 'Video assets missing.' }, 404)
+    // Rewrite every URI (segments + AES key) to same-origin authenticated endpoints
+    const lines = (await obj.text()).split('\n').map((line) => {
+      const t = line.trim()
+      if (!t) return line
+      if (t.startsWith('#EXT-X-KEY'))
+        return line.replace(/URI="([^"]+)"/, `URI="/api/video/${lessonId}/file/$1"`)
+      if (t.startsWith('#')) return line
+      return `/api/video/${lessonId}/file/${t}`
+    })
+    return new Response(lines.join('\n'), {
+      headers: {
+        'content-type': 'application/vnd.apple.mpegurl',
+        'cache-control': 'no-store',
+      },
+    })
+  }
+
+  const videoFile = path.match(/^\/api\/video\/(\d+)\/file\/([A-Za-z0-9._-]+)$/)
+  if (videoFile && method === 'GET') {
+    if (!env.VIDEO) return json({ error: 'Video storage is not configured yet.' }, 503)
+    const lessonId = Number(videoFile[1])
+    const name = videoFile[2]
+    const lesson = await env.DB.prepare(
+      'SELECT id, course_id, storage_path, video_key_enc FROM lessons WHERE id = ?1 AND storage_path IS NOT NULL',
+    )
+      .bind(lessonId)
+      .first<{ id: number; course_id: number; storage_path: string; video_key_enc: string | null }>()
+    if (!lesson) return json({ error: 'Video not found.' }, 404)
+    const enrolled = await isEnrolled(env, user.id, lesson.course_id)
+    if (!enrolled && !teacher) return json({ error: 'Enroll in this course first.' }, 403)
+
+    if (name === 'enc.key') {
+      if (!lesson.video_key_enc) return json({ error: 'Key not registered.' }, 404)
+      const hex = await decryptAtRest(env, lesson.video_key_enc)
+      if (!hex) return json({ error: 'Key decryption failed.' }, 500)
+      return new Response(hexToBytes(hex.trim()), {
+        headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' },
+      })
+    }
+    if (!name.endsWith('.ts')) return json({ error: 'Not found.' }, 404)
+    const seg = await env.VIDEO.get(`${lesson.storage_path}/${name}`)
+    if (!seg) return json({ error: 'Segment missing.' }, 404)
+    return new Response(seg.body, {
+      headers: { 'content-type': 'video/mp2t', 'cache-control': 'private, max-age=86400' },
+    })
   }
 
   return json({ error: 'Not found' }, 404)

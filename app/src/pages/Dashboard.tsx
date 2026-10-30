@@ -83,10 +83,21 @@ export default function Dashboard() {
                   </span>
                   <span>{pct}%</span>
                 </div>
-                <h3 className="mt-1.5 text-[18px] font-semibold">{c.name}</h3>
-                <p className="font-ui text-[12.5px] text-muted">
-                  {c.teacherName} · {c.lessonsDone}/{c.lessonsTotal} lessons
-                </p>
+                <div className="mt-2 flex items-center gap-2.5">
+                  <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border bg-accent/15 overflow-hidden shadow-xs">
+                    {c.teacherAvatarUrl ? (
+                      <img src={c.teacherAvatarUrl} alt={c.teacherName} className="h-full w-full object-cover" />
+                    ) : (
+                      <span className="text-[12px] font-bold text-accent">{c.teacherName.charAt(0)}</span>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-[17px] font-semibold leading-tight truncate">{c.name}</h3>
+                    <p className="font-ui text-[12px] text-muted truncate">
+                      {c.teacherName} · {c.lessonsDone}/{c.lessonsTotal} lessons
+                    </p>
+                  </div>
+                </div>
                 <div className="bg-surface-2 mt-3 h-2 overflow-hidden rounded-full">
                   <div
                     className="bg-accent h-full rounded-full transition-all"

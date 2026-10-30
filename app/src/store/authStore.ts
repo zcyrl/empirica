@@ -10,6 +10,8 @@ export interface AuthUser {
   lastName?: string | null
   displayName?: string | null
   avatarUrl?: string | null
+  bannerUrl?: string | null
+  newsletterOptIn?: boolean
   createdAt?: number | string | null
   isAdmin?: boolean
   /** Stable pseudonym (e.g. "Student-7f3a2c") used for watermarks & privacy. */
@@ -18,27 +20,44 @@ export interface AuthUser {
   role?: 'student' | 'teacher' | 'therapist'
 }
 
+export interface ProfilePatch {
+  firstName?: string
+  lastName?: string
+  displayName?: string
+  avatarUrl?: string | null
+  bannerUrl?: string | null
+  newsletterOptIn?: boolean
+}
+
 export const isTeacher = (u: AuthUser | null) => !!u && (u.role === 'teacher' || u.isAdmin === true)
 export const isTherapist = (u: AuthUser | null) => !!u && (u.role === 'therapist' || u.isAdmin === true)
 
 interface AuthState {
   user: AuthUser | null
   status: AuthStatus
-  signup: (email: string, password: string, firstName: string, lastName: string) => Promise<void>
+  signup: (
+    email: string,
+    password: string,
+    firstName?: string,
+    lastName?: string,
+    newsletterOptIn?: boolean,
+  ) => Promise<void>
   login: (email: string, password: string) => Promise<void>
   logout: () => Promise<void>
   init: () => Promise<void>
-  updateProfile: (patch: { firstName?: string; lastName?: string; displayName?: string }) => Promise<void>
+  updateProfile: (patch: ProfilePatch) => Promise<AuthUser>
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>
+  deleteAccount: (password: string) => Promise<void>
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
   user: null,
   status: 'loading',
 
-  signup: async (email, password, firstName, lastName) => {
+  signup: async (email, password, firstName, lastName, newsletterOptIn = true) => {
     const user = await api<AuthUser>('/api/auth/signup', {
       method: 'POST',
-      body: JSON.stringify({ email, password, firstName, lastName }),
+      body: JSON.stringify({ email, password, firstName, lastName, newsletterOptIn }),
     })
     set({ user, status: 'authed' })
   },
@@ -74,6 +93,22 @@ export const useAuthStore = create<AuthState>((set) => ({
       method: 'PUT',
       body: JSON.stringify(patch),
     })
-    set({ user })
+    set((state) => ({ user: state.user ? { ...state.user, ...user } : user }))
+    return user
+  },
+
+  changePassword: async (currentPassword, newPassword) => {
+    await api('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    })
+  },
+
+  deleteAccount: async (password) => {
+    await api('/api/auth/delete-account', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    })
+    set({ user: null, status: 'guest' })
   },
 }))

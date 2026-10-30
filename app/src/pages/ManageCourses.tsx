@@ -75,17 +75,26 @@ export default function ManageCourses() {
             return (
               <div key={c.id} className="rounded-card border border-border bg-surface/80 p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <h3 className="text-[18px] font-semibold">{c.name}</h3>
-                    <p className="font-ui text-[12.5px] text-muted">
-                      {c.teacherName} · {c.subject} · {c.level}
-                      {c.examSession ? ` · ${c.examSession}` : ''}
-                    </p>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 border-accent/40 bg-accent/15 overflow-hidden shadow-xs">
+                      {c.teacherAvatarUrl ? (
+                        <img src={c.teacherAvatarUrl} alt={c.teacherName} className="h-full w-full object-cover" />
+                      ) : (
+                        <span className="text-[14px] font-bold text-accent">{c.teacherName.charAt(0)}</span>
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-[18px] font-semibold">{c.name}</h3>
+                      <p className="font-ui text-[12.5px] text-muted">
+                        Teacher: <strong className="text-text font-medium">{c.teacherName}</strong> · {c.subject} · {c.level}
+                        {c.examSession ? ` · ${c.examSession}` : ''}
+                      </p>
+                    </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => openCourse(c.id)}
-                    className="font-ui rounded-lg border border-border px-3.5 py-1.5 text-[12.5px] font-semibold transition-colors hover:border-accent hover:text-accent"
+                    className="font-ui rounded-lg border border-border px-3.5 py-1.5 text-[12.5px] font-semibold transition-colors hover:border-accent hover:text-accent cursor-pointer"
                   >
                     {open ? 'Hide lessons' : 'View lessons'}
                   </button>

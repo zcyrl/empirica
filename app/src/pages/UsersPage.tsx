@@ -1,23 +1,56 @@
 import { useEffect, useState } from 'react'
 import { api } from '../lib/api'
 import { useToastStore } from '../store/toastStore'
-import type { UserRow } from '../lib/types'
+import type { UserRow, Announcement } from '../lib/types'
 import Splash from '../components/Splash'
+import {
+  Users,
+  Send,
+  Mail,
+  CheckCircle2,
+  Clock,
+  Sparkles,
+  Link as LinkIcon,
+  Image as ImageIcon,
+  Loader2,
+  ExternalLink,
+} from 'lucide-react'
+import { cn } from '../lib/cn'
 
 type Role = 'student' | 'teacher' | 'therapist'
 
 export default function UsersPage() {
   const push = useToastStore((s) => s.push)
+  const [activeTab, setActiveTab] = useState<'users' | 'broadcast'>('users')
   const [users, setUsers] = useState<UserRow[] | null>(null)
   const [grantEmail, setGrantEmail] = useState('')
   const [grantRole, setGrantRole] = useState<Role>('teacher')
   const [busy, setBusy] = useState(false)
 
+  // Broadcast state
+  const [subscribersCount, setSubscribersCount] = useState<number | null>(null)
+  const [announcements, setAnnouncements] = useState<Announcement[]>([])
+  const [subject, setSubject] = useState('')
+  const [bannerUrl, setBannerUrl] = useState('https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=1200&auto=format&fit=crop&q=80')
+  const [description, setDescription] = useState('')
+  const [actionText, setActionText] = useState('Explore New Features')
+  const [actionUrl, setActionUrl] = useState('https://empirica.pages.dev/courses')
+  const [sendingBroadcast, setSendingBroadcast] = useState(false)
+
   const reload = () => {
     api<UserRow[]>('/api/admin/users')
       .then(setUsers)
       .catch((e) => push(e instanceof Error ? e.message : 'Failed to load users', 'err'))
+
+    api<{ count: number }>('/api/admin/announcements/subscribers-count')
+      .then((res) => setSubscribersCount(res.count))
+      .catch(() => {})
+
+    api<Announcement[]>('/api/admin/announcements')
+      .then(setAnnouncements)
+      .catch(() => {})
   }
+
   useEffect(reload, [])
 
   const setRole = async (email: string, role: Role) => {
@@ -52,106 +85,419 @@ export default function UsersPage() {
     }
   }
 
+  // Handle Send Email Blast
+  const handleSendBroadcast = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!subject.trim() || !description.trim()) {
+      push('Please enter a subject and announcement description.', 'err')
+      return
+    }
+
+    if (!confirm(`Are you sure you want to send this broadcast to ${subscribersCount ?? 0} subscribed users via Resend?`)) {
+      return
+    }
+
+    setSendingBroadcast(true)
+    try {
+      const res = await api<{ ok: boolean; recipientCount: number; delivered: number; errors: number }>(
+        '/api/admin/announcements/broadcast',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            subject: subject.trim(),
+            bannerUrl: bannerUrl.trim() || null,
+            description: description.trim(),
+            actionText: actionText.trim() || null,
+            actionUrl: actionUrl.trim() || null,
+          }),
+        },
+      )
+      push(`Broadcast delivered via Resend to ${res.delivered} subscribers! 🚀`)
+      setSubject('')
+      setDescription('')
+      reload()
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to send broadcast'
+      push(msg, 'err')
+    } finally {
+      setSendingBroadcast(false)
+    }
+  }
+
   if (!users) return <Splash />
 
   return (
-    <div>
-      <header className="mb-5 flex flex-wrap items-end justify-between gap-4">
+    <div className="max-w-5xl space-y-6">
+      {/* Page Header */}
+      <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-[36px] leading-tight font-semibold">Users</h1>
+          <h1 className="text-[32px] sm:text-[36px] leading-tight font-semibold">Admin Center</h1>
           <p className="font-ui mt-1 text-[13.5px] text-muted">
-            Admin only — choose who gets portal rights, and revoke devices.
+            Manage user accounts, assign portal roles, and blast announcements via Resend.
           </p>
+        </div>
+
+        {/* Navigation Tabs */}
+        <div className="flex items-center gap-1.5 rounded-xl border border-border bg-surface p-1">
+          <button
+            type="button"
+            onClick={() => setActiveTab('users')}
+            className={cn(
+              'font-ui flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-[13px] font-semibold transition-all cursor-pointer',
+              activeTab === 'users'
+                ? 'bg-accent text-white dark:text-bg shadow-xs'
+                : 'text-muted hover:text-text',
+            )}
+          >
+            <Users size={15} />
+            <span>Users & Roles ({users.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('broadcast')}
+            className={cn(
+              'font-ui flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-[13px] font-semibold transition-all cursor-pointer',
+              activeTab === 'broadcast'
+                ? 'bg-accent text-white dark:text-bg shadow-xs'
+                : 'text-muted hover:text-text',
+            )}
+          >
+            <Mail size={15} />
+            <span>Email Broadcast (Resend)</span>
+          </button>
         </div>
       </header>
 
-      {/* Grant rights by email */}
-      <div className="rounded-card mb-6 border border-accent/40 bg-accent/5 p-5">
-        <h2 className="text-[17px] font-semibold">Grant portal rights by email</h2>
-        <p className="font-ui mt-1 text-[12.5px] text-muted">
-          The account must already exist — ask them to sign up first. Teachers get the Teacher
-          Portal; therapists get the Therapy Portal (private sessions, encrypted Meet links).
-        </p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <input
-            type="email"
-            value={grantEmail}
-            onChange={(e) => setGrantEmail(e.target.value)}
-            placeholder="name@example.com"
-            className="border-border bg-bg min-w-[240px] flex-1 rounded-lg border px-3 py-2.5 text-[14px] outline-none placeholder:text-muted/50 focus:border-accent"
-          />
-          <select
-            value={grantRole}
-            onChange={(e) => setGrantRole(e.target.value as Role)}
-            className="border-border bg-bg rounded-lg border px-3 py-2.5 text-[14px] outline-none focus:border-accent"
-          >
-            <option value="teacher">Teacher</option>
-            <option value="therapist">Therapist</option>
-          </select>
-          <button
-            type="button"
-            disabled={busy || !grantEmail.trim()}
-            onClick={() => setRole(grantEmail.trim().toLowerCase(), grantRole)}
-            className="bg-accent hover:bg-accent-hover font-ui rounded-lg px-4 py-2.5 text-[13px] font-semibold text-white disabled:opacity-60 dark:text-bg"
-          >
-            Grant {grantRole === 'teacher' ? 'Teacher' : 'Therapist'} rights
-          </button>
-        </div>
-      </div>
-
-      <div className="rounded-card border border-border bg-surface/80 divide-y divide-border/60">
-        {users.map((u) => (
-          <div key={u.id} className="flex flex-wrap items-center gap-3 p-4">
-            <div className="bg-accent text-bg flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[13px] font-bold">
-              {(u.firstName || u.email).slice(0, 1).toUpperCase()}
+      {/* ── TAB 1: USER ACCOUNTS & ROLES ────────────────────────────────────────── */}
+      {activeTab === 'users' && (
+        <div className="space-y-6 animate-fade-in">
+          {/* Grant rights by email */}
+          <div className="rounded-2xl border border-accent/40 bg-accent/5 p-5">
+            <h2 className="text-[17px] font-semibold">Grant portal rights by email</h2>
+            <p className="font-ui mt-1 text-[12.5px] text-muted">
+              The account must already exist — ask them to sign up first. Teachers get the Teacher
+              Portal; therapists get the Therapy Portal (private sessions, encrypted Meet links).
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <input
+                type="email"
+                value={grantEmail}
+                onChange={(e) => setGrantEmail(e.target.value)}
+                placeholder="name@example.com"
+                className="border-border bg-bg min-w-[240px] flex-1 rounded-xl border px-3.5 py-2.5 text-[14px] outline-none placeholder:text-muted/50 focus:border-accent"
+              />
+              <select
+                value={grantRole}
+                onChange={(e) => setGrantRole(e.target.value as Role)}
+                className="border-border bg-bg rounded-xl border px-3.5 py-2.5 text-[14px] outline-none focus:border-accent"
+              >
+                <option value="teacher">Teacher</option>
+                <option value="therapist">Therapist</option>
+              </select>
+              <button
+                type="button"
+                disabled={busy || !grantEmail.trim()}
+                onClick={() => setRole(grantEmail.trim().toLowerCase(), grantRole)}
+                className="bg-accent hover:bg-accent-hover font-ui rounded-xl px-4 py-2.5 text-[13px] font-semibold text-white disabled:opacity-60 dark:text-bg cursor-pointer"
+              >
+                Grant {grantRole === 'teacher' ? 'Teacher' : 'Therapist'} rights
+              </button>
             </div>
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[14px] font-semibold">
-                {u.displayName || [u.firstName, u.lastName].filter(Boolean).join(' ') || u.email.split('@')[0]}
-              </p>
-              <p className="font-ui truncate text-[12px] text-muted">{u.email}</p>
-            </div>
-            <span
-              className={
-                'font-ui rounded-md border px-2 py-0.5 text-[11px] font-bold ' +
-                (u.isAdmin
-                  ? 'border-violet-500/40 bg-violet-500/10 text-violet-700 dark:text-violet-300'
-                  : u.role === 'teacher'
-                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                    : u.role === 'therapist'
-                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                      : 'border-border text-muted')
-              }
-            >
-              {u.isAdmin ? 'Admin' : u.role === 'teacher' ? 'Teacher' : u.role === 'therapist' ? 'Therapist' : 'Student'}
-            </span>
-            {!u.isAdmin && (
-              <>
-                <select
-                  value={u.role === 'teacher' || u.role === 'therapist' ? u.role : 'student'}
-                  disabled={busy}
-                  onChange={(e) => setRole(u.email, e.target.value as Role)}
-                  className="border-border bg-bg font-ui rounded-lg border px-2.5 py-1.5 text-[12px] outline-none focus:border-accent"
-                  title="Change role"
-                >
-                  <option value="student">Student</option>
-                  <option value="teacher">Teacher</option>
-                  <option value="therapist">Therapist</option>
-                </select>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => revokeSession(u.email)}
-                  title="Sign this account out on all devices"
-                  className="font-ui rounded-lg border border-border px-3 py-1.5 text-[12px] font-semibold text-muted transition-colors hover:border-danger hover:text-danger disabled:opacity-50"
-                >
-                  Revoke session
-                </button>
-              </>
-            )}
           </div>
-        ))}
-      </div>
+
+          {/* Users List */}
+          <div className="rounded-2xl border border-border bg-surface divide-y divide-border/60 overflow-hidden shadow-xs">
+            {users.map((u) => (
+              <div key={u.id} className="flex flex-wrap items-center gap-3 p-4 hover:bg-surface-2/40 transition-colors">
+                <div className="bg-accent/15 text-accent flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[13px] font-bold overflow-hidden border border-border">
+                  {u.avatarUrl ? (
+                    <img src={u.avatarUrl} alt={u.email} className="h-full w-full object-cover" />
+                  ) : (
+                    (u.firstName || u.email).slice(0, 1).toUpperCase()
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[14px] font-semibold">
+                    {u.displayName || [u.firstName, u.lastName].filter(Boolean).join(' ') || u.email.split('@')[0]}
+                  </p>
+                  <p className="font-ui truncate text-[12px] text-muted">{u.email}</p>
+                </div>
+                <span
+                  className={
+                    'font-ui rounded-md border px-2 py-0.5 text-[11px] font-bold ' +
+                    (u.isAdmin
+                      ? 'border-violet-500/40 bg-violet-500/10 text-violet-700 dark:text-violet-300'
+                      : u.role === 'teacher'
+                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                        : u.role === 'therapist'
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                          : 'border-border bg-surface-2 text-muted')
+                  }
+                >
+                  {u.isAdmin ? 'Admin' : u.role === 'teacher' ? 'Teacher' : u.role === 'therapist' ? 'Therapist' : 'Student'}
+                </span>
+                {!u.isAdmin && (
+                  <>
+                    <select
+                      value={u.role === 'teacher' || u.role === 'therapist' ? u.role : 'student'}
+                      disabled={busy}
+                      onChange={(e) => setRole(u.email, e.target.value as Role)}
+                      className="border-border bg-bg font-ui rounded-lg border px-2.5 py-1.5 text-[12px] outline-none focus:border-accent cursor-pointer"
+                      title="Change role"
+                    >
+                      <option value="student">Student</option>
+                      <option value="teacher">Teacher</option>
+                      <option value="therapist">Therapist</option>
+                    </select>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => revokeSession(u.email)}
+                      title="Sign this account out on all devices"
+                      className="font-ui rounded-lg border border-border px-3 py-1.5 text-[12px] font-semibold text-muted transition-colors hover:border-red-500 hover:text-red-500 disabled:opacity-50 cursor-pointer"
+                    >
+                      Revoke session
+                    </button>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* ── TAB 2: EMAIL ANNOUNCEMENTS & RESEND BROADCAST ───────────────────────── */}
+      {activeTab === 'broadcast' && (
+        <div className="space-y-6 animate-fade-in">
+          {/* Stat banner: Opted-in subscribers */}
+          <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-5 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-500/20 text-accent">
+                <Mail size={22} />
+              </div>
+              <div>
+                <h3 className="font-semibold text-[16px] text-text">
+                  Resend Email Pipeline Active
+                </h3>
+                <p className="font-ui text-[12.5px] text-muted">
+                  Users who checked &quot;Email me new features and tips&quot; during sign up or profile settings.
+                </p>
+              </div>
+            </div>
+            <div className="text-right font-ui">
+              <div className="text-2xl font-bold text-accent">{subscribersCount ?? 0}</div>
+              <div className="text-[11px] uppercase tracking-wider text-muted font-semibold">Subscribers</div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Form Column */}
+            <div className="rounded-2xl border border-border bg-surface p-5 shadow-xs">
+              <h2 className="text-[18px] font-semibold text-text mb-1">Compose Feature Blast</h2>
+              <p className="font-ui text-[12.5px] text-muted mb-4">
+                Blast announcements, study tips, or new course drops directly via Resend API.
+              </p>
+
+              <form onSubmit={handleSendBroadcast} className="space-y-4 font-ui">
+                <div>
+                  <label className="block text-[12px] font-semibold text-muted mb-1">
+                    Email Subject / Headline *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={subject}
+                    onChange={(e) => setSubject(e.target.value)}
+                    placeholder="e.g. New Chemistry AS Masterclass & Practice Drills!"
+                    className="w-full rounded-xl border border-border bg-bg px-3.5 py-2.5 text-[13.5px] text-text outline-none focus:border-accent"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[12px] font-semibold text-muted mb-1 flex items-center justify-between">
+                    <span>Banner Image URL (optional)</span>
+                    <span className="text-[11px] font-normal text-muted">Presets available</span>
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="url"
+                      value={bannerUrl}
+                      onChange={(e) => setBannerUrl(e.target.value)}
+                      placeholder="https://example.com/banner.jpg"
+                      className="flex-1 rounded-xl border border-border bg-bg px-3.5 py-2 text-[13px] text-text outline-none focus:border-accent"
+                    />
+                  </div>
+                  {/* Preset quick buttons */}
+                  <div className="flex items-center gap-1.5 mt-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setBannerUrl('https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=1200&auto=format&fit=crop&q=80')}
+                      className="rounded-lg border border-border bg-surface-2 px-2.5 py-1 text-[11px] text-muted hover:text-text cursor-pointer"
+                    >
+                      Study Laptop
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBannerUrl('https://images.unsplash.com/photo-1434030216411-0b793f4b4173?w=1200&auto=format&fit=crop&q=80')}
+                      className="rounded-lg border border-border bg-surface-2 px-2.5 py-1 text-[11px] text-muted hover:text-text cursor-pointer"
+                    >
+                      Exam Prep
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBannerUrl('')}
+                      className="rounded-lg border border-border bg-surface-2 px-2.5 py-1 text-[11px] text-muted hover:text-red-400 cursor-pointer"
+                    >
+                      No Banner
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[12px] font-semibold text-muted mb-1">
+                    Announcement Body *
+                  </label>
+                  <textarea
+                    required
+                    rows={5}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="We've just released complete past paper topical worksheets for IGCSE Chemistry with full step-by-step video explanations by Dr. Mohamed Adel! Check your dashboard to access."
+                    className="w-full rounded-xl border border-border bg-bg px-3.5 py-2.5 text-[13.5px] text-text outline-none focus:border-accent resize-none leading-relaxed"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[12px] font-semibold text-muted mb-1">
+                      Action Button Text
+                    </label>
+                    <input
+                      type="text"
+                      value={actionText}
+                      onChange={(e) => setActionText(e.target.value)}
+                      placeholder="e.g. Explore Courses"
+                      className="w-full rounded-xl border border-border bg-bg px-3.5 py-2 text-[13px] text-text outline-none focus:border-accent"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[12px] font-semibold text-muted mb-1">
+                      Action Button Link
+                    </label>
+                    <input
+                      type="url"
+                      value={actionUrl}
+                      onChange={(e) => setActionUrl(e.target.value)}
+                      placeholder="https://empirica.pages.dev/courses"
+                      className="w-full rounded-xl border border-border bg-bg px-3.5 py-2 text-[13px] text-text outline-none focus:border-accent"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-2">
+                  <button
+                    type="submit"
+                    disabled={sendingBroadcast || !subject.trim() || !description.trim()}
+                    className="w-full rounded-xl bg-accent px-5 py-3 text-[14px] font-bold text-white dark:text-bg hover:bg-accent-hover transition-all shadow-md cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
+                  >
+                    {sendingBroadcast ? (
+                      <>
+                        <Loader2 size={16} className="animate-spin" />
+                        <span>Sending via Resend…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Send size={16} />
+                        <span>Send Blast to {subscribersCount ?? 0} Subscribed Users</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            {/* Live Preview Column */}
+            <div className="space-y-4">
+              <h2 className="text-[18px] font-semibold text-text flex items-center gap-2">
+                <Sparkles size={16} className="text-accent" />
+                <span>Live Email Preview</span>
+              </h2>
+
+              <div className="rounded-2xl border border-white/10 bg-[#141210] overflow-hidden shadow-2xl text-white font-sans max-w-md mx-auto">
+                {bannerUrl && (
+                  <div className="h-44 w-full overflow-hidden bg-surface-2 border-b border-white/10">
+                    <img
+                      src={bannerUrl}
+                      alt="Banner Preview"
+                      className="h-full w-full object-cover"
+                      onError={(e) => {
+                        ;(e.target as HTMLElement).style.display = 'none'
+                      }}
+                    />
+                  </div>
+                )}
+
+                <div className="p-6">
+                  <div className="flex items-center gap-2 mb-4">
+                    <div className="h-7 w-7 rounded-lg bg-accent text-[#0d0c0a] font-bold flex items-center justify-center text-sm">
+                      E
+                    </div>
+                    <span className="font-bold text-[15px] text-white">Empirica</span>
+                    <span className="rounded-full bg-accent/20 px-2 py-0.5 text-[10px] font-bold text-accent uppercase tracking-wider ml-1">
+                      Update
+                    </span>
+                  </div>
+
+                  <h3 className="text-lg font-bold text-white mb-2 leading-snug">
+                    {subject || 'Your Subject Headline Appears Here'}
+                  </h3>
+
+                  <p className="text-[13.5px] leading-relaxed text-[#c9c0b5] whitespace-pre-line mb-5">
+                    {description || 'This is where your announcement content and description will be displayed cleanly to every subscribed student.'}
+                  </p>
+
+                  {actionText && (
+                    <div className="mb-4">
+                      <span className="inline-block rounded-xl bg-accent px-5 py-2.5 text-[13.5px] font-bold text-[#0d0c0a] shadow-md">
+                        {actionText} &rarr;
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="border-t border-white/10 pt-4 text-[11px] text-[#857c72] leading-relaxed">
+                    <p>You received this email because you opted into new features and tips on Empirica.</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Broadcasts History */}
+          {announcements.length > 0 && (
+            <div className="rounded-2xl border border-border bg-surface p-5 shadow-xs">
+              <h2 className="text-[17px] font-semibold text-text mb-3">Past Broadcasts</h2>
+              <div className="divide-y divide-border/60">
+                {announcements.map((ann) => (
+                  <div key={ann.id} className="py-3 flex items-center justify-between gap-4 font-ui">
+                    <div>
+                      <h4 className="font-semibold text-[14px] text-text">{ann.subject}</h4>
+                      <p className="text-[12px] text-muted line-clamp-1">{ann.description}</p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                        <CheckCircle2 size={11} /> {ann.recipient_count} sent
+                      </span>
+                      <p className="text-[10.5px] text-muted mt-0.5">
+                        {new Date(ann.created_at).toLocaleDateString()}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }

@@ -3,6 +3,7 @@ export interface TeacherInfo {
   name: string
   title: string | null
   subjects: string | null
+  avatarUrl?: string | null
 }
 
 export interface Course {
@@ -17,6 +18,7 @@ export interface Course {
   teacherId: number
   teacherName: string
   teacherTitle: string | null
+  teacherAvatarUrl?: string | null
   enrolled?: boolean
 }
 
@@ -60,6 +62,9 @@ export interface UserRow {
   displayName: string | null
   firstName: string | null
   lastName: string | null
+  avatarUrl?: string | null
+  bannerUrl?: string | null
+  newsletterOptIn?: boolean
   role: 'student' | 'teacher' | 'therapist'
   isAdmin: boolean
   createdAt: number
@@ -74,4 +79,34 @@ export interface Overview {
   streakDays: number
   recent: HistoryRow[]
   continueWatching: EnrollmentCourse[]
+}
+
+export type FeedbackCategory = 'Feature' | 'Course' | 'Bug' | 'Question'
+
+export interface FeedbackItem {
+  id: string
+  userId?: string
+  targetType: 'platform' | 'teacher'
+  targetTeacher?: string | null
+  category: FeedbackCategory | string
+  subject: string
+  message: string
+  contact?: string | null
+  rating?: number | null
+  upvotes: number
+  status: string
+  createdAt: number
+  authorName?: string
+  authorAvatar?: string | null
+}
+
+export interface Announcement {
+  id: string
+  subject: string
+  banner_url?: string | null
+  description: string
+  action_text?: string | null
+  action_url?: string | null
+  recipient_count: number
+  created_at: number
 }
