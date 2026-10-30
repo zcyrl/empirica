@@ -60,7 +60,7 @@ export interface UserRow {
   displayName: string | null
   firstName: string | null
   lastName: string | null
-  role: 'student' | 'teacher'
+  role: 'student' | 'teacher' | 'therapist'
   isAdmin: boolean
   createdAt: number
   lastActive: number | null

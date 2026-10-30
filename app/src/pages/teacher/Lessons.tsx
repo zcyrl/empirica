@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { FormEvent, useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import { useToastStore } from '../../store/toastStore'
 import type { Course, LessonRow } from '../../lib/types'

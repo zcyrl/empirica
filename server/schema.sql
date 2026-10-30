@@ -89,3 +89,35 @@ CREATE TABLE IF NOT EXISTS homework (
   created_at  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_homework_course ON homework(course_id);
+
+-- Resume positions for in-progress lessons (completion stays in lesson_progress)
+CREATE TABLE IF NOT EXISTS watch_positions (
+  user_id      TEXT NOT NULL,
+  lesson_id    INTEGER NOT NULL REFERENCES lessons(id) ON DELETE CASCADE,
+  position_sec INTEGER NOT NULL DEFAULT 0,
+  updated_at   INTEGER NOT NULL,
+  PRIMARY KEY (user_id, lesson_id)
+);
+
+-- ── Psychotherapy ────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS therapists (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id  TEXT REFERENCES users(id) ON DELETE SET NULL,
+  name     TEXT NOT NULL,
+  title    TEXT,
+  bio      TEXT
+);
+
+-- Concrete bookable time windows created by the therapist
+CREATE TABLE IF NOT EXISTS therapy_slots (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  therapist_id      INTEGER NOT NULL REFERENCES therapists(id) ON DELETE CASCADE,
+  starts_at         INTEGER NOT NULL,
+  ends_at           INTEGER NOT NULL,
+  booked_by         TEXT REFERENCES users(id) ON DELETE SET NULL,
+  booked_at         INTEGER,
+  meet_uri_enc      TEXT,                            -- AES-GCM at rest
+  meet_ended        INTEGER NOT NULL DEFAULT 0,
+  created_at        INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_slots_therapist ON therapy_slots(therapist_id);

@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { api } from '../../lib/api'
 import { useAuthStore } from '../../store/authStore'
 import { useToastStore } from '../../store/toastStore'
-import type { EnrollmentCourse, HomeworkItem } from '../lib/types'
+import type { EnrollmentCourse, HomeworkItem } from '../../lib/types'
 import StatCard from '../../components/StatCard'
 import Splash from '../../components/Splash'
 
