@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300">
+  <defs>
+    <linearGradient id="cf_bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#261c16"/><stop offset="1" stop-color="#18120e"/></linearGradient>
+    <linearGradient id="cf_bar" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#d49d70"/><stop offset="1" stop-color="#e3ab7e"/></linearGradient>
+  </defs>
+  <rect width="480" height="300" fill="url(#cf_bg)"/>
+  <!-- Card 1 -->
+  <rect x="50" y="45" width="380" height="60" rx="14" fill="#32261e" stroke="#48372b" stroke-width="1.5"/>
+  <rect x="70" y="65" width="20" height="20" rx="6" fill="#d49d70" opacity="0.3"/>
+  <circle cx="80" cy="75" r="5" fill="#d49d70"/>
+  <rect x="105" y="66" width="140" height="8" rx="4" fill="#f7efe6"/>
+  <rect x="105" y="80" width="85" height="6" rx="3" fill="#a8988a" opacity="0.7"/>
+  <rect x="340" y="66" width="70" height="18" rx="9" fill="#d49d70" opacity="0.2"/>
+  <text x="375" y="79" fill="#d49d70" font-family="Inter,sans-serif" font-size="10" font-weight="700" text-anchor="middle">Paper 4 · P42</text>
+  
+  <!-- Card 2 (Active/Mastered) -->
+  <rect x="50" y="120" width="380" height="60" rx="14" fill="#3b2e24" stroke="#d49d70" stroke-width="1.5"/>
+  <rect x="70" y="140" width="20" height="20" rx="6" fill="#d49d70"/>
+  <path d="M76 150 L79 153 L85 146" fill="none" stroke="#18120e" stroke-width="2" stroke-linecap="round"/>
+  <rect x="105" y="141" width="165" height="8" rx="4" fill="#f7efe6"/>
+  <rect x="105" y="155" width="110" height="6" rx="3" fill="#a8988a" opacity="0.7"/>
+  <rect x="340" y="141" width="70" height="18" rx="9" fill="#d49d70"/>
+  <text x="375" y="154" fill="#18120e" font-family="Inter,sans-serif" font-size="10" font-weight="700" text-anchor="middle">100% Mastery</text>
+  
+  <!-- Card 3 -->
+  <rect x="50" y="195" width="380" height="60" rx="14" fill="#32261e" stroke="#48372b" stroke-width="1.5"/>
+  <rect x="70" y="215" width="20" height="20" rx="6" fill="#d49d70" opacity="0.3"/>
+  <circle cx="80" cy="225" r="5" fill="#d49d70"/>
+  <rect x="105" y="216" width="130" height="8" rx="4" fill="#f7efe6"/>
+  <rect x="105" y="230" width="95" height="6" rx="3" fill="#a8988a" opacity="0.7"/>
+  <rect x="340" y="216" width="70" height="18" rx="9" fill="#d49d70" opacity="0.2"/>
+  <text x="375" y="229" fill="#d49d70" font-family="Inter,sans-serif" font-size="10" font-weight="700" text-anchor="middle">Paper 2 · P21</text>
+</svg>

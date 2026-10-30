@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300">
+  <defs>
+    <linearGradient id="fn_bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2a2019"/><stop offset="1" stop-color="#18130f"/></linearGradient>
+  </defs>
+  <rect width="480" height="300" fill="url(#fn_bg)"/>
+  <!-- Note Sheet -->
+  <g transform="translate(90, 35)">
+    <rect width="300" height="230" rx="12" fill="#fffaf5" stroke="#e4d9c9" stroke-width="1.5"/>
+    <!-- Top badge -->
+    <rect x="25" y="22" width="100" height="18" rx="9" fill="#efe3d3"/>
+    <text x="75" y="35" fill="#8a6242" font-family="Inter,sans-serif" font-size="9" font-weight="700" text-anchor="middle">REVISION NOTE</text>
+    <!-- Note title -->
+    <text x="25" y="62" fill="#241f1b" font-family="Fraunces,Georgia,serif" font-size="15" font-weight="600">Cell Transport: Osmosis vs Active</text>
+    <!-- Highlight strip -->
+    <rect x="25" y="78" width="250" height="16" rx="4" fill="#fae8c8" opacity="0.6"/>
+    <text x="30" y="90" fill="#3b2a20" font-family="Inter,sans-serif" font-size="10" font-weight="600">Key rule: Water moves down water potential gradient</text>
+    <!-- Note lines -->
+    <line x1="25" y1="112" x2="275" y2="112" stroke="#e8ded2" stroke-width="1.5"/>
+    <line x1="25" y1="134" x2="260" y2="134" stroke="#e8ded2" stroke-width="1.5"/>
+    <line x1="25" y1="156" x2="275" y2="156" stroke="#e8ded2" stroke-width="1.5"/>
+    <line x1="25" y1="178" x2="220" y2="178" stroke="#e8ded2" stroke-width="1.5"/>
+    <!-- Teacher stamp -->
+    <rect x="180" y="194" width="95" height="22" rx="6" fill="#8a6242"/>
+    <text x="227" y="209" fill="#fff" font-family="Inter,sans-serif" font-size="9" font-weight="600" text-anchor="middle">✓ Verified by Dr. Adel</text>
+  </g>
+</svg>

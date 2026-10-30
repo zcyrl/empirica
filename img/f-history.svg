@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300">
+  <defs>
+    <linearGradient id="fh_bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#221a15"/><stop offset="1" stop-color="#15110e"/></linearGradient>
+  </defs>
+  <rect width="480" height="300" fill="url(#fh_bg)"/>
+  <!-- Attempt row 1 -->
+  <g transform="translate(45, 50)">
+    <rect width="390" height="52" rx="12" fill="#2d221b" stroke="#3d2e24"/>
+    <circle cx="28" cy="26" r="14" fill="#d49d70" opacity="0.2"/>
+    <text x="28" y="30" fill="#d49d70" font-family="Inter,sans-serif" font-size="11" font-weight="700" text-anchor="middle">✓</text>
+    <text x="56" y="24" fill="#f7efe6" font-family="Inter,sans-serif" font-size="13" font-weight="600">May/June 2026 · Paper 41 (Extended)</text>
+    <text x="56" y="39" fill="#a8988a" font-family="Inter,sans-serif" font-size="11">Time: 1h 14m · Dr. Mohamed Adel</text>
+    <rect x="320" y="16" width="54" height="20" rx="10" fill="#d49d70"/>
+    <text x="347" y="30" fill="#18120e" font-family="Inter,sans-serif" font-size="11" font-weight="700" text-anchor="middle">94% A*</text>
+  </g>
+  <!-- Attempt row 2 -->
+  <g transform="translate(45, 120)">
+    <rect width="390" height="52" rx="12" fill="#2d221b" stroke="#3d2e24"/>
+    <circle cx="28" cy="26" r="14" fill="#d49d70" opacity="0.2"/>
+    <text x="28" y="30" fill="#d49d70" font-family="Inter,sans-serif" font-size="11" font-weight="700" text-anchor="middle">✓</text>
+    <text x="56" y="24" fill="#f7efe6" font-family="Inter,sans-serif" font-size="13" font-weight="600">Oct/Nov 2025 · Paper 22 (MCQ)</text>
+    <text x="56" y="39" fill="#a8988a" font-family="Inter,sans-serif" font-size="11">Time: 42m · Dr. Mohamed Adel</text>
+    <rect x="320" y="16" width="54" height="20" rx="10" fill="#d49d70"/>
+    <text x="347" y="30" fill="#18120e" font-family="Inter,sans-serif" font-size="11" font-weight="700" text-anchor="middle">90% A*</text>
+  </g>
+  <!-- Attempt row 3 -->
+  <g transform="translate(45, 190)">
+    <rect width="390" height="52" rx="12" fill="#2d221b" stroke="#3d2e24"/>
+    <circle cx="28" cy="26" r="14" fill="#d49d70" opacity="0.2"/>
+    <text x="28" y="30" fill="#d49d70" font-family="Inter,sans-serif" font-size="11" font-weight="700" text-anchor="middle">✓</text>
+    <text x="56" y="24" fill="#f7efe6" font-family="Inter,sans-serif" font-size="13" font-weight="600">May/June 2025 · Paper 61 (Alternative to Practical)</text>
+    <text x="56" y="39" fill="#a8988a" font-family="Inter,sans-serif" font-size="11">Time: 55m · Dr. Mohamed Adel</text>
+    <rect x="320" y="16" width="54" height="20" rx="10" fill="#d49d70"/>
+    <text x="347" y="30" fill="#18120e" font-family="Inter,sans-serif" font-size="11" font-weight="700" text-anchor="middle">96% A*</text>
+  </g>
+</svg>
