@@ -14,6 +14,9 @@ import {
   Star,
   GraduationCap,
   Globe,
+  School,
+  CheckCircle2,
+  Clock,
 } from 'lucide-react'
 import { api } from '../lib/api'
 import { useAuthStore } from '../store/authStore'
@@ -80,6 +83,32 @@ export default function FeedbackPage() {
   const [message, setMessage] = useState('')
   const [rating, setRating] = useState<number>(5)
   const [isSubmitting, setIsSubmitting] = useState(false)
+
+  // Teacher room application
+  const [showRoomModal, setShowRoomModal] = useState(false)
+  const [roomForm, setRoomForm] = useState({
+    teacherName: '',
+    headline: '',
+    subjects: '',
+    experience: '',
+    bio: '',
+    avatarUrl: '',
+    message: '',
+  })
+  const [roomBusy, setRoomBusy] = useState(false)
+  const [myRequest, setMyRequest] = useState<{
+    id: number
+    type: string
+    status: string
+    reviewNote: string | null
+    createdAt: number
+  } | null>(null)
+
+  useEffect(() => {
+    api<{ id: number; type: string; status: string; reviewNote: string | null; createdAt: number }[]>('/api/me/feedback')
+      .then((rows) => setMyRequest(rows.find((r) => r.type === 'room_request') ?? null))
+      .catch(() => setMyRequest(null))
+  }, [])
 
   // Load submissions & teachers
   useEffect(() => {
@@ -179,6 +208,29 @@ export default function FeedbackPage() {
     }
   }
 
+  // Submit a teacher room application
+  const submitRoomRequest = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!roomForm.teacherName.trim()) {
+      push('Tell us your name as it should appear in your room.', 'err')
+      return
+    }
+    setRoomBusy(true)
+    try {
+      await api('/api/feedback', {
+        method: 'POST',
+        body: JSON.stringify({ type: 'room_request', ...roomForm }),
+      })
+      push('Room request submitted — we review applications within 24 hours ✓')
+      setShowRoomModal(false)
+      setMyRequest({ id: Date.now(), type: 'room_request', status: 'pending', reviewNote: null, createdAt: Date.now() })
+    } catch (err: unknown) {
+      push(err instanceof Error ? err.message : 'Failed to submit request', 'err')
+    } finally {
+      setRoomBusy(false)
+    }
+  }
+
   // Category counts
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = { All: submissions.length }
@@ -235,6 +287,59 @@ export default function FeedbackPage() {
           <span>Submit Feedback</span>
         </button>
       </header>
+
+      {/* ── Teacher Room invitation / application status ─────────────────── */}
+      {(!user || (user.role !== 'teacher' && user.role !== 'therapist' && !user.isAdmin)) && (
+        <section className="rounded-2xl border border-accent/40 bg-accent/5 p-4 sm:p-5 shadow-xs">
+          {myRequest ? (
+            <div className="flex items-start gap-3">
+              {myRequest.status === 'pending' ? (
+                <Clock size={18} className="text-accent mt-0.5 shrink-0" />
+              ) : myRequest.status === 'approved' ? (
+                <CheckCircle2 size={18} className="mt-0.5 shrink-0 text-emerald-500" />
+              ) : (
+                <X size={18} className="mt-0.5 shrink-0 text-red-500" />
+              )}
+              <div>
+                <h2 className="text-[15px] font-bold text-text">
+                  Teacher Room request ·{' '}
+                  <span className="capitalize">{myRequest.status === 'pending' ? 'Under review' : myRequest.status}</span>
+                </h2>
+                <p className="font-ui text-[13px] text-muted leading-relaxed mt-0.5">
+                  {myRequest.status === 'pending' &&
+                    'We are reviewing your application. You will be notified once you can pick a room plan.'}
+                  {myRequest.status === 'approved' &&
+                    'Approved! Head to your Teacher Portal to choose a plan and set up your room.'}
+                  {myRequest.status === 'rejected' &&
+                    (myRequest.reviewNote || 'This application was not approved. You can reply here with more details.')}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-3">
+                <div className="bg-accent/15 text-accent flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
+                  <School size={19} />
+                </div>
+                <div>
+                  <h2 className="text-[15px] font-bold text-text">Become a teacher — request your own room</h2>
+                  <p className="font-ui text-[13px] text-muted leading-relaxed mt-0.5 max-w-xl">
+                    Every teacher gets a private Room with its own portal: your courses, your lessons,
+                    your students — invisible to other teachers. Apply to host lessons and contribute to Empirica.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRoomModal(true)}
+                className="font-ui shrink-0 inline-flex items-center gap-1.5 rounded-xl border border-accent/50 bg-accent/10 px-4 py-2.5 text-[13px] font-bold text-accent hover:bg-accent/20 transition-colors cursor-pointer"
+              >
+                <School size={15} /> Request a Room
+              </button>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* ── Direct Developer Pipeline Status Banner (Matching Image 4) ─────────── */}
       <section className="rounded-2xl border border-border bg-surface/90 dark:bg-surface/75 p-4 sm:p-5 shadow-xs backdrop-blur-md">
@@ -564,6 +669,116 @@ export default function FeedbackPage() {
                 >
                   {isSubmitting && <Loader2 size={14} className="animate-spin" />}
                   <span>{isSubmitting ? 'Submitting…' : 'Submit Feedback'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* ── Teacher Room application modal ───────────────────────────────────── */}
+      {showRoomModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm animate-fade-in">
+          <div className="relative max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-border bg-surface p-6 shadow-2xl">
+            <div className="flex items-center justify-between pb-3 border-b border-border">
+              <div>
+                <h3 className="text-lg font-bold text-text">Request a Teacher Room</h3>
+                <p className="font-ui text-[12px] text-muted">
+                  Tell students who you are. We review every application before a room goes live.
+                </p>
+              </div>
+              <button
+                onClick={() => setShowRoomModal(false)}
+                className="rounded-lg p-1 text-muted hover:text-text hover:bg-surface-2 transition-colors cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={submitRoomRequest} className="mt-4 space-y-4 font-ui">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block text-[12px] font-semibold text-muted">
+                  Your name (public)
+                  <input
+                    required
+                    value={roomForm.teacherName}
+                    onChange={(e) => setRoomForm({ ...roomForm, teacherName: e.target.value })}
+                    placeholder="e.g. Mr. Ahmed Hassan"
+                    className="mt-1 w-full rounded-xl border border-border bg-bg px-3.5 py-2.5 text-[13.5px] text-text outline-none focus:border-accent"
+                  />
+                </label>
+                <label className="block text-[12px] font-semibold text-muted">
+                  Headline
+                  <input
+                    value={roomForm.headline}
+                    onChange={(e) => setRoomForm({ ...roomForm, headline: e.target.value })}
+                    placeholder="e.g. IGCSE Chemistry · 12 years"
+                    className="mt-1 w-full rounded-xl border border-border bg-bg px-3.5 py-2.5 text-[13.5px] text-text outline-none focus:border-accent"
+                  />
+                </label>
+              </div>
+              <label className="block text-[12px] font-semibold text-muted">
+                Subjects you teach
+                <input
+                  value={roomForm.subjects}
+                  onChange={(e) => setRoomForm({ ...roomForm, subjects: e.target.value })}
+                  placeholder="Chemistry, Physics"
+                  className="mt-1 w-full rounded-xl border border-border bg-bg px-3.5 py-2.5 text-[13.5px] text-text outline-none focus:border-accent"
+                />
+              </label>
+              <label className="block text-[12px] font-semibold text-muted">
+                Experience & qualifications
+                <input
+                  value={roomForm.experience}
+                  onChange={(e) => setRoomForm({ ...roomForm, experience: e.target.value })}
+                  placeholder="12 years teaching IGCSE, BSc Chemistry (Cairo University)"
+                  className="mt-1 w-full rounded-xl border border-border bg-bg px-3.5 py-2.5 text-[13.5px] text-text outline-none focus:border-accent"
+                />
+              </label>
+              <label className="block text-[12px] font-semibold text-muted">
+                Profile picture URL (optional)
+                <input
+                  value={roomForm.avatarUrl}
+                  onChange={(e) => setRoomForm({ ...roomForm, avatarUrl: e.target.value })}
+                  placeholder="https://…"
+                  className="mt-1 w-full rounded-xl border border-border bg-bg px-3.5 py-2.5 text-[13.5px] text-text outline-none focus:border-accent"
+                />
+              </label>
+              <label className="block text-[12px] font-semibold text-muted">
+                About you
+                <textarea
+                  rows={3}
+                  value={roomForm.bio}
+                  onChange={(e) => setRoomForm({ ...roomForm, bio: e.target.value })}
+                  placeholder="Teaching style, results, what students should expect…"
+                  className="mt-1 w-full resize-none rounded-xl border border-border bg-bg px-3.5 py-2.5 text-[13.5px] text-text outline-none focus:border-accent"
+                />
+              </label>
+              <label className="block text-[12px] font-semibold text-muted">
+                Why do you want to join Empirica? (optional)
+                <textarea
+                  rows={2}
+                  value={roomForm.message}
+                  onChange={(e) => setRoomForm({ ...roomForm, message: e.target.value })}
+                  placeholder="Plans, ideas, what you can contribute…"
+                  className="mt-1 w-full resize-none rounded-xl border border-border bg-bg px-3.5 py-2.5 text-[13.5px] text-text outline-none focus:border-accent"
+                />
+              </label>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
+                <button
+                  type="button"
+                  onClick={() => setShowRoomModal(false)}
+                  className="rounded-xl px-4 py-2 text-[13px] font-semibold text-muted hover:bg-accent-soft cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={roomBusy}
+                  className="rounded-xl bg-accent px-5 py-2 text-[13px] font-bold text-white dark:text-bg hover:bg-accent-hover transition-colors cursor-pointer disabled:opacity-60 flex items-center gap-1.5"
+                >
+                  {roomBusy && <Loader2 size={14} className="animate-spin" />}
+                  <span>{roomBusy ? 'Submitting…' : 'Submit application'}</span>
                 </button>
               </div>
             </form>

@@ -230,6 +230,7 @@ a {
   transition: all 0.2s;
   padding: 6px 12px;
   border-radius: 999px;
+  white-space: nowrap;
 }
 
 .island-nav a:hover,
@@ -251,6 +252,7 @@ a {
   padding: 6px 12px;
   border-radius: 999px;
   transition: color 0.2s;
+  white-space: nowrap;
 }
 
 .link:hover {

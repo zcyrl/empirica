@@ -19,6 +19,8 @@ import {
   Video,
   Sun,
   MessageSquareHeart,
+  Crown,
+  Inbox,
 } from 'lucide-react'
 import Logo from './Logo'
 import { cn } from '../lib/cn'
@@ -38,6 +40,7 @@ const studentItems = [
 
 const teacherItems = [
   { to: '/teacher', icon: LayoutDashboard, label: 'Overview' },
+  { to: '/teacher/room', icon: Crown, label: 'Room & Plan' },
   { to: '/teacher/lessons', icon: Upload, label: 'Upload Lessons' },
   { to: '/teacher/homework', icon: ClipboardPlus, label: 'Assign Homework' },
   { to: '/teacher/students', icon: UsersRound, label: 'My Students' },
@@ -123,7 +126,10 @@ export default function Sidebar() {
           </button>
 
           {themeMenuOpen && (
-            <div className="absolute right-0 top-full mt-2 w-48 rounded-2xl border border-border bg-surface p-2 shadow-2xl z-50 animate-fade-up">
+            <div
+              className="absolute right-0 top-full z-[60] mt-2 w-48 rounded-2xl border border-border p-2 shadow-2xl"
+              style={{ backgroundColor: 'var(--color-surface-2)' }}
+            >
               {THEME_OPTIONS.map((t) => {
                 const isActive = resolvedTheme === t.id
                 return (
@@ -211,6 +217,26 @@ export default function Sidebar() {
             </NavLink>
           )
         })}
+
+        {isAdmin && !inTeacherArea && !inTherapyArea && (
+          <NavLink
+            to="/requests"
+            className={({ isActive }) =>
+              cn(
+                'group flex items-center gap-3 rounded-lg px-3 py-2.5 text-[14px] transition-colors',
+                isActive
+                  ? 'bg-accent-soft text-accent font-semibold'
+                  : 'text-text/80 hover:bg-accent-soft/60 hover:text-text',
+              )
+            }
+          >
+            <Inbox size={17} strokeWidth={2} className="shrink-0" />
+            <span className="flex-1">Requests</span>
+            <span className="font-ui rounded-full border border-accent/40 px-2 py-0.5 text-[10px] font-bold text-accent">
+              Admin
+            </span>
+          </NavLink>
+        )}
 
         {isAdmin && !inTeacherArea && !inTherapyArea && (
           <NavLink

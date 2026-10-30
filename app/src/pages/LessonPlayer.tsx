@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import Hls from 'hls.js'
 import { api } from '../lib/api'
 import { useAuthStore } from '../store/authStore'
 import { useToastStore } from '../store/toastStore'
@@ -99,6 +100,24 @@ export default function LessonPlayer() {
     [lessonId],
   )
 
+  /* Attach the encrypted HLS stream (Drive-mastered, R2-served) via hls.js. */
+  useEffect(() => {
+    const v = videoRef.current
+    if (!v || !lesson?.storagePath) return
+    const src = `/api/video/${lesson.id}/playlist`
+    let hls: Hls | null = null
+    if (Hls.isSupported()) {
+      hls = new Hls({ maxBufferLength: 30 })
+      hls.loadSource(src)
+      hls.attachMedia(v)
+    } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
+      v.src = src
+    }
+    return () => {
+      hls?.destroy()
+    }
+  }, [lesson?.storagePath, lesson?.id])
+
   /* Watch-position heartbeat: every 15 s while the video plays. */
   useEffect(() => {
     if (!lesson || done) return
@@ -194,10 +213,10 @@ export default function LessonPlayer() {
               allowFullScreen
               className="h-full w-full"
             />
-          ) : lesson.videoUrl ? (
+          ) : lesson.storagePath || lesson.videoUrl ? (
             <video
               ref={videoRef}
-              src={lesson.videoUrl}
+              src={lesson.storagePath ? undefined : lesson.videoUrl ?? undefined}
               controls
               controlsList="nodownload"
               disablePictureInPicture
