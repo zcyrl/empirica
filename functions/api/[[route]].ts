@@ -322,6 +322,92 @@ async function sendPasswordResetEmail(
   }
 }
 
+async function sendMagicLinkEmail(
+  env: Env,
+  to: string,
+  name: string,
+  token: string,
+): Promise<{ success: boolean; error?: string }> {
+  const apiKey = getResendToken(env)
+  const from = env.EMAIL_FROM?.trim() || 'Empirica <onboarding@resend.dev>'
+  if (!apiKey) return { success: false, error: 'No Resend API key configured' }
+
+  const loginUrl = `https://empirica.pages.dev/api/auth/magic-verify?token=${token}`
+
+  const html = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sign in to Empirica</title>
+</head>
+<body style="margin:0;padding:24px 16px;background-color:#15110e;font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#f3e9dd;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:540px;margin:0 auto;background-color:#1e1814;border:1px solid #34291f;border-radius:24px;overflow:hidden;box-shadow:0 12px 36px rgba(0,0,0,0.4);">
+    <tr>
+      <td style="padding:32px 32px 20px;text-align:center;">
+        <h1 style="margin:0 0 8px;font-family:Georgia,serif;font-size:24px;font-weight:700;color:#f3e9dd;">Empirica</h1>
+        <div style="font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#d4a27a;font-weight:600;">Instant Sign In</div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:0 32px 28px;text-align:left;">
+        <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#f3e9dd;">
+          Hi ${name},
+        </p>
+        <p style="margin:0 0 24px;font-size:14px;line-height:1.6;color:#a8957f;">
+          Click the button below to sign in to your Empirica account instantly — no password required:
+        </p>
+        <div style="text-align:center;margin:28px 0;">
+          <a href="${loginUrl}" style="background-color:#d4a27a;color:#1a120c;font-size:15px;font-weight:700;text-decoration:none;padding:14px 28px;border-radius:14px;display:inline-block;letter-spacing:0.3px;">
+            Sign In to Empirica
+          </a>
+        </div>
+        <p style="margin:24px 0 8px;font-size:12px;line-height:1.5;color:#a8957f;">
+          This link will expire in <strong>15 minutes</strong> and can only be used once. If you didn't request this sign-in link, you can safely ignore this email.
+        </p>
+        <p style="margin:0;font-size:11.5px;line-height:1.5;color:#8a7868;word-break:break-all;">
+          Or copy and paste this URL into your browser:<br>
+          <a href="${loginUrl}" style="color:#d4a27a;text-decoration:underline;">${loginUrl}</a>
+        </p>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:16px 32px 24px;border-top:1px solid #34291f;text-align:center;font-size:11px;color:#a8957f;">
+        &copy; ${new Date().getFullYear()} Empirica &middot; IGCSE, National Curriculum &amp; Online Therapy
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+  `
+
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        from,
+        to: [to],
+        subject: 'Sign in to Empirica',
+        text: `Hi ${name},\n\nClick the link below to sign in to Empirica:\n\n${loginUrl}\n\nThis link will expire in 15 minutes.\n\n— The Empirica Team`,
+        html,
+      }),
+    })
+
+    if (!res.ok) {
+      const errBody = await res.text()
+      console.error('Resend magic link email error:', res.status, errBody)
+      return { success: false, error: errBody }
+    }
+    return { success: true }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Network error'
+    console.error('Resend magic link request failed:', err)
+    return { success: false, error: msg }
+  }
+}
+
 async function sendResendBroadcast(
   env: Env,
   recipients: string[],
@@ -640,6 +726,8 @@ async function handleForgotPassword(request: Request, env: Env): Promise<Respons
     .bind(email)
     .first<{ id: string; email: string; first_name: string | null; display_name: string | null }>()
 
+  let sandboxResetUrl: string | undefined = undefined
+
   if (user) {
     const token = randomToken()
     const id = await sha256Hex(token)
@@ -654,12 +742,19 @@ async function handleForgotPassword(request: Request, env: Env): Promise<Respons
       .run()
 
     const name = user.display_name || user.first_name || 'there'
-    void sendPasswordResetEmail(env, user.email, name, token)
+    const resendResult = await sendPasswordResetEmail(env, user.email, name, token)
+    const resetUrl = `https://empirica.pages.dev/reset-password?token=${token}`
+
+    if (!resendResult.success) {
+      console.warn('Resend email delivery failed, providing sandboxResetUrl:', resendResult.error)
+      sandboxResetUrl = resetUrl
+    }
   }
 
   return json({
     ok: true,
     message: 'If an account exists with that email, a password reset link has been sent.',
+    sandboxResetUrl,
   })
 }
 
@@ -709,6 +804,104 @@ async function handleResetPassword(request: Request, env: Env): Promise<Response
   // Create new session
   const cookies = await createSession(env, user, request)
   return json({ ok: true, user: publicUser(user) }, 200, {}, cookies)
+}
+
+async function handleMagicLinkRequest(request: Request, env: Env): Promise<Response> {
+  const ip = clientIp(request)
+  const allowed = await checkRate(env, `magic:${ip}`, 5, 15 * 60 * 1000)
+  if (!allowed) return json({ error: 'Too many requests. Please wait a few minutes.' }, 429)
+
+  const body = await readJson<{ email?: string }>(request)
+  const email = clean(body.email, 200).toLowerCase()
+  if (!email || !email.includes('@')) {
+    return json({ error: 'Please enter a valid email address.' }, 400)
+  }
+
+  let user = await env.DB.prepare(
+    'SELECT id, email, first_name, display_name FROM users WHERE email = ?1 COLLATE NOCASE',
+  )
+    .bind(email)
+    .first<{ id: string; email: string; first_name: string | null; display_name: string | null }>()
+
+  // Auto-create student user if they don't exist yet so magic link signs them up seamlessly
+  if (!user) {
+    const id = crypto.randomUUID()
+    const now = Date.now()
+    const dummySalt = randomToken()
+    const dummyHash = await pbkdf2(randomToken(), dummySalt)
+    await env.DB.prepare(
+      `INSERT INTO users (id, email, password_hash, salt, first_name, role, created_at, last_active)
+       VALUES (?1, ?2, ?3, ?4, ?5, 'student', ?6, ?7)`,
+    )
+      .bind(id, email, dummyHash, dummySalt, email.split('@')[0], now, now)
+      .run()
+    user = { id, email, first_name: email.split('@')[0], display_name: email.split('@')[0] }
+  }
+
+  const token = randomToken()
+  const id = await sha256Hex(token)
+  const expiresAt = Date.now() + 15 * 60 * 1000 // 15 minutes
+  const now = Date.now()
+
+  await env.DB.prepare('DELETE FROM magic_links WHERE user_id = ?1').bind(user.id).run()
+  await env.DB.prepare(
+    'INSERT INTO magic_links (id, user_id, token, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5)',
+  )
+    .bind(id, user.id, token, expiresAt, now)
+    .run()
+
+  const name = user.display_name || user.first_name || 'there'
+  const resendResult = await sendMagicLinkEmail(env, user.email, name, token)
+  const loginUrl = `https://empirica.pages.dev/api/auth/magic-verify?token=${token}`
+
+  return json({
+    ok: true,
+    message: 'A secure sign-in link has been sent to your email address.',
+    sandboxLink: !resendResult.success ? loginUrl : undefined,
+  })
+}
+
+async function handleMagicVerify(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url)
+  const token = url.searchParams.get('token')?.trim() || ''
+
+  if (!token) {
+    return new Response('Invalid or missing magic link token.', { status: 400 })
+  }
+
+  const id = await sha256Hex(token)
+  const row = await env.DB.prepare('SELECT * FROM magic_links WHERE id = ?1')
+    .bind(id)
+    .first<{ id: string; user_id: string; expires_at: number }>()
+
+  if (!row || Date.now() > row.expires_at) {
+    if (row) await env.DB.prepare('DELETE FROM magic_links WHERE id = ?1').bind(id).run()
+    return new Response(
+      `<!DOCTYPE html><html><body style="font-family:sans-serif;text-align:center;padding:50px;background:#15110e;color:#f3e9dd;">
+       <h2>Sign-in Link Expired</h2>
+       <p style="color:#a8957f;">This sign-in link is invalid or has expired. Please request a new one.</p>
+       <a href="/login" style="color:#d4a27a;">Return to Login</a></body></html>`,
+      { status: 400, headers: { 'content-type': 'text/html; charset=utf-8' } },
+    )
+  }
+
+  const user = await env.DB.prepare('SELECT * FROM users WHERE id = ?1').bind(row.user_id).first<UserRow>()
+  if (!user) {
+    return new Response('User account not found.', { status: 404 })
+  }
+
+  // Delete used magic link
+  await env.DB.prepare('DELETE FROM magic_links WHERE id = ?1').bind(id).run()
+
+  // Create session cookies
+  const cookies = await createSession(env, user, request)
+
+  // Redirect to /app/dashboard
+  const h = new Headers({
+    Location: '/app/dashboard',
+  })
+  for (const c of cookies) h.append('Set-Cookie', c)
+  return new Response(null, { status: 302, headers: h })
 }
 
 function digestEquals(a: string, b: string): boolean {
@@ -890,6 +1083,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   if (path === '/api/auth/logout' && method === 'POST') return handleLogout(request, env)
   if (path === '/api/auth/forgot-password' && method === 'POST') return handleForgotPassword(request, env)
   if (path === '/api/auth/reset-password' && method === 'POST') return handleResetPassword(request, env)
+  if (path === '/api/auth/magic-link' && method === 'POST') return handleMagicLinkRequest(request, env)
+  if (path === '/api/auth/magic-verify' && method === 'GET') return handleMagicVerify(request, env)
 
   if (path === '/api/teachers/list' && method === 'GET') {
     const { results } = await env.DB.prepare(

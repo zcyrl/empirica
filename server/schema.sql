@@ -33,6 +33,15 @@ CREATE TABLE IF NOT EXISTS password_resets (
 );
 CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets(user_id);
 
+CREATE TABLE IF NOT EXISTS magic_links (
+  id         TEXT PRIMARY KEY,          -- SHA-256 of the magic token
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token      TEXT NOT NULL,             -- Plain random token (or hex)
+  expires_at INTEGER NOT NULL,          -- Timestamp in ms (e.g. 15 minutes)
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_magic_links_user ON magic_links(user_id);
+
 CREATE TABLE IF NOT EXISTS rate_limits (
   key          TEXT PRIMARY KEY,
   count        INTEGER NOT NULL,
