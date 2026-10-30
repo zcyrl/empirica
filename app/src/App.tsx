@@ -10,6 +10,7 @@ import { useEffect } from 'react'
 
 import LoginPage from './pages/LoginPage'
 import SignupPage from './pages/SignupPage'
+import ResetPasswordPage from './pages/ResetPasswordPage'
 import Dashboard from './pages/Dashboard'
 import Courses from './pages/Courses'
 import ManageCourses from './pages/ManageCourses'
@@ -189,6 +190,14 @@ export default function App() {
         element={
           <GuestOnly>
             <SignupPage />
+          </GuestOnly>
+        }
+      />
+      <Route
+        path="/reset-password"
+        element={
+          <GuestOnly>
+            <ResetPasswordPage />
           </GuestOnly>
         }
       />

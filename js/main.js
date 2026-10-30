@@ -108,6 +108,9 @@
   var authModalLastName = $("#authModalLastName");
   var authModalEmail = $("#authModalEmail");
   var authModalPassword = $("#authModalPassword");
+  var authModalPasswordField = $("#authModalPasswordField");
+  var authModalForgotRow = $("#authModalForgotRow");
+  var authModalForgotBtn = $("#authModalForgotBtn");
   var authModalToggleEye = $("#authModalToggleEye");
   var authModalSubmitBtn = $("#authModalSubmitBtn");
   var authModalBtnText = $("#authModalBtnText");
@@ -123,7 +126,20 @@
     if (authModalError) authModalError.hidden = true;
     if (authModalInfo) authModalInfo.hidden = true;
 
-    if (mode === "signup") {
+    if (mode === "forgot") {
+      if (authModalTitle) authModalTitle.textContent = "Reset your password";
+      if (authModalSubtitle) authModalSubtitle.textContent = "Enter your email and we'll send you a password reset link.";
+      if (authModalBtnText) authModalBtnText.textContent = "Send reset link";
+      if (authModalSwitchPrompt) authModalSwitchPrompt.textContent = "Remember your password?";
+      if (authModalSwitchBtn) authModalSwitchBtn.textContent = "Sign in";
+      if (authModalNamesRow) {
+        authModalNamesRow.classList.add("hidden-row");
+        authModalNamesRow.classList.remove("visible-row");
+      }
+      if (authModalPasswordField) authModalPasswordField.style.display = "none";
+      if (authModalForgotRow) authModalForgotRow.style.display = "none";
+      if (authModalPassword) authModalPassword.required = false;
+    } else if (mode === "signup") {
       if (authModalTitle) authModalTitle.textContent = "Create account";
       if (authModalSubtitle) authModalSubtitle.textContent = "Join Empirica to learn with the best and track your IGCSE journey.";
       if (authModalBtnText) authModalBtnText.textContent = "Create account";
@@ -133,7 +149,11 @@
         authModalNamesRow.classList.remove("hidden-row");
         authModalNamesRow.classList.add("visible-row");
       }
+      if (authModalPasswordField) authModalPasswordField.style.display = "";
+      if (authModalForgotRow) authModalForgotRow.style.display = "none";
+      if (authModalPassword) authModalPassword.required = true;
     } else {
+      // login mode
       if (authModalTitle) authModalTitle.textContent = "Sign in to continue";
       if (authModalSubtitle) authModalSubtitle.textContent = "Sign in to access your courses and save progress.";
       if (authModalBtnText) authModalBtnText.textContent = "Sign in";
@@ -143,6 +163,9 @@
         authModalNamesRow.classList.add("hidden-row");
         authModalNamesRow.classList.remove("visible-row");
       }
+      if (authModalPasswordField) authModalPasswordField.style.display = "";
+      if (authModalForgotRow) authModalForgotRow.style.display = "";
+      if (authModalPassword) authModalPassword.required = true;
     }
   }
 
@@ -173,9 +196,19 @@
     }
   });
 
+  if (authModalForgotBtn) {
+    authModalForgotBtn.onclick = function () {
+      setAuthModalMode("forgot");
+    };
+  }
+
   if (authModalSwitchBtn) {
     authModalSwitchBtn.onclick = function () {
-      setAuthModalMode(authCurrentMode === "login" ? "signup" : "login");
+      if (authCurrentMode === "forgot") {
+        setAuthModalMode("login");
+      } else {
+        setAuthModalMode(authCurrentMode === "login" ? "signup" : "login");
+      }
     };
   }
 
@@ -221,6 +254,39 @@
         }
         return;
       }
+
+      // Handle forgot password mode
+      if (authCurrentMode === "forgot") {
+        if (authModalSubmitBtn) authModalSubmitBtn.disabled = true;
+        if (authModalBtnText) authModalBtnText.textContent = "Sending reset link…";
+        try {
+          var fRes = await fetch("/api/auth/forgot-password", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: email })
+          });
+          var fData = await fRes.json();
+          if (!fRes.ok) throw new Error(fData.error || "Failed to send reset link.");
+          if (authModalInfo) {
+            authModalInfo.innerHTML =
+              '<div style="font-weight:600;display:flex;align-items:center;gap:6px;">' +
+              '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>' +
+              '<span>Reset link sent!</span></div>' +
+              '<div style="font-size:12px;margin-top:4px;opacity:0.9;">If an account exists for ' + email + ', check your inbox. Can\'t find it? Please check your spam or junk folder.</div>';
+            authModalInfo.hidden = false;
+          }
+        } catch (fErr) {
+          if (authModalError) {
+            authModalError.textContent = fErr.message || "Failed to send reset link.";
+            authModalError.hidden = false;
+          }
+        } finally {
+          if (authModalSubmitBtn) authModalSubmitBtn.disabled = false;
+          if (authModalBtnText) authModalBtnText.textContent = "Send reset link";
+        }
+        return;
+      }
+
       if (password.length < 8) {
         if (authModalError) {
           authModalError.textContent = "Password must be at least 8 characters long.";

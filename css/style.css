@@ -1724,6 +1724,28 @@ dialog::backdrop {
   color: var(--ink);
 }
 
+.auth-forgot-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -4px;
+  margin-bottom: 8px;
+}
+
+.auth-forgot-btn {
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 0;
+  transition: color 0.18s;
+}
+
+.auth-forgot-btn:hover {
+  color: var(--accent);
+}
+
 .auth-submit-btn {
   width: 100%;
   padding: 14px 20px;
