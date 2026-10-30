@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../lib/api'
 import { useToastStore } from '../store/toastStore'
 import type { EnrollmentCourse, LessonRow } from '../lib/types'
@@ -7,6 +7,7 @@ import Splash from '../components/Splash'
 
 export default function ManageCourses() {
   const push = useToastStore((s) => s.push)
+  const navigate = useNavigate()
   const [courses, setCourses] = useState<EnrollmentCourse[] | null>(null)
   const [openId, setOpenId] = useState<number | null>(null)
   const [lessons, setLessons] = useState<LessonRow[]>([])
@@ -115,24 +116,27 @@ export default function ManageCourses() {
                             className="accent-[var(--color-accent)] h-4 w-4"
                           />
                           <span className="flex-1">
-                            <span className={cnDone(l.done) + ' text-[14px] font-medium'}>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.preventDefault()
+                                navigate(`/lesson/${l.id}`)
+                              }}
+                              className={cnDone(l.done) + ' hover:text-accent text-left text-[14px] font-medium underline-offset-2 hover:underline'}
+                            >
                               {l.position}. {l.title}
-                            </span>
+                            </button>
                             {l.description && (
                               <span className="block text-[12px] text-muted">{l.description}</span>
                             )}
                           </span>
-                          {l.videoUrl && (
-                            <a
-                              href={l.videoUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              className="text-accent shrink-0 text-[12.5px] font-semibold hover:underline"
-                            >
-                              Watch
-                            </a>
-                          )}
+                          <Link
+                            to={`/lesson/${l.id}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className="text-accent shrink-0 text-[12.5px] font-semibold hover:underline"
+                          >
+                            Watch
+                          </Link>
                         </label>
                       ))
                     )}

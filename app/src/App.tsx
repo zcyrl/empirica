@@ -21,6 +21,11 @@ import TeacherOverview from './pages/teacher/Overview'
 import TeacherLessons from './pages/teacher/Lessons'
 import TeacherHomework from './pages/teacher/Homework'
 import TeacherStudents from './pages/teacher/Students'
+import Therapy from './pages/Therapy'
+import TherapyOverview from './pages/therapy/Overview'
+import TherapyAvailability from './pages/therapy/Availability'
+import TherapySessions from './pages/therapy/Sessions'
+import LessonPlayer from './pages/LessonPlayer'
 
 function GuestOnly({ children }: { children: ReactNode }) {
   const status = useAuthStore((s) => s.status)
@@ -50,6 +55,15 @@ function TeacherOnly({ children }: { children: ReactNode }) {
   if (status === 'loading') return <Splash />
   const teacher = !!user && (user.role === 'teacher' || user.isAdmin === true)
   if (!teacher) return <Navigate to="/dashboard" replace />
+  return children
+}
+
+function TherapistOnly({ children }: { children: ReactNode }) {
+  const user = useAuthStore((s) => s.user)
+  const status = useAuthStore((s) => s.status)
+  if (status === 'loading') return <Splash />
+  const therapist = !!user && (user.role === 'therapist' || user.isAdmin === true)
+  if (!therapist) return <Navigate to="/dashboard" replace />
   return children
 }
 
@@ -92,6 +106,32 @@ export default function App() {
         <Route path="/homework" element={<Homework />} />
         <Route path="/history" element={<History />} />
         <Route path="/profile" element={<ProfilePage />} />
+        <Route path="/therapy" element={<Therapy />} />
+        <Route path="/lesson/:id" element={<LessonPlayer />} />
+        <Route
+          path="/therapy-portal"
+          element={
+            <TherapistOnly>
+              <TherapyOverview />
+            </TherapistOnly>
+          }
+        />
+        <Route
+          path="/therapy-portal/availability"
+          element={
+            <TherapistOnly>
+              <TherapyAvailability />
+            </TherapistOnly>
+          }
+        />
+        <Route
+          path="/therapy-portal/sessions"
+          element={
+            <TherapistOnly>
+              <TherapySessions />
+            </TherapistOnly>
+          }
+        />
         <Route
           path="/users"
           element={

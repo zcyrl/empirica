@@ -12,11 +12,14 @@ export interface AuthUser {
   avatarUrl?: string | null
   createdAt?: number | string | null
   isAdmin?: boolean
-  /** 'student' | 'teacher' — admins can do everything teachers can. */
-  role?: 'student' | 'teacher'
+  /** Stable pseudonym (e.g. "Student-7f3a2c") used for watermarks & privacy. */
+  alias?: string
+  /** 'student' | 'teacher' | 'therapist' — admins can do everything. */
+  role?: 'student' | 'teacher' | 'therapist'
 }
 
 export const isTeacher = (u: AuthUser | null) => !!u && (u.role === 'teacher' || u.isAdmin === true)
+export const isTherapist = (u: AuthUser | null) => !!u && (u.role === 'therapist' || u.isAdmin === true)
 
 interface AuthState {
   user: AuthUser | null

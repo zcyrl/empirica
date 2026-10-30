@@ -4,10 +4,13 @@ import { useToastStore } from '../store/toastStore'
 import type { UserRow } from '../lib/types'
 import Splash from '../components/Splash'
 
+type Role = 'student' | 'teacher' | 'therapist'
+
 export default function UsersPage() {
   const push = useToastStore((s) => s.push)
   const [users, setUsers] = useState<UserRow[] | null>(null)
-  const [upgradeEmail, setUpgradeEmail] = useState('')
+  const [grantEmail, setGrantEmail] = useState('')
+  const [grantRole, setGrantRole] = useState<Role>('teacher')
   const [busy, setBusy] = useState(false)
 
   const reload = () => {
@@ -17,18 +20,33 @@ export default function UsersPage() {
   }
   useEffect(reload, [])
 
-  const setRole = async (email: string, role: 'student' | 'teacher') => {
+  const setRole = async (email: string, role: Role) => {
     setBusy(true)
     try {
       await api('/api/admin/users/role', { method: 'POST', body: JSON.stringify({ email, role }) })
       push(
-        role === 'teacher'
-          ? `${email} is now a teacher — the Teacher Portal tab will appear when they log in.`
-          : `${email} is now a student.`,
+        role === 'student'
+          ? `${email} is now a student — portal rights removed.`
+          : `${email} is now a ${role} — their portal tab appears on next login/refresh.`,
       )
       reload()
     } catch (e) {
       push(e instanceof Error ? e.message : 'Failed to update role', 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const revokeSession = async (email: string) => {
+    setBusy(true)
+    try {
+      const res = await api<{ email: string }>('/api/admin/users/' + encodeURIComponent(email) + '/action', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'revoke_session' }),
+      })
+      push(`${res.email} signed out everywhere — their device is kicked.`, 'ok')
+    } catch (e) {
+      push(e instanceof Error ? e.message : 'Failed to revoke session', 'err')
     } finally {
       setBusy(false)
     }
@@ -42,34 +60,41 @@ export default function UsersPage() {
         <div>
           <h1 className="text-[36px] leading-tight font-semibold">Users</h1>
           <p className="font-ui mt-1 text-[13.5px] text-muted">
-            Admin only — manage accounts and upgrade emails to teacher.
+            Admin only — choose who gets portal rights, and revoke devices.
           </p>
         </div>
       </header>
 
-      {/* Upgrade an email to teacher */}
+      {/* Grant rights by email */}
       <div className="rounded-card mb-6 border border-accent/40 bg-accent/5 p-5">
-        <h2 className="text-[17px] font-semibold">Upgrade an email to teacher</h2>
+        <h2 className="text-[17px] font-semibold">Grant portal rights by email</h2>
         <p className="font-ui mt-1 text-[12.5px] text-muted">
-          Enter the email address of an existing account. Teachers get the Teacher Portal tab (upload
-          lessons, assign homework, view students). The account must already exist — ask the teacher to
-          sign up first.
+          The account must already exist — ask them to sign up first. Teachers get the Teacher
+          Portal; therapists get the Therapy Portal (private sessions, encrypted Meet links).
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
           <input
             type="email"
-            value={upgradeEmail}
-            onChange={(e) => setUpgradeEmail(e.target.value)}
-            placeholder="teacher@example.com"
+            value={grantEmail}
+            onChange={(e) => setGrantEmail(e.target.value)}
+            placeholder="name@example.com"
             className="border-border bg-bg min-w-[240px] flex-1 rounded-lg border px-3 py-2.5 text-[14px] outline-none placeholder:text-muted/50 focus:border-accent"
           />
+          <select
+            value={grantRole}
+            onChange={(e) => setGrantRole(e.target.value as Role)}
+            className="border-border bg-bg rounded-lg border px-3 py-2.5 text-[14px] outline-none focus:border-accent"
+          >
+            <option value="teacher">Teacher</option>
+            <option value="therapist">Therapist</option>
+          </select>
           <button
             type="button"
-            disabled={busy || !upgradeEmail.trim()}
-            onClick={() => setRole(upgradeEmail.trim().toLowerCase(), 'teacher')}
+            disabled={busy || !grantEmail.trim()}
+            onClick={() => setRole(grantEmail.trim().toLowerCase(), grantRole)}
             className="bg-accent hover:bg-accent-hover font-ui rounded-lg px-4 py-2.5 text-[13px] font-semibold text-white disabled:opacity-60 dark:text-bg"
           >
-            Make teacher
+            Grant {grantRole === 'teacher' ? 'Teacher' : 'Therapist'} rights
           </button>
         </div>
       </div>
@@ -93,20 +118,36 @@ export default function UsersPage() {
                   ? 'border-violet-500/40 bg-violet-500/10 text-violet-700 dark:text-violet-300'
                   : u.role === 'teacher'
                     ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                    : 'border-border text-muted')
+                    : u.role === 'therapist'
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : 'border-border text-muted')
               }
             >
-              {u.isAdmin ? 'Admin' : u.role === 'teacher' ? 'Teacher' : 'Student'}
+              {u.isAdmin ? 'Admin' : u.role === 'teacher' ? 'Teacher' : u.role === 'therapist' ? 'Therapist' : 'Student'}
             </span>
-            {!u.isAdmin && u.role === 'teacher' && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => setRole(u.email, 'student')}
-                className="font-ui rounded-lg border border-border px-3 py-1.5 text-[12px] font-semibold text-muted transition-colors hover:border-accent hover:text-accent"
-              >
-                Demote to student
-              </button>
+            {!u.isAdmin && (
+              <>
+                <select
+                  value={u.role === 'teacher' || u.role === 'therapist' ? u.role : 'student'}
+                  disabled={busy}
+                  onChange={(e) => setRole(u.email, e.target.value as Role)}
+                  className="border-border bg-bg font-ui rounded-lg border px-2.5 py-1.5 text-[12px] outline-none focus:border-accent"
+                  title="Change role"
+                >
+                  <option value="student">Student</option>
+                  <option value="teacher">Teacher</option>
+                  <option value="therapist">Therapist</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => revokeSession(u.email)}
+                  title="Sign this account out on all devices"
+                  className="font-ui rounded-lg border border-border px-3 py-1.5 text-[12px] font-semibold text-muted transition-colors hover:border-danger hover:text-danger disabled:opacity-50"
+                >
+                  Revoke session
+                </button>
+              </>
             )}
           </div>
         ))}

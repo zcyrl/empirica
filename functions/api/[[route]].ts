@@ -12,6 +12,7 @@ export interface Env {
   RESEND_API_TOKEN?: string
   EMAIL_FROM?: string
   ADMIN_EMAIL?: string
+  TOKEN_ENC_KEY?: string
 }
 
 /* ───────────────────────────── helpers ───────────────────────────── */
@@ -251,6 +252,8 @@ const publicUser = (u: UserRow) => ({
   displayName: u.display_name,
   role: u.role,
   isAdmin: u.is_admin === 1,
+  /** Stable pseudonym shown in watermarks & staff views instead of the real name. */
+  alias: aliasFor(u.id),
   createdAt: u.created_at,
 })
 
@@ -336,6 +339,48 @@ const clientIp = (request: Request) =>
   'unknown'
 
 /* ─────────────────────────── course queries ──────────────────────── */
+
+/* ── crypto: AES-GCM at-rest encryption (Meet links etc.) ──────────── */
+
+async function tokenEncKey(env: Env): Promise<CryptoKey | null> {
+  const hex = env.TOKEN_ENC_KEY?.trim()
+  if (!hex || hex.length !== 64) return null // 32 bytes expected
+  const raw = hexToBytes(hex)
+  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
+}
+
+/** Returns "iv.hex:ciphertext.hex" or null when no key is configured. */
+async function encryptAtRest(env: Env, plaintext: string): Promise<string | null> {
+  const key = await tokenEncKey(env)
+  if (!key) return null
+  const iv = new Uint8Array(12)
+  crypto.getRandomValues(iv)
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoder.encode(plaintext))
+  return bytesToHex(iv) + ':' + bytesToHex(new Uint8Array(ct))
+}
+
+async function decryptAtRest(env: Env, blob: string): Promise<string | null> {
+  try {
+    const [ivHex, ctHex] = blob.split(':')
+    const key = await tokenEncKey(env)
+    if (!key || !ivHex || !ctHex) return null
+    const pt = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: hexToBytes(ivHex) },
+      key,
+      hexToBytes(ctHex),
+    )
+    return new TextDecoder().decode(pt)
+  } catch {
+    return null
+  }
+}
+
+/** Stable pseudonym so staff see aliases, never raw identities. */
+const aliasFor = (userId: string) => {
+  let h = 0
+  for (let i = 0; i < userId.length; i++) h = (h * 31 + userId.charCodeAt(i)) >>> 0
+  return 'Student-' + h.toString(16).slice(0, 6)
+}
 
 interface CourseRow {
   id: number
@@ -435,8 +480,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     if (path === '/api/admin/users/role' && method === 'POST') {
       const body = await readJson<{ email?: string; role?: string }>(request)
       const email = clean(body.email, 200).toLowerCase()
-      const role = body.role === 'teacher' ? 'teacher' : 'student'
-      if (!email) return json({ error: 'Enter the email address to upgrade.' }, 400)
+      const role = ['student', 'teacher', 'therapist'].includes(body.role ?? '') ? body.role! : 'student'
+      if (!email) return json({ error: 'Enter the email address to update.' }, 400)
 
       const target = await env.DB.prepare('SELECT * FROM users WHERE email = ?1').bind(email).first<UserRow>()
       if (!target)
@@ -444,18 +489,42 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
       await env.DB.prepare('UPDATE users SET role = ?1 WHERE id = ?2').bind(role, target.id).run()
 
-      // keep the teachers table in sync so the portal has a teacher identity
+      const name =
+        target.display_name || [target.first_name, target.last_name].filter(Boolean).join(' ') || email.split('@')[0]
+
+      // keep the teachers/therapists tables in sync so each portal has an identity
       if (role === 'teacher') {
         const t = await env.DB.prepare('SELECT id FROM teachers WHERE user_id = ?1').bind(target.id).first()
-        if (!t) {
-          const name =
-            target.display_name || [target.first_name, target.last_name].filter(Boolean).join(' ') || email.split('@')[0]
+        if (!t)
           await env.DB.prepare('INSERT INTO teachers (user_id, name, title) VALUES (?1, ?2, ?3)')
             .bind(target.id, name, 'Teacher')
             .run()
-        }
+      }
+      if (role === 'therapist') {
+        const t = await env.DB.prepare('SELECT id FROM therapists WHERE user_id = ?1').bind(target.id).first()
+        if (!t)
+          await env.DB.prepare('INSERT INTO therapists (user_id, name, title) VALUES (?1, ?2, ?3)')
+            .bind(target.id, name, 'Psychotherapist')
+            .run()
       }
       return json({ ok: true, email, role })
+    }
+
+    // admin actions on a user: revoke_session kicks the device immediately
+    const userAction = path.match(/^\/api\/admin\/users\/([^/]+)\/action$/)
+    if (userAction && method === 'POST') {
+      const body = await readJson<{ action?: string }>(request)
+      const target = await env.DB.prepare('SELECT * FROM users WHERE id = ?1 OR email = ?1')
+        .bind(decodeURIComponent(userAction[1]).toLowerCase())
+        .first<UserRow>()
+      if (!target) return json({ error: 'User not found.' }, 404)
+
+      if (body.action === 'revoke_session') {
+        await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(target.id).run()
+        await env.DB.prepare('UPDATE users SET active_session = NULL WHERE id = ?1').bind(target.id).run()
+        return json({ ok: true, action: 'revoke_session', email: target.email })
+      }
+      return json({ error: 'Unknown action.' }, 400)
     }
     return json({ error: 'Not found' }, 404)
   }
@@ -570,8 +639,57 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     )
   }
 
+  const meLesson = path.match(/^\/api\/me\/lessons\/(\d+)$/)
+  if (meLesson && method === 'GET') {
+    const lessonId = Number(meLesson[1])
+    const lesson = await env.DB.prepare(
+      `SELECT l.id, l.title, l.description, l.video_url, l.position, l.course_id, c.name AS course_name
+       FROM lessons l JOIN courses c ON c.id = l.course_id WHERE l.id = ?1`,
+    )
+      .bind(lessonId)
+      .first<{
+        id: number
+        title: string
+        description: string | null
+        video_url: string | null
+        position: number
+        course_id: number
+        course_name: string
+      }>()
+    if (!lesson) return json({ error: 'Lesson not found.' }, 404)
+    if (!(await isEnrolled(env, user.id, lesson.course_id)))
+      return json({ error: 'Enroll in this course first.' }, 403)
+    const prog = await env.DB.prepare(
+      'SELECT completed_at FROM lesson_progress WHERE user_id = ?1 AND lesson_id = ?2',
+    )
+      .bind(user.id, lessonId)
+      .first<{ completed_at: number }>()
+    const watch = await env.DB.prepare(
+      'SELECT position_sec FROM watch_positions WHERE user_id = ?1 AND lesson_id = ?2',
+    )
+      .bind(user.id, lessonId)
+      .first<{ position_sec: number }>()
+    const siblings = await env.DB.prepare(
+      'SELECT id, title, position FROM lessons WHERE course_id = ?1 ORDER BY position',
+    )
+      .bind(lesson.course_id)
+      .all<{ id: number; title: string; position: number }>()
+    return json({
+      id: lesson.id,
+      title: lesson.title,
+      description: lesson.description,
+      videoUrl: lesson.video_url,
+      position: lesson.position,
+      courseId: lesson.course_id,
+      courseName: lesson.course_name,
+      done: !!prog?.completed_at,
+      positionSec: watch?.position_sec ?? 0,
+      lessons: (siblings.results || []).map((r) => ({ id: r.id, title: r.title, position: r.position })),
+    })
+  }
+
   if (path === '/api/progress' && method === 'POST') {
-    const body = await readJson<{ lessonId?: number; done?: boolean }>(request)
+    const body = await readJson<{ lessonId?: number; done?: boolean; positionSec?: number }>(request)
     const lessonId = Number(body.lessonId)
     if (!lessonId) return json({ error: 'Missing lessonId.' }, 400)
     const lesson = await env.DB.prepare('SELECT id, course_id FROM lessons WHERE id = ?1')
@@ -587,12 +705,24 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         .run()
       return json({ ok: true })
     }
-    await env.DB.prepare(
-      `INSERT INTO lesson_progress (user_id, lesson_id, completed_at) VALUES (?1, ?2, ?3)
-       ON CONFLICT (user_id, lesson_id) DO NOTHING`,
-    )
-      .bind(user.id, lessonId, Date.now())
-      .run()
+    const posSec = Number.isFinite(body.positionSec) ? Math.max(0, Math.floor(body.positionSec!)) : null
+    if (body.done) {
+      await env.DB.prepare(
+        `INSERT INTO lesson_progress (user_id, lesson_id, completed_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (user_id, lesson_id) DO NOTHING`,
+      )
+        .bind(user.id, lessonId, Date.now())
+        .run()
+    }
+    if (posSec !== null) {
+      await env.DB.prepare(
+        `INSERT INTO watch_positions (user_id, lesson_id, position_sec, updated_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (user_id, lesson_id) DO UPDATE SET position_sec = ?3, updated_at = ?4`,
+      )
+        .bind(user.id, lessonId, posSec, Date.now())
+        .run()
+    }
+    if (!body.done && posSec === null) return json({ error: 'Nothing to save.' }, 400)
     return json({ ok: true })
   }
 
@@ -896,6 +1026,145 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     }
 
     return json({ error: 'Not found' }, 404)
+  }
+
+  /* ---------- therapy (therapist portal; /api/therapy/book below is for clients) ---------- */
+  if (path.startsWith('/api/therapy') && path !== '/api/therapy/book') {
+    const therapistRow = await env.DB.prepare('SELECT * FROM therapists WHERE user_id = ?1')
+      .bind(user.id)
+      .first<{ id: number; name: string; title: string | null }>()
+    if (!therapistRow) return json({ error: 'Forbidden — therapists only.' }, 403)
+
+    if (path === '/api/therapy/me' && method === 'GET') return json(therapistRow)
+
+    if (path === '/api/therapy/slots' && method === 'POST') {
+      const body = await readJson<{ startsAt?: number; endsAt?: number; meetUri?: string }>(request)
+      const startsAt = Number(body.startsAt)
+      const endsAt = Number(body.endsAt)
+      if (!startsAt || !endsAt || endsAt <= startsAt)
+        return json({ error: 'Enter a valid start and end time.' }, 400)
+      if (endsAt - startsAt > 4 * 60 * 60 * 1000)
+        return json({ error: 'A single session cannot exceed 4 hours.' }, 400)
+      const clash = await env.DB.prepare(
+        `SELECT 1 FROM therapy_slots WHERE therapist_id = ?1 AND booked_by IS NULL
+         AND starts_at < ?2 AND ends_at > ?3`,
+      )
+        .bind(therapistRow.id, endsAt, startsAt)
+        .first()
+      if (clash) return json({ error: 'That overlaps another open slot.' }, 409)
+      const meetEnc = body.meetUri ? await encryptAtRest(env, clean(body.meetUri, 500)) : null
+      await env.DB.prepare(
+        'INSERT INTO therapy_slots (therapist_id, starts_at, ends_at, meet_uri_enc, created_at) VALUES (?1, ?2, ?3, ?4, ?5)',
+      )
+        .bind(therapistRow.id, startsAt, endsAt, meetEnc, Date.now())
+        .run()
+      return json({ ok: true })
+    }
+
+    const slotDel = path.match(/^\/api\/therapy\/slots\/(\d+)$/)
+    if (slotDel && method === 'DELETE') {
+      await env.DB.prepare('DELETE FROM therapy_slots WHERE id = ?1 AND therapist_id = ?2 AND booked_by IS NULL')
+        .bind(Number(slotDel[1]), therapistRow.id)
+        .run()
+      return json({ ok: true })
+    }
+
+    if (path === '/api/therapy/sessions' && method === 'GET') {
+      const { results } = await env.DB.prepare(
+        `SELECT s.*, u.email AS client_email, u.display_name AS client_name
+         FROM therapy_slots s LEFT JOIN users u ON u.id = s.booked_by
+         WHERE s.therapist_id = ?1 ORDER BY s.starts_at DESC LIMIT 100`,
+      )
+        .bind(therapistRow.id)
+        .all<{
+          id: number
+          starts_at: number
+          ends_at: number
+          booked_by: string | null
+          meet_uri_enc: string | null
+          client_email: string | null
+          client_name: string | null
+        }>()
+      const out = []
+      for (const r of results || []) {
+        out.push({
+          id: r.id,
+          startsAt: r.starts_at,
+          endsAt: r.ends_at,
+          booked: !!r.booked_by,
+          clientAlias: r.booked_by ? aliasFor(r.booked_by) : null,
+          meetUri: r.meet_uri_enc ? await decryptAtRest(env, r.meet_uri_enc) : null,
+        })
+      }
+      return json(out)
+    }
+
+    return json({ error: 'Not found' }, 404)
+  }
+
+  /* ---------- therapy booking (any logged-in user) ---------- */
+  if (path === '/api/therapists' && method === 'GET') {
+    const { results } = await env.DB.prepare('SELECT id, name, title, bio FROM therapists ORDER BY id').all()
+    return json(results || [])
+  }
+
+  const therapistSlots = path.match(/^\/api\/therapists\/(\d+)\/slots$/)
+  if (therapistSlots && method === 'GET') {
+    const { results } = await env.DB.prepare(
+      `SELECT id, starts_at, ends_at FROM therapy_slots
+       WHERE therapist_id = ?1 AND booked_by IS NULL AND ends_at > ?2 ORDER BY starts_at LIMIT 60`,
+    )
+      .bind(Number(therapistSlots[1]), Date.now())
+      .all()
+    return json(
+      (results || []).map((r: Record<string, unknown>) => ({
+        id: r.id,
+        startsAt: r.starts_at,
+        endsAt: r.ends_at,
+      })),
+    )
+  }
+
+  if (path === '/api/therapy/book' && method === 'POST') {
+    const body = await readJson<{ slotId?: number }>(request)
+    const slotId = Number(body.slotId)
+    if (!slotId) return json({ error: 'Missing slotId.' }, 400)
+    const slot = await env.DB.prepare(
+      'SELECT id, starts_at, ends_at FROM therapy_slots WHERE id = ?1 AND booked_by IS NULL AND ends_at > ?2',
+    )
+      .bind(slotId, Date.now())
+      .first<{ id: number }>()
+    if (!slot) return json({ error: 'That slot is no longer available.' }, 409)
+    const res = await env.DB.prepare(
+      'UPDATE therapy_slots SET booked_by = ?1, booked_at = ?2 WHERE id = ?3 AND booked_by IS NULL',
+    )
+      .bind(user.id, Date.now(), slotId)
+      .run()
+    if (!res.meta.changes) return json({ error: 'That slot is no longer available.' }, 409)
+    return json({ ok: true })
+  }
+
+  if (path === '/api/me/sessions' && method === 'GET') {
+    const { results } = await env.DB.prepare(
+      `SELECT s.id, s.starts_at, s.ends_at, s.meet_uri_enc, t.name AS therapist_name
+       FROM therapy_slots s JOIN therapists t ON t.id = s.therapist_id
+       WHERE s.booked_by = ?1 AND s.ends_at > ?2 ORDER BY s.starts_at`,
+    )
+      .bind(user.id, Date.now() - 24 * 60 * 60 * 1000)
+      .all<{ id: number; starts_at: number; ends_at: number; meet_uri_enc: string | null; therapist_name: string }>()
+    const out = []
+    for (const r of results || []) {
+      // Reveal the Meet link only from T-10 minutes until the session ends
+      const revealable = Date.now() >= r.starts_at - 10 * 60 * 1000 && Date.now() <= r.ends_at
+      out.push({
+        id: r.id,
+        startsAt: r.starts_at,
+        endsAt: r.ends_at,
+        therapistName: r.therapist_name,
+        meetUri: revealable && r.meet_uri_enc ? await decryptAtRest(env, r.meet_uri_enc) : null,
+      })
+    }
+    return json(out)
   }
 
   return json({ error: 'Not found' }, 404)
