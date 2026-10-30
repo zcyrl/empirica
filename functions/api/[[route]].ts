@@ -17,18 +17,36 @@ export interface Env {
 /* ───────────────────────────── helpers ───────────────────────────── */
 
 const SESSION_COOKIE = 'empr_session'
-const SESSION_TTL = 60 * 60 * 24 * 30 // 30 days
+/** Non-sensitive, JS-readable companion cookie so the static landing page can
+ *  detect "logged in" (the real session cookie is HttpOnly and invisible to JS). */
+const HINT_COOKIE = 'empr_hint'
+const SESSION_TTL = 60 * 60 * 24 * 7 // 7 days, sliding
 const PBKDF2_ITERATIONS = 25_000
 const encoder = new TextEncoder()
 
 const DEFAULT_ADMIN_EMAIL = 'contact@empirica-igcse.com'
 const getAdminEmail = (env: Env) => (env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).trim().toLowerCase()
 
-const json = (data: unknown, status = 200, headers: Record<string, string> = {}) =>
-  new Response(JSON.stringify(data), {
-    status,
-    headers: { 'content-type': 'application/json; charset=utf-8', ...headers },
+const SECURITY_HEADERS: Record<string, string> = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+}
+
+const json = (
+  data: unknown,
+  status = 200,
+  headers: Record<string, string> = {},
+  setCookies: string[] = [],
+) => {
+  const h = new Headers({
+    'content-type': 'application/json; charset=utf-8',
+    ...SECURITY_HEADERS,
+    ...headers,
   })
+  for (const c of setCookies) h.append('Set-Cookie', c)
+  return new Response(JSON.stringify(data), { status, headers: h })
+}
 
 async function pbkdf2(password: string, saltHex: string): Promise<string> {
   const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, [
@@ -157,6 +175,7 @@ interface UserRow {
   display_name: string | null
   role: string
   is_admin: number
+  active_session: string | null
   created_at: number
   last_active: number | null
 }
@@ -164,16 +183,36 @@ interface UserRow {
 const sessionCookie = (token: string, secure: boolean, maxAge = SESSION_TTL) =>
   `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`
 
-async function createSession(env: Env, userId: string, secure: boolean): Promise<string> {
+const hintCookie = (secure: boolean, maxAge = SESSION_TTL) =>
+  `${HINT_COOKIE}=1; Path=/; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`
+
+/** Issues a fresh session. Students get exactly ONE active device: any prior
+ *  session row is deleted immediately and the active session hash is stored on
+ *  the user record (admins may keep multiple devices). */
+async function createSession(env: Env, user: { id: string; role: string; is_admin: number }, request: Request): Promise<string[]> {
   const token = randomToken()
   const id = await sha256Hex(token)
+  const now = Date.now()
+  const singleDevice = user.role === 'student' && user.is_admin !== 1
+
+  if (singleDevice) {
+    // device kick: invalidate every prior session now
+    await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(user.id).run()
+  } else {
+    await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1 AND expires_at < ?2')
+      .bind(user.id, now)
+      .run()
+  }
+
   await env.DB.prepare('INSERT INTO sessions (id, user_id, expires_at) VALUES (?1, ?2, ?3)')
-    .bind(id, userId, Date.now() + SESSION_TTL * 1000)
+    .bind(id, user.id, now + SESSION_TTL * 1000)
     .run()
-  await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1 AND expires_at < ?2')
-    .bind(userId, Date.now())
+  await env.DB.prepare('UPDATE users SET active_session = ?1, last_active = ?2 WHERE id = ?3')
+    .bind(id, now, user.id)
     .run()
-  return sessionCookie(token, secure)
+
+  const secure = !isPrivateRequest(request)
+  return [sessionCookie(token, secure), hintCookie(secure)]
 }
 
 async function userFromRequest(env: Env, request: Request): Promise<UserRow | null> {
@@ -181,12 +220,27 @@ async function userFromRequest(env: Env, request: Request): Promise<UserRow | nu
   if (!token) return null
   const id = await sha256Hex(token)
   const row = await env.DB.prepare(
-    `SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id
+    `SELECT u.*, s.id AS session_id, s.expires_at AS session_expires_at
+     FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.id = ?1 AND s.expires_at > ?2`,
   )
     .bind(id, Date.now())
-    .first<UserRow>()
-  return row ?? null
+    .first<UserRow & { session_id: string; session_expires_at: number }>()
+  if (!row) return null
+
+  // One-active-device enforcement for students: a newer login invalidates this one.
+  if (row.role === 'student' && row.is_admin !== 1 && row.active_session && row.active_session !== row.session_id)
+    return null
+
+  // Sliding expiry: bump the deadline when the session is more than 1 day old.
+  const msLeft = row.session_expires_at - Date.now()
+  if (msLeft < SESSION_TTL * 1000 - 24 * 60 * 60 * 1000) {
+    await env.DB.prepare('UPDATE sessions SET expires_at = ?1 WHERE id = ?2')
+      .bind(Date.now() + SESSION_TTL * 1000, row.session_id)
+      .run()
+  }
+
+  return row
 }
 
 const publicUser = (u: UserRow) => ({
@@ -233,18 +287,19 @@ async function handleSignup(request: Request, env: Env): Promise<Response> {
 
   // New accounts created with a teacher email pattern do nothing special; role upgrades are admin-driven.
   const row = await env.DB.prepare('SELECT * FROM users WHERE id = ?1').bind(id).first<UserRow>()
-  const secure = !isPrivateRequest(request)
   void sendWelcomeEmail(env, email, firstName || 'there')
-  return json(publicUser(row!), 200, { 'Set-Cookie': await createSession(env, id, secure) })
+  return json(publicUser(row!), 200, {}, await createSession(env, row!, request))
 }
 
 async function handleLogin(request: Request, env: Env): Promise<Response> {
-  if (!(await checkRate(env, `login:${clientIp(request)}`, 20, 15 * 60 * 1000)))
-    return json({ error: 'Too many login attempts. Try again later.' }, 429)
-
   const body = await readJson<{ email?: string; password?: string }>(request)
   const email = clean(body.email, 200).toLowerCase()
   const password = typeof body.password === 'string' ? body.password : ''
+
+  // Rate-limit per IP and per email account
+  if (!(await checkRate(env, `login:ip:${clientIp(request)}`, 20, 15 * 60 * 1000)) ||
+      !(await checkRate(env, `login:em:${email || 'blank'}`, 10, 15 * 60 * 1000)))
+    return json({ error: 'Too many login attempts. Try again later.' }, 429)
 
   const row = await env.DB.prepare('SELECT * FROM users WHERE email = ?1').bind(email).first<UserRow>()
   if (!row) return json({ error: 'Wrong email or password.' }, 401)
@@ -252,21 +307,20 @@ async function handleLogin(request: Request, env: Env): Promise<Response> {
   const hash = await pbkdf2(password, row.salt)
   if (!digestEquals(hash, row.password_hash)) return json({ error: 'Wrong email or password.' }, 401)
 
-  await env.DB.prepare('UPDATE users SET last_active = ?1 WHERE id = ?2').bind(Date.now(), row.id).run()
-  const secure = !isPrivateRequest(request)
-  return json(publicUser(row), 200, { 'Set-Cookie': await createSession(env, row.id, secure) })
+  return json(publicUser(row), 200, {}, await createSession(env, row, request))
 }
 
 async function handleLogout(request: Request, env: Env): Promise<Response> {
   const token = getCookie(request, SESSION_COOKIE)
+  const secure = !isPrivateRequest(request)
   if (token) {
     const id = await sha256Hex(token)
     await env.DB.prepare('DELETE FROM sessions WHERE id = ?1').bind(id).run()
   }
-  const secure = !isPrivateRequest(request)
-  return json({ ok: true }, 200, {
-    'Set-Cookie': `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure ? '; Secure' : ''}`,
-  })
+  return json({ ok: true }, 200, {}, [
+    `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure ? '; Secure' : ''}`,
+    `${HINT_COOKIE}=; Path=/; SameSite=Lax; Max-Age=0${secure ? '; Secure' : ''}`,
+  ])
 }
 
 function digestEquals(a: string, b: string): boolean {

@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS users (
   display_name  TEXT,
   role          TEXT NOT NULL DEFAULT 'student',   -- 'student' | 'teacher'
   is_admin      INTEGER NOT NULL DEFAULT 0,
+  active_session TEXT,                             -- SHA-256 of the single active session (device kick)
   created_at    INTEGER NOT NULL,
   last_active   INTEGER
 );
