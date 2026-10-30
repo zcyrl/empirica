@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, X, Eye, EyeOff, Loader2, Mail, Check } from 'lucide-react'
+import { X, Eye, EyeOff, Loader2, Mail, Check } from 'lucide-react'
 import { useAuthStore } from '../store/authStore'
 import { useToastStore } from '../store/toastStore'
 import { cn } from '../lib/cn'
@@ -87,34 +87,25 @@ export default function AuthWindow({ initialMode = 'login', onClose }: AuthWindo
   }
 
   return (
-    <div className="relative w-full max-w-[460px] rounded-3xl border border-white/10 bg-[#1e1c24]/95 p-6 sm:p-8 text-white shadow-2xl backdrop-blur-2xl transition-all duration-300">
-      {/* Top Header Row with Back and Close */}
-      <div className="flex items-center justify-between pb-4">
+    <div className="relative w-full max-w-[460px] rounded-3xl border border-border bg-surface p-6 sm:p-8 text-text shadow-2xl backdrop-blur-2xl transition-all duration-300">
+      {/* Top Header Row with Only Close Button (No redundant Back button) */}
+      <div className="flex items-center justify-end pb-3">
         <button
           type="button"
           onClick={handleClose}
-          className="group inline-flex items-center gap-1.5 text-[13px] font-medium text-white/60 hover:text-white transition-colors cursor-pointer"
-        >
-          <ArrowLeft size={16} className="transition-transform group-hover:-translate-x-0.5" />
-          <span>Back</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={handleClose}
-          className="flex h-7 w-7 items-center justify-center rounded-full text-white/60 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
+          className="flex h-8 w-8 items-center justify-center rounded-full text-muted hover:bg-surface-2 hover:text-text transition-colors cursor-pointer"
           aria-label="Close"
         >
-          <X size={17} />
+          <X size={18} />
         </button>
       </div>
 
       {/* Main Title & Subtitle */}
-      <div className="pt-2 pb-5">
-        <h2 className="text-[22px] sm:text-[24px] font-bold tracking-tight text-white transition-all duration-300">
+      <div className="pt-1 pb-5">
+        <h2 className="text-[22px] sm:text-[24px] font-bold tracking-tight text-text transition-all duration-300">
           {mode === 'login' ? 'Sign in to continue' : 'Create account'}
         </h2>
-        <p className="mt-1 text-[13px] leading-relaxed text-white/60 transition-all duration-300">
+        <p className="mt-1 text-[13px] leading-relaxed text-muted transition-all duration-300">
           {mode === 'login'
             ? 'Sign in to access your courses and save progress.'
             : 'Join Empirica to learn with the best and track your IGCSE journey.'}
@@ -123,15 +114,21 @@ export default function AuthWindow({ initialMode = 'login', onClose }: AuthWindo
 
       {/* Error notification banner */}
       {error && (
-        <div className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-[12.5px] text-red-300 animate-fade-in">
+        <div className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-[12.5px] text-red-400 animate-fade-in">
           {error}
         </div>
       )}
 
+      {/* Magic link confirmation banner with spam hint */}
       {magicLinkSent && (
-        <div className="mb-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-[12.5px] text-emerald-300 animate-fade-in flex items-center gap-2">
-          <Mail size={15} />
-          <span>Check your inbox for a quick sign-in link.</span>
+        <div className="mb-4 rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3.5 py-3 text-[12.5px] text-emerald-400 animate-fade-in">
+          <div className="flex items-center gap-2 font-medium">
+            <Mail size={16} />
+            <span>Check your inbox for a quick sign-in link!</span>
+          </div>
+          <p className="mt-1 pl-6 text-[11.5px] opacity-90">
+            Can&apos;t find the email? Please check your spam or junk folder.
+          </p>
         </div>
       )}
 
@@ -151,7 +148,7 @@ export default function AuthWindow({ initialMode = 'login', onClose }: AuthWindo
               onChange={(e) => setFirstName(e.target.value)}
               placeholder="First name"
               tabIndex={mode === 'signup' ? 0 : -1}
-              className="w-full rounded-2xl border border-white/10 bg-[#16141a] px-4 py-3 text-[14px] text-white placeholder-white/40 outline-none transition-colors focus:border-amber-400/80 focus:ring-1 focus:ring-amber-400/50"
+              className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
             />
           </div>
           <div>
@@ -161,7 +158,7 @@ export default function AuthWindow({ initialMode = 'login', onClose }: AuthWindo
               onChange={(e) => setLastName(e.target.value)}
               placeholder="Last name"
               tabIndex={mode === 'signup' ? 0 : -1}
-              className="w-full rounded-2xl border border-white/10 bg-[#16141a] px-4 py-3 text-[14px] text-white placeholder-white/40 outline-none transition-colors focus:border-amber-400/80 focus:ring-1 focus:ring-amber-400/50"
+              className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
             />
           </div>
         </div>
@@ -174,8 +171,8 @@ export default function AuthWindow({ initialMode = 'login', onClose }: AuthWindo
             autoComplete="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="contact@empirica-igcse.com"
-            className="w-full rounded-2xl border border-white/10 bg-[#16141a] px-4 py-3 text-[14px] text-white placeholder-white/40 outline-none transition-colors focus:border-amber-400/80 focus:ring-1 focus:ring-amber-400/50"
+            placeholder="you@example.com"
+            className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
           />
         </div>
 
@@ -188,25 +185,25 @@ export default function AuthWindow({ initialMode = 'login', onClose }: AuthWindo
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="••••••••••••"
-            className="w-full rounded-2xl border border-white/10 bg-[#16141a] px-4 py-3 pr-11 text-[14px] text-white placeholder-white/40 outline-none transition-colors focus:border-amber-400/80 focus:ring-1 focus:ring-amber-400/50 tracking-wider"
+            className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 pr-11 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40 tracking-wider"
           />
           <button
             type="button"
             onClick={() => setShowPassword(!showPassword)}
             tabIndex={-1}
-            className="absolute right-3.5 top-1/2 -translate-y-1/2 text-white/50 hover:text-white transition-colors cursor-pointer"
+            className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted hover:text-text transition-colors cursor-pointer"
             aria-label={showPassword ? 'Hide password' : 'Show password'}
           >
             {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
           </button>
         </div>
 
-        {/* Primary Action Button (Sleek light high-contrast pill) */}
+        {/* Primary Action Button */}
         <div className="pt-2">
           <button
             type="submit"
             disabled={busy}
-            className="w-full rounded-2xl bg-[#efeef5] hover:bg-white text-[#16141a] py-3.5 px-4 text-[14.5px] font-bold tracking-tight transition-all duration-200 cursor-pointer hover:shadow-lg disabled:opacity-60 flex items-center justify-center gap-2"
+            className="w-full rounded-2xl bg-text hover:opacity-90 text-bg py-3.5 px-4 text-[14.5px] font-bold tracking-tight transition-all duration-200 cursor-pointer hover:shadow-lg disabled:opacity-60 flex items-center justify-center gap-2"
           >
             {busy ? (
               <>
@@ -222,25 +219,29 @@ export default function AuthWindow({ initialMode = 'login', onClose }: AuthWindo
         </div>
 
         {/* Secondary options (Email me a link / Switch mode) */}
-        <div className="space-y-2 pt-2 text-center text-[13px]">
+        <div className="space-y-1.5 pt-2 text-center text-[13px]">
           <div>
             <button
               type="button"
               onClick={handleMagicLink}
-              className="text-white/60 hover:text-white transition-colors cursor-pointer"
+              className="text-muted hover:text-text transition-colors cursor-pointer"
             >
               Email me a sign-in link instead
             </button>
           </div>
 
-          <div className="text-white/60">
+          <p className="text-[11.5px] text-muted/70">
+            Can&apos;t find the email? Check your spam or junk folder.
+          </p>
+
+          <div className="text-muted pt-1">
             {mode === 'signup' ? (
               <>
                 Already have an account?{' '}
                 <button
                   type="button"
                   onClick={() => switchMode('login')}
-                  className="font-semibold text-white underline underline-offset-2 hover:text-amber-300 transition-colors cursor-pointer ml-1"
+                  className="font-semibold text-accent underline underline-offset-2 hover:opacity-80 transition-opacity cursor-pointer ml-1"
                 >
                   Sign in
                 </button>
@@ -251,7 +252,7 @@ export default function AuthWindow({ initialMode = 'login', onClose }: AuthWindo
                 <button
                   type="button"
                   onClick={() => switchMode('signup')}
-                  className="font-semibold text-white underline underline-offset-2 hover:text-amber-300 transition-colors cursor-pointer ml-1"
+                  className="font-semibold text-accent underline underline-offset-2 hover:opacity-80 transition-opacity cursor-pointer ml-1"
                 >
                   Create account
                 </button>
@@ -262,7 +263,7 @@ export default function AuthWindow({ initialMode = 'login', onClose }: AuthWindo
 
         {/* Checkbox: Email me new features and tips */}
         <div className="pt-2 pb-1">
-          <label className="flex items-center justify-center gap-2.5 cursor-pointer text-white/70 hover:text-white transition-colors select-none">
+          <label className="flex items-center justify-center gap-2.5 cursor-pointer text-muted hover:text-text transition-colors select-none">
             <input
               type="checkbox"
               checked={emailFeatures}
@@ -273,8 +274,8 @@ export default function AuthWindow({ initialMode = 'login', onClose }: AuthWindo
               className={cn(
                 'flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors',
                 emailFeatures
-                  ? 'border-amber-400 bg-amber-400 text-[#16141a]'
-                  : 'border-white/30 bg-white/5 hover:border-white/50',
+                  ? 'border-accent bg-accent text-on'
+                  : 'border-border bg-surface-2 hover:border-muted',
               )}
             >
               {emailFeatures && <Check size={12} strokeWidth={3} />}
@@ -284,13 +285,13 @@ export default function AuthWindow({ initialMode = 'login', onClose }: AuthWindo
         </div>
 
         {/* Terms footer */}
-        <p className="text-center text-[11px] text-white/40 pt-1">
+        <p className="text-center text-[11px] text-muted/60 pt-1">
           By continuing you agree to the{' '}
-          <a href="#terms" className="underline hover:text-white/70">
+          <a href="#terms" className="underline hover:text-text">
             Terms
           </a>{' '}
           and{' '}
-          <a href="#privacy" className="underline hover:text-white/70">
+          <a href="#privacy" className="underline hover:text-text">
             Privacy Policy
           </a>
           .

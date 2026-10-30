@@ -1,3 +1,4 @@
+import { useState, useRef, useEffect } from 'react'
 import { NavLink, useNavigate, useLocation, Link } from 'react-router-dom'
 import {
   LayoutDashboard,
@@ -17,13 +18,12 @@ import {
   CalendarDays,
   Video,
   Sun,
-  Moon,
   MessageSquareHeart,
 } from 'lucide-react'
 import Logo from './Logo'
 import { cn } from '../lib/cn'
 import { useAuthStore, isTeacher, isTherapist } from '../store/authStore'
-import { useThemeStore } from '../store/themeStore'
+import { useThemeStore, THEME_OPTIONS } from '../store/themeStore'
 
 const studentItems = [
   { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
@@ -57,7 +57,9 @@ export default function Sidebar() {
   const user = useAuthStore((s) => s.user)
   const logout = useAuthStore((s) => s.logout)
   const resolvedTheme = useThemeStore((s) => s.resolvedTheme)
-  const toggleTheme = useThemeStore((s) => s.toggleTheme)
+  const setTheme = useThemeStore((s) => s.setTheme)
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false)
+  const themeMenuRef = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
   const location = useLocation()
   const isAdmin = user?.isAdmin === true
@@ -67,6 +69,23 @@ export default function Sidebar() {
   const inTherapyArea = location.pathname.startsWith('/therapy-portal')
 
   const items = inTeacherArea ? teacherItems : inTherapyArea ? therapistItems : studentItems
+
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
+        setThemeMenuOpen(false)
+      }
+    }
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setThemeMenuOpen(false)
+    }
+    document.addEventListener('mousedown', handleOutsideClick)
+    document.addEventListener('keydown', handleEsc)
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick)
+      document.removeEventListener('keydown', handleEsc)
+    }
+  }, [])
 
   const signOut = async () => {
     await logout()
@@ -78,7 +97,7 @@ export default function Sidebar() {
 
   return (
     <aside className="bg-surface hidden h-full w-60 shrink-0 flex-col border-r border-border md:flex">
-      {/* Top Header Row with Logo and Theme Switcher (Matching Image 5) */}
+      {/* Top Header Row with Logo and Theme Switcher (Matching Image 3 & Image 5) */}
       <div className="flex items-center justify-between px-5 pt-6 pb-7">
         <div className="flex items-center gap-3">
           <Logo size={40} />
@@ -90,16 +109,49 @@ export default function Sidebar() {
           </div>
         </div>
 
-        {/* Theme Icon Button (Sun / Moon) - Perfectly matching Paper Sync */}
-        <button
-          type="button"
-          onClick={toggleTheme}
-          className="rounded-lg p-1.5 text-muted hover:bg-accent-soft hover:text-accent transition-colors cursor-pointer"
-          title={resolvedTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-          aria-label="Switch theme"
-        >
-          {resolvedTheme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
-        </button>
+        {/* Theme Dropdown Toggle Button (Matching Image 3) */}
+        <div className="relative" ref={themeMenuRef}>
+          <button
+            type="button"
+            onClick={() => setThemeMenuOpen(!themeMenuOpen)}
+            className="rounded-lg p-1.5 text-muted hover:bg-accent-soft hover:text-accent transition-colors cursor-pointer"
+            title="Switch theme"
+            aria-label="Switch theme"
+            aria-expanded={themeMenuOpen}
+          >
+            <Sun size={17} />
+          </button>
+
+          {themeMenuOpen && (
+            <div className="absolute right-0 top-full mt-2 w-48 rounded-2xl border border-border bg-surface p-2 shadow-2xl z-50 animate-fade-up">
+              {THEME_OPTIONS.map((t) => {
+                const isActive = resolvedTheme === t.id
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setTheme(t.id)
+                      setThemeMenuOpen(false)
+                    }}
+                    className={cn(
+                      'w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-medium transition-colors text-left cursor-pointer',
+                      isActive
+                        ? 'bg-accent/15 text-accent font-semibold'
+                        : 'text-text hover:bg-accent/10',
+                    )}
+                  >
+                    <span
+                      className="w-4 h-4 rounded-full shrink-0 border border-border/80 shadow-xs"
+                      style={{ background: t.swatch }}
+                    />
+                    <span>{t.name}</span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
       <nav className="flex flex-1 flex-col gap-1 px-3 overflow-y-auto no-scrollbar">

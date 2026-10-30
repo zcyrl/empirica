@@ -21,33 +21,33 @@
   }
 
   // Wire auth & contact links
-  $$("[data-login]").forEach(function (a) { a.href = C.LOGIN_URL || "/login"; });
-  $$("[data-signup]").forEach(function (a) { a.href = C.SIGNUP_URL || "/register"; });
   $$("[data-contact]").forEach(function (a) { a.href = C.CONTACT_URL || "#"; });
 
   /* ==========================================================================
      1. Themes System (5 Themes from PLAN.md) + Distinct Two-Tone Contrast Swatches
      ========================================================================== */
   var THEMES = [
-    ["dark", "Mocha Dark", "linear-gradient(135deg, #15110e 50%, #d4a27a 50%)"],
-    ["light", "Mocha Light", "linear-gradient(135deg, #f4ede4 50%, #8b5e3c 50%)"],
-    ["sage", "Sage", "linear-gradient(135deg, #eef0e6 50%, #5f7a52 50%)"],
-    ["rose", "Rose Sand", "linear-gradient(135deg, #f6ebe7 50%, #b0605a 50%)"],
-    ["ink", "Midnight Ink", "linear-gradient(135deg, #12161b 50%, #8fb3d9 50%)"]
+    ["dark", "Mocha Dark", "linear-gradient(135deg, #1c1612 50%, #c8966e 50%)"],
+    ["light", "Mocha Light", "linear-gradient(135deg, #fbf6ee 50%, #7b5336 50%)"],
+    ["sage", "Sage", "linear-gradient(135deg, #edf1ea 50%, #597856 50%)"],
+    ["rose", "Rose Sand", "linear-gradient(135deg, #faedeb 50%, #b35d57 50%)"],
+    ["midnight", "Midnight Ink", "linear-gradient(135deg, #12161f 50%, #8ba8dc 50%)"]
   ];
 
   var menu = $("#themeMenu");
   var btn = $("#themeBtn");
 
   function setTheme(t) {
-    document.documentElement.dataset.theme = t;
-    if (document.body) document.body.dataset.theme = t;
-    set("theme", t);
+    var resolved = (t === "ink" || t === "midnight") ? "midnight" : t;
+    document.documentElement.dataset.theme = resolved;
+    if (document.body) document.body.dataset.theme = resolved;
+    set("theme", resolved);
+    set("empirica-theme", resolved);
     $$("#themeMenu button").forEach(function (b) {
-      b.setAttribute("aria-checked", String(b.dataset.t === t));
+      b.setAttribute("aria-checked", String(b.dataset.t === resolved));
     });
     $$(".swatches button").forEach(function (b) {
-      b.setAttribute("aria-pressed", String(b.dataset.t === t));
+      b.setAttribute("aria-pressed", String(b.dataset.t === resolved));
     });
   }
 
@@ -88,9 +88,204 @@
       }
     });
 
-    var initialTheme = get("theme") || document.documentElement.getAttribute("data-theme") || "dark";
+    var initialTheme = get("theme") || get("empirica-theme") || document.documentElement.getAttribute("data-theme") || "dark";
     setTheme(initialTheme);
   }
+
+  /* ==========================================================================
+     FLOATING AUTH MODAL (Overlays home page smoothly without leaving the tab)
+     ========================================================================== */
+  var authModal = $("#authModal");
+  var authModalForm = $("#authModalForm");
+  var authModalClose = $("#authModalClose");
+  var authModalBackdrop = $("#authModalBackdrop");
+  var authModalTitle = $("#authModalTitle");
+  var authModalSubtitle = $("#authModalSubtitle");
+  var authModalError = $("#authModalError");
+  var authModalInfo = $("#authModalInfo");
+  var authModalNamesRow = $("#authModalNamesRow");
+  var authModalFirstName = $("#authModalFirstName");
+  var authModalLastName = $("#authModalLastName");
+  var authModalEmail = $("#authModalEmail");
+  var authModalPassword = $("#authModalPassword");
+  var authModalToggleEye = $("#authModalToggleEye");
+  var authModalSubmitBtn = $("#authModalSubmitBtn");
+  var authModalBtnText = $("#authModalBtnText");
+  var authModalMagicBtn = $("#authModalMagicBtn");
+  var authModalSwitchBtn = $("#authModalSwitchBtn");
+  var authModalSwitchPrompt = $("#authModalSwitchPrompt");
+  var authModalNewsletter = $("#authModalNewsletter");
+
+  var authCurrentMode = "login";
+
+  function setAuthModalMode(mode) {
+    authCurrentMode = mode;
+    if (authModalError) authModalError.hidden = true;
+    if (authModalInfo) authModalInfo.hidden = true;
+
+    if (mode === "signup") {
+      if (authModalTitle) authModalTitle.textContent = "Create account";
+      if (authModalSubtitle) authModalSubtitle.textContent = "Join Empirica to learn with the best and track your IGCSE journey.";
+      if (authModalBtnText) authModalBtnText.textContent = "Create account";
+      if (authModalSwitchPrompt) authModalSwitchPrompt.textContent = "Already have an account?";
+      if (authModalSwitchBtn) authModalSwitchBtn.textContent = "Sign in";
+      if (authModalNamesRow) {
+        authModalNamesRow.classList.remove("hidden-row");
+        authModalNamesRow.classList.add("visible-row");
+      }
+    } else {
+      if (authModalTitle) authModalTitle.textContent = "Sign in to continue";
+      if (authModalSubtitle) authModalSubtitle.textContent = "Sign in to access your courses and save progress.";
+      if (authModalBtnText) authModalBtnText.textContent = "Sign in";
+      if (authModalSwitchPrompt) authModalSwitchPrompt.textContent = "Don't have an account?";
+      if (authModalSwitchBtn) authModalSwitchBtn.textContent = "Create account";
+      if (authModalNamesRow) {
+        authModalNamesRow.classList.add("hidden-row");
+        authModalNamesRow.classList.remove("visible-row");
+      }
+    }
+  }
+
+  function openAuthModal(mode) {
+    if (!authModal) return;
+    setAuthModalMode(mode || "login");
+    authModal.classList.add("open");
+    authModal.setAttribute("aria-hidden", "false");
+    document.body.style.overflow = "hidden";
+    if (authModalEmail) {
+      setTimeout(function () { authModalEmail.focus(); }, 120);
+    }
+  }
+
+  function closeAuthModal() {
+    if (!authModal) return;
+    authModal.classList.remove("open");
+    authModal.setAttribute("aria-hidden", "true");
+    document.body.style.overflow = "";
+  }
+
+  if (authModalClose) authModalClose.onclick = closeAuthModal;
+  if (authModalBackdrop) authModalBackdrop.onclick = closeAuthModal;
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && authModal && authModal.classList.contains("open")) {
+      closeAuthModal();
+    }
+  });
+
+  if (authModalSwitchBtn) {
+    authModalSwitchBtn.onclick = function () {
+      setAuthModalMode(authCurrentMode === "login" ? "signup" : "login");
+    };
+  }
+
+  if (authModalToggleEye && authModalPassword) {
+    authModalToggleEye.onclick = function () {
+      var isPass = authModalPassword.type === "password";
+      authModalPassword.type = isPass ? "text" : "password";
+    };
+  }
+
+  if (authModalMagicBtn) {
+    authModalMagicBtn.onclick = function () {
+      var emailVal = (authModalEmail ? authModalEmail.value : "").trim();
+      if (!emailVal) {
+        if (authModalError) {
+          authModalError.textContent = "Please enter your email address first.";
+          authModalError.hidden = false;
+        }
+        if (authModalInfo) authModalInfo.hidden = true;
+        if (authModalEmail) authModalEmail.focus();
+        return;
+      }
+      if (authModalError) authModalError.hidden = true;
+      if (authModalInfo) authModalInfo.hidden = false;
+    };
+  }
+
+  if (authModalForm) {
+    authModalForm.onsubmit = async function (e) {
+      e.preventDefault();
+      if (authModalError) authModalError.hidden = true;
+
+      var email = (authModalEmail ? authModalEmail.value : "").trim();
+      var password = (authModalPassword ? authModalPassword.value : "");
+      var firstName = (authModalFirstName ? authModalFirstName.value : "").trim();
+      var lastName = (authModalLastName ? authModalLastName.value : "").trim();
+      var newsletter = authModalNewsletter ? authModalNewsletter.checked : true;
+
+      if (!email) {
+        if (authModalError) {
+          authModalError.textContent = "Please enter your email.";
+          authModalError.hidden = false;
+        }
+        return;
+      }
+      if (password.length < 8) {
+        if (authModalError) {
+          authModalError.textContent = "Password must be at least 8 characters long.";
+          authModalError.hidden = false;
+        }
+        return;
+      }
+
+      if (authModalSubmitBtn) authModalSubmitBtn.disabled = true;
+      if (authModalBtnText) authModalBtnText.textContent = authCurrentMode === "signup" ? "Creating account…" : "Signing in…";
+
+      try {
+        var endpoint = authCurrentMode === "signup" ? "/api/auth/register" : "/api/auth/login";
+        var payload = authCurrentMode === "signup"
+          ? { email: email, password: password, firstName: firstName, lastName: lastName, newsletterOptIn: newsletter }
+          : { email: email, password: password };
+
+        var res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+
+        var data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Authentication failed.");
+        }
+
+        if (data.token) {
+          set("empirica_token", data.token);
+          set("empirica_user", JSON.stringify(data.user));
+          window.location.href = "/app/dashboard";
+        }
+      } catch (err) {
+        if (authModalError) {
+          authModalError.textContent = err.message || "An unexpected error occurred.";
+          authModalError.hidden = false;
+        }
+      } finally {
+        if (authModalSubmitBtn) authModalSubmitBtn.disabled = false;
+        if (authModalBtnText) authModalBtnText.textContent = authCurrentMode === "signup" ? "Create account" : "Sign in";
+      }
+    };
+  }
+
+  // Intercept all data-login and data-signup clicks
+  $$("[data-login]").forEach(function (a) {
+    a.href = "#login";
+    a.onclick = function (e) {
+      e.preventDefault();
+      var d = $("#auth");
+      if (d && typeof d.close === "function" && d.open) d.close();
+      openAuthModal("login");
+    };
+  });
+
+  $$("[data-signup]").forEach(function (a) {
+    a.href = "#signup";
+    a.onclick = function (e) {
+      e.preventDefault();
+      var d = $("#auth");
+      if (d && typeof d.close === "function" && d.open) d.close();
+      openAuthModal("signup");
+    };
+  });
 
   /* ==========================================================================
      2. Splash Intro Animation (Once per session, skippable, replayable)
@@ -481,11 +676,9 @@
   var dGo = $("#dGo");
 
   function openAuth() {
-    if (!auth) return;
     if (typeof dlg.close === "function" && dlg.open) dlg.close();
     else dlg.removeAttribute("open");
-    if (typeof auth.showModal === "function") auth.showModal();
-    else auth.setAttribute("open", "");
+    openAuthModal("signup");
   }
 
   function closeAuth() {
