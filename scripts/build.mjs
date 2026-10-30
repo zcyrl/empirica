@@ -30,11 +30,12 @@ writeFileSync(
 
 writeFileSync(
   join(dist, '_redirects'),
-  `/login    /app/login    302
-/signup   /app/signup   302
-/register /app/signup   302
-/feedback /app/feedback 302
-/profile  /app/profile  302
+  `/login          /app/login          302
+/signup         /app/signup         302
+/register       /app/signup         302
+/feedback       /app/feedback       302
+/profile        /app/profile        302
+/reset-password /app/reset-password 302
 `,
 )
 

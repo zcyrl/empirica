@@ -299,7 +299,7 @@
             <input type="email" id="authModalEmail" placeholder="you@example.com" required autocomplete="email">
           </div>
 
-          <div class="auth-field auth-password-field">
+          <div class="auth-field auth-password-field" id="authModalPasswordField">
             <input type="password" id="authModalPassword" placeholder="••••••••••••" required autocomplete="current-password">
             <button type="button" class="auth-eye-btn" id="authModalToggleEye" aria-label="Toggle password visibility">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -307,6 +307,10 @@
                 <circle cx="12" cy="12" r="3"></circle>
               </svg>
             </button>
+          </div>
+
+          <div class="auth-forgot-row" id="authModalForgotRow">
+            <button type="button" class="auth-forgot-btn" id="authModalForgotBtn">Forgot password?</button>
           </div>
 
           <button type="submit" class="auth-submit-btn" id="authModalSubmitBtn">

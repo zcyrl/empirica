@@ -236,6 +236,92 @@ async function sendWelcomeEmail(env: Env, to: string, name: string): Promise<voi
   }
 }
 
+async function sendPasswordResetEmail(
+  env: Env,
+  to: string,
+  name: string,
+  token: string,
+): Promise<{ success: boolean; error?: string }> {
+  const apiKey = getResendToken(env)
+  const from = env.EMAIL_FROM?.trim() || 'Empirica <onboarding@resend.dev>'
+  if (!apiKey) return { success: false, error: 'No Resend API key configured' }
+
+  const resetUrl = `https://empirica.pages.dev/reset-password?token=${token}`
+
+  const html = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Reset your password</title>
+</head>
+<body style="margin:0;padding:24px 16px;background-color:#15110e;font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#f3e9dd;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:540px;margin:0 auto;background-color:#1e1814;border:1px solid #34291f;border-radius:24px;overflow:hidden;box-shadow:0 12px 36px rgba(0,0,0,0.4);">
+    <tr>
+      <td style="padding:32px 32px 20px;text-align:center;">
+        <h1 style="margin:0 0 8px;font-family:Georgia,serif;font-size:24px;font-weight:700;color:#f3e9dd;">Empirica</h1>
+        <div style="font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#d4a27a;font-weight:600;">Password Reset</div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:0 32px 28px;text-align:left;">
+        <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#f3e9dd;">
+          Hi ${name},
+        </p>
+        <p style="margin:0 0 24px;font-size:14px;line-height:1.6;color:#a8957f;">
+          We received a request to reset your password for your Empirica account. Click the button below to choose a new password:
+        </p>
+        <div style="text-align:center;margin:28px 0;">
+          <a href="${resetUrl}" style="background-color:#d4a27a;color:#1a120c;font-size:15px;font-weight:700;text-decoration:none;padding:14px 28px;border-radius:14px;display:inline-block;letter-spacing:0.3px;">
+            Reset Password
+          </a>
+        </div>
+        <p style="margin:24px 0 8px;font-size:12px;line-height:1.5;color:#a8957f;">
+          This link will expire in <strong>1 hour</strong>. If you didn't request a password reset, you can safely ignore this email — your account is completely secure.
+        </p>
+        <p style="margin:0;font-size:11.5px;line-height:1.5;color:#8a7868;word-break:break-all;">
+          Or copy and paste this URL into your browser:<br>
+          <a href="${resetUrl}" style="color:#d4a27a;text-decoration:underline;">${resetUrl}</a>
+        </p>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:16px 32px 24px;border-top:1px solid #34291f;text-align:center;font-size:11px;color:#a8957f;">
+        &copy; ${new Date().getFullYear()} Empirica &middot; IGCSE, National Curriculum &amp; Online Therapy
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+  `
+
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        from,
+        to: [to],
+        subject: 'Reset your Empirica password',
+        text: `Hi ${name},\n\nWe received a request to reset your password. Use the following link within 1 hour:\n\n${resetUrl}\n\nIf you didn't request this, you can safely ignore this email.\n\n— The Empirica Team`,
+        html,
+      }),
+    })
+
+    if (!res.ok) {
+      const errBody = await res.text()
+      console.error('Resend password reset email error:', res.status, errBody)
+      return { success: false, error: errBody }
+    }
+    return { success: true }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Network error'
+    console.error('Resend request failed:', err)
+    return { success: false, error: msg }
+  }
+}
+
 async function sendResendBroadcast(
   env: Env,
   recipients: string[],
@@ -537,6 +623,94 @@ async function handleLogout(request: Request, env: Env): Promise<Response> {
   ])
 }
 
+async function handleForgotPassword(request: Request, env: Env): Promise<Response> {
+  const ip = clientIp(request)
+  const allowed = await checkRate(env, `forgot:${ip}`, 5, 15 * 60 * 1000)
+  if (!allowed) return json({ error: 'Too many reset requests. Please wait a few minutes.' }, 429)
+
+  const body = await readJson<{ email?: string }>(request)
+  const email = clean(body.email, 200).toLowerCase()
+  if (!email || !email.includes('@')) {
+    return json({ error: 'Please enter a valid email address.' }, 400)
+  }
+
+  const user = await env.DB.prepare(
+    'SELECT id, email, first_name, display_name FROM users WHERE email = ?1 COLLATE NOCASE',
+  )
+    .bind(email)
+    .first<{ id: string; email: string; first_name: string | null; display_name: string | null }>()
+
+  if (user) {
+    const token = randomToken()
+    const id = await sha256Hex(token)
+    const expiresAt = Date.now() + 60 * 60 * 1000 // 1 hour
+    const now = Date.now()
+
+    await env.DB.prepare('DELETE FROM password_resets WHERE user_id = ?1').bind(user.id).run()
+    await env.DB.prepare(
+      'INSERT INTO password_resets (id, user_id, token, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5)',
+    )
+      .bind(id, user.id, token, expiresAt, now)
+      .run()
+
+    const name = user.display_name || user.first_name || 'there'
+    void sendPasswordResetEmail(env, user.email, name, token)
+  }
+
+  return json({
+    ok: true,
+    message: 'If an account exists with that email, a password reset link has been sent.',
+  })
+}
+
+async function handleResetPassword(request: Request, env: Env): Promise<Response> {
+  const ip = clientIp(request)
+  const allowed = await checkRate(env, `reset:${ip}`, 10, 15 * 60 * 1000)
+  if (!allowed) return json({ error: 'Too many attempts. Please wait a few minutes.' }, 429)
+
+  const body = await readJson<{ token?: string; password?: string }>(request)
+  const token = typeof body.token === 'string' ? body.token.trim() : ''
+  const password = typeof body.password === 'string' ? body.password : ''
+
+  if (!token) return json({ error: 'Reset token is required.' }, 400)
+  if (password.length < 8) return json({ error: 'Password must be at least 8 characters long.' }, 400)
+
+  const id = await sha256Hex(token)
+  const row = await env.DB.prepare('SELECT * FROM password_resets WHERE id = ?1')
+    .bind(id)
+    .first<{ id: string; user_id: string; expires_at: number }>()
+
+  if (!row) {
+    return json({ error: 'This reset link is invalid or has already been used.' }, 400)
+  }
+
+  if (Date.now() > row.expires_at) {
+    await env.DB.prepare('DELETE FROM password_resets WHERE id = ?1').bind(id).run()
+    return json({ error: 'This reset link has expired. Please request a new one.' }, 400)
+  }
+
+  const user = await env.DB.prepare('SELECT * FROM users WHERE id = ?1').bind(row.user_id).first<UserRow>()
+  if (!user) {
+    return json({ error: 'User account not found.' }, 404)
+  }
+
+  const salt = randomToken()
+  const passwordHash = await pbkdf2(password, salt)
+
+  await env.DB.prepare('UPDATE users SET password_hash = ?1, salt = ?2 WHERE id = ?3')
+    .bind(passwordHash, salt, user.id)
+    .run()
+
+  // Clean up used token and any pending resets for this user
+  await env.DB.prepare('DELETE FROM password_resets WHERE id = ?1 OR user_id = ?2').bind(id, user.id).run()
+  // Invalidate old sessions
+  await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(user.id).run()
+
+  // Create new session
+  const cookies = await createSession(env, user, request)
+  return json({ ok: true, user: publicUser(user) }, 200, {}, cookies)
+}
+
 function digestEquals(a: string, b: string): boolean {
   if (a.length !== b.length) return false
   let diff = 0
@@ -714,6 +888,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   if (path === '/api/auth/signup' && method === 'POST') return handleSignup(request, env)
   if (path === '/api/auth/login' && method === 'POST') return handleLogin(request, env)
   if (path === '/api/auth/logout' && method === 'POST') return handleLogout(request, env)
+  if (path === '/api/auth/forgot-password' && method === 'POST') return handleForgotPassword(request, env)
+  if (path === '/api/auth/reset-password' && method === 'POST') return handleResetPassword(request, env)
 
   if (path === '/api/teachers/list' && method === 'GET') {
     const { results } = await env.DB.prepare(
