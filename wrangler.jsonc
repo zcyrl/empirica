@@ -1,0 +1,16 @@
+{
+  "name": "empirica",
+  "pages_build_output_dir": "dist",
+  "compatibility_date": "2025-01-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "empirica",
+      "database_id": "d5478f66-4f65-488a-8998-ea7728bafec3"
+    }
+  ],
+  "vars": {
+    "EMAIL_FROM": "Empirica <onboarding@resend.dev>",
+    "ADMIN_EMAIL": "contact@empirica-igcse.com"
+  }
+}

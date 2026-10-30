@@ -1,0 +1,99 @@
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&display=swap');
+@import 'tailwindcss';
+
+@theme {
+  /* ── Palette: warm mocha (Empirica) ───────────────────────── */
+  --color-bg: #f5efe6;
+  --color-surface: #fdfaf5;
+  --color-surface-2: #f1e9dc;
+  --color-border: #e4d9c9;
+  --color-text: #2c2119;
+  --color-foreground: #2c2119;
+  --color-muted: #6e5b4e;
+  --color-accent: #8a6242;
+  --color-accent-hover: #714e39;
+  --color-accent-soft: #efe3d3;
+  --color-success: #628a55;
+  --color-warn: #c08a2c;
+  --color-danger: #b05743;
+
+  --font-serif: 'Fraunces', Georgia, 'Times New Roman', serif;
+  --font-ui: 'Inter', 'Segoe UI', Helvetica, Arial, sans-serif;
+
+  --radius-card: 14px;
+}
+
+html.dark,
+[data-theme='dark'] {
+  --color-bg: #1a1614;
+  --color-surface: #241f1b;
+  --color-surface-2: #2f2823;
+  --color-border: #423932;
+  --color-text: #f2ece4;
+  --color-foreground: #f2ece4;
+  --color-muted: #a69789;
+  --color-accent: #d49d70;
+  --color-accent-hover: #e3ab7e;
+  --color-accent-soft: #382d24;
+  --color-success: #78a86a;
+  --color-warn: #dca33c;
+  --color-danger: #cf6d57;
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply bg-bg text-text font-serif antialiased;
+}
+
+h1,
+h2,
+h3 {
+  @apply tracking-tight;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-border);
+  border-radius: 8px;
+  border: 2px solid var(--color-bg);
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.animate-toast-in {
+  animation: toast-in 0.22s ease-out;
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.animate-fade-up {
+  animation: fade-up 0.28s ease-out both;
+}

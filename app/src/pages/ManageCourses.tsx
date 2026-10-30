@@ -1,0 +1,152 @@
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { api } from '../lib/api'
+import { useToastStore } from '../store/toastStore'
+import type { EnrollmentCourse, LessonRow } from '../lib/types'
+import Splash from '../components/Splash'
+
+export default function ManageCourses() {
+  const push = useToastStore((s) => s.push)
+  const [courses, setCourses] = useState<EnrollmentCourse[] | null>(null)
+  const [openId, setOpenId] = useState<number | null>(null)
+  const [lessons, setLessons] = useState<LessonRow[]>([])
+
+  const reload = () => {
+    api<EnrollmentCourse[]>('/api/me/courses')
+      .then(setCourses)
+      .catch((e) => push(e instanceof Error ? e.message : 'Failed to load', 'err'))
+  }
+  useEffect(reload, [])
+
+  const openCourse = async (id: number) => {
+    if (openId === id) {
+      setOpenId(null)
+      return
+    }
+    setOpenId(id)
+    try {
+      const rows = await api<LessonRow[]>(`/api/me/courses/${id}/lessons`)
+      setLessons(rows)
+    } catch (e) {
+      push(e instanceof Error ? e.message : 'Failed to load lessons', 'err')
+    }
+  }
+
+  const toggleLesson = async (lessonId: number, done: boolean) => {
+    try {
+      await api('/api/progress', {
+        method: 'POST',
+        body: JSON.stringify({ lessonId, done }),
+      })
+      setLessons((rows) => rows.map((r) => (r.id === lessonId ? { ...r, done } : r)))
+      if (done) push('Lesson finished — streak updated!')
+    } catch (e) {
+      push(e instanceof Error ? e.message : 'Failed to update', 'err')
+    }
+  }
+
+  if (!courses) return <Splash />
+
+  return (
+    <div>
+      <header className="mb-5">
+        <h1 className="text-[36px] leading-tight font-semibold">Manage Courses</h1>
+        <p className="font-ui mt-1 text-[13.5px] text-muted">
+          Your subscriptions, lesson by lesson. Tick a lesson when you finish it.
+        </p>
+      </header>
+
+      {courses.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-border bg-surface/50 p-12 text-center">
+          <p className="text-[16px] font-semibold text-foreground">You are not enrolled in any course yet</p>
+          <Link
+            to="/courses"
+            className="bg-accent hover:bg-accent-hover font-ui mt-4 inline-block rounded-lg px-4 py-2 text-[13px] font-semibold text-white dark:text-bg"
+          >
+            Browse courses
+          </Link>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4">
+          {courses.map((c) => {
+            const pct = c.lessonsTotal > 0 ? Math.round((c.lessonsDone / c.lessonsTotal) * 100) : 0
+            const open = openId === c.id
+            return (
+              <div key={c.id} className="rounded-card border border-border bg-surface/80 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="text-[18px] font-semibold">{c.name}</h3>
+                    <p className="font-ui text-[12.5px] text-muted">
+                      {c.teacherName} · {c.subject} · {c.level}
+                      {c.examSession ? ` · ${c.examSession}` : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openCourse(c.id)}
+                    className="font-ui rounded-lg border border-border px-3.5 py-1.5 text-[12.5px] font-semibold transition-colors hover:border-accent hover:text-accent"
+                  >
+                    {open ? 'Hide lessons' : 'View lessons'}
+                  </button>
+                </div>
+
+                <div className="mt-3 flex items-center gap-3">
+                  <div className="bg-surface-2 h-2 flex-1 overflow-hidden rounded-full">
+                    <div className="bg-accent h-full rounded-full" style={{ width: `${Math.max(2, pct)}%` }} />
+                  </div>
+                  <span className="font-ui text-[12px] text-muted">
+                    {c.lessonsDone}/{c.lessonsTotal} · {pct}%
+                  </span>
+                </div>
+
+                {open && (
+                  <div className="border-border/60 mt-4 divide-y divide-border/60 border-t">
+                    {lessons.length === 0 ? (
+                      <p className="font-ui p-4 text-[13px] text-muted">
+                        No lessons uploaded yet — your teacher is preparing them.
+                      </p>
+                    ) : (
+                      lessons.map((l) => (
+                        <label key={l.id} className="font-ui flex cursor-pointer items-center gap-3 p-3.5">
+                          <input
+                            type="checkbox"
+                            checked={!!l.done}
+                            onChange={(e) => toggleLesson(l.id, e.target.checked)}
+                            className="accent-[var(--color-accent)] h-4 w-4"
+                          />
+                          <span className="flex-1">
+                            <span className={cnDone(l.done) + ' text-[14px] font-medium'}>
+                              {l.position}. {l.title}
+                            </span>
+                            {l.description && (
+                              <span className="block text-[12px] text-muted">{l.description}</span>
+                            )}
+                          </span>
+                          {l.videoUrl && (
+                            <a
+                              href={l.videoUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="text-accent shrink-0 text-[12.5px] font-semibold hover:underline"
+                            >
+                              Watch
+                            </a>
+                          )}
+                        </label>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function cnDone(done?: boolean) {
+  return done ? 'line-through text-muted' : 'text-foreground'
+}
