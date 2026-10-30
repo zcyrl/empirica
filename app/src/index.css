@@ -25,19 +25,88 @@
 
 html.dark,
 [data-theme='dark'] {
-  --color-bg: #1a1614;
-  --color-surface: #241f1b;
-  --color-surface-2: #2f2823;
-  --color-border: #423932;
-  --color-text: #f2ece4;
-  --color-foreground: #f2ece4;
-  --color-muted: #a69789;
-  --color-accent: #d49d70;
+  --color-bg: #15110e;
+  --color-surface: #1e1814;
+  --color-surface-2: #27201a;
+  --color-border: #34291f;
+  --color-text: #f3e9dd;
+  --color-foreground: #f3e9dd;
+  --color-muted: #a8957f;
+  --color-accent: #d4a27a;
   --color-accent-hover: #e3ab7e;
   --color-accent-soft: #382d24;
   --color-success: #78a86a;
   --color-warn: #dca33c;
   --color-danger: #cf6d57;
+  color-scheme: dark;
+}
+
+[data-theme='light'] {
+  --color-bg: #f4ede4;
+  --color-surface: #fbf7f1;
+  --color-surface-2: #f2e9dc;
+  --color-border: #e3d6c6;
+  --color-text: #3b2a20;
+  --color-foreground: #3b2a20;
+  --color-muted: #8a7565;
+  --color-accent: #8b5e3c;
+  --color-accent-hover: #734c2f;
+  --color-accent-soft: #efe3d3;
+  --color-success: #628a55;
+  --color-warn: #c08a2c;
+  --color-danger: #b05743;
+  color-scheme: light;
+}
+
+[data-theme='sage'] {
+  --color-bg: #eef0e6;
+  --color-surface: #f7f8f1;
+  --color-surface-2: #edf0e4;
+  --color-border: #d9ddc9;
+  --color-text: #2e3a2c;
+  --color-foreground: #2e3a2c;
+  --color-muted: #7a8672;
+  --color-accent: #5f7a52;
+  --color-accent-hover: #4e6742;
+  --color-accent-soft: #e4e8dc;
+  --color-success: #5f7a52;
+  --color-warn: #b8860b;
+  --color-danger: #b05743;
+  color-scheme: light;
+}
+
+[data-theme='rose'] {
+  --color-bg: #f6ebe7;
+  --color-surface: #fcf5f2;
+  --color-surface-2: #f4e3dd;
+  --color-border: #ead6d0;
+  --color-text: #46302e;
+  --color-foreground: #46302e;
+  --color-muted: #946f69;
+  --color-accent: #b0605a;
+  --color-accent-hover: #984f4a;
+  --color-accent-soft: #f7ded9;
+  --color-success: #628a55;
+  --color-warn: #c08a2c;
+  --color-danger: #b05743;
+  color-scheme: light;
+}
+
+[data-theme='ink'],
+[data-theme='midnight'] {
+  --color-bg: #12161b;
+  --color-surface: #1a2027;
+  --color-surface-2: #242c36;
+  --color-border: #2a333c;
+  --color-text: #e6ebf0;
+  --color-foreground: #e6ebf0;
+  --color-muted: #8d9aa8;
+  --color-accent: #8fb3d9;
+  --color-accent-hover: #a5c5e8;
+  --color-accent-soft: #202c3a;
+  --color-success: #66bb6a;
+  --color-warn: #ffa726;
+  --color-danger: #ef5350;
   color-scheme: dark;
 }
 
