@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Empirica – IGCSE, National &amp; Online Therapy</title>
+<meta name="description" content="Empirica is an online home for IGCSE, national-curriculum learning and private one-to-one therapy: pick a teacher, follow clear self-paced courses and know exactly where you stand.">
+<link rel="icon" href="img/logo.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+<script src="js/config.js" defer></script>
+<script src="js/main.js" defer></script>
+</head>
+<body>
+
+<!-- Ambient background mesh gradient glow -->
+<div class="ambient-glow" aria-hidden="true"></div>
+
+<!-- SVG Symbol for Animated Logo -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="logo" viewBox="0 0 120 120">
+    <polygon points="60,6 106,33 106,87 60,114 14,87 14,33" style="fill:var(--accent)"/>
+    <polygon points="60,6 106,33 60,60 14,33" fill="#fff" opacity=".28"/>
+    <polygon points="14,33 60,60 60,114 14,87" fill="#000" opacity=".14"/>
+    <g transform="translate(60 60)">
+      <g>
+        <animateTransform attributeName="transform" type="scale" values="1;1.15;1" dur="3s" repeatCount="indefinite"/>
+        <path transform="translate(-24 -24) scale(2)" style="fill:var(--on)" d="M12 0C12.9 6.6 17.4 11.1 24 12C17.4 12.9 12.9 17.4 12 24C11.1 17.4 6.6 12.9 0 12C6.6 11.1 11.1 6.6 12 0Z"/>
+      </g>
+    </g>
+  </symbol>
+</svg>
+
+<!-- Splash intro (once per session, skippable, replayable) -->
+<div id="intro" aria-hidden="true">
+  <i class="ring"></i><i class="ring"></i><i class="ring"></i>
+  <div class="stack">
+    <svg class="intro-logo" width="120" height="120"><use href="#logo"/></svg>
+    <div class="word" id="word">Empirica</div>
+    <p class="line">Pick a teacher. Learn your way. Know where you stand.</p>
+  </div>
+  <button id="skip" aria-label="Skip splash screen">Skip [Esc]</button>
+</div>
+
+<!-- DYNAMIC ISLAND FLOATING NAVIGATION -->
+<header class="dynamic-island-header">
+  <div class="dynamic-island">
+    <a class="brand" href="#top" aria-label="Empirica Home">
+      <svg width="28" height="28"><use href="#logo"/></svg>
+      <span>Empirica</span>
+    </a>
+
+    <nav class="island-nav" aria-label="Main Navigation">
+      <a href="#paths" data-tab="igcse">IGCSE</a>
+      <a href="#paths" data-tab="national">National</a>
+      <a href="#paths" data-tab="therapy">Psychotherapy</a>
+      <a href="#about">About</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+
+    <div class="actions">
+      <!-- Half-circle Theme Switcher with Distinct Swatches -->
+      <div class="theme">
+        <button id="themeBtn" class="icon" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" title="Switch theme">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>
+          </svg>
+        </button>
+        <div id="themeMenu" class="theme-menu" role="menu"></div>
+      </div>
+
+      <a class="link" href="/login" data-login>Log in</a>
+      <a class="btn" href="/register" data-signup>Sign up</a>
+    </div>
+  </div>
+</header>
+
+<!-- Flying animated logo along scroll -->
+<div id="fly" aria-hidden="true">
+  <div class="rings" id="rings"><i></i><i></i></div>
+  <svg class="logo" width="200" height="200"><use href="#logo"/></svg>
+</div>
+
+<main id="top">
+  <!-- Hero Section with Motion Scenes Reel -->
+  <section class="hero">
+    <div class="logo-slot" id="slot"></div>
+    <span class="pill">IGCSE · National · Online Therapy</span>
+    <h1>Learn with the best.<br>Grow with support.</h1>
+    <p>Empirica brings IGCSE and national-curriculum teachers, and private one-to-one online therapy, into one calm place.</p>
+    <div class="cta">
+      <a class="btn big" href="#paths" data-tab="igcse">Explore courses →</a>
+      <a class="btn ghost big" href="#paths" data-tab="therapy">Talk to a therapist</a>
+    </div>
+
+    <!-- Motion Graphic Reel Stage -->
+    <div class="stage">
+      <img id="sa" alt="Empirica motion scene" class="on">
+      <img id="sb" alt="Empirica motion scene">
+      <div class="cap" id="cap"></div>
+      <div class="reel" id="reel"></div>
+    </div>
+  </section>
+
+  <!-- Interactive Scroll Story Section -->
+  <section class="story" id="story">
+    <div class="pin">
+      <div class="st-text" id="stText"></div>
+      <div class="st-stage">
+        <img id="ta" alt="Empirica story illustration" class="on">
+        <img id="tb" alt="Empirica story illustration">
+      </div>
+      <div class="rail" id="rail"></div>
+    </div>
+  </section>
+
+  <!-- Choose Your Path: IGCSE, National, Psychotherapy -->
+  <section id="paths" class="sec">
+    <p class="eyebrow">Choose your path</p>
+    <h2>Three ways to learn and grow</h2>
+    <div class="ptabs" id="ptabs" role="tablist"></div>
+    <div id="pane" class="panel"></div>
+  </section>
+
+  <!-- About Section -->
+  <section id="about" class="sec about">
+    <p class="eyebrow">About Empirica</p>
+    <h2>A calmer way to prepare</h2>
+    <p class="lead">Empirica brings IGCSE and national-curriculum teachers together with private one-to-one online therapy in one comfortable space. Every teacher has their own page and courses, every course has a clear path from first lesson to final revision, and everything is designed to feel comfortable rather than crowded. You choose your path; we keep it simple.</p>
+    <div class="cards3">
+      <article class="feat reveal">
+        <img src="img/scenes/checklist.svg" alt="Tick off every topic" loading="lazy">
+        <h3>Tick off every topic</h3>
+        <p>Clear, structured courses that cover the full syllabus step by step.</p>
+      </article>
+      <article class="feat reveal">
+        <img src="img/scenes/chart.svg" alt="See your progress" loading="lazy">
+        <h3>See your progress</h3>
+        <p>Know exactly where you stand so nothing surprises you on exam day.</p>
+      </article>
+      <article class="feat reveal">
+        <img src="img/scenes/clock.svg" alt="Revise with focus" loading="lazy">
+        <h3>Revise with focus</h3>
+        <p>Concentrated revision and crash sessions built for the weeks before exams.</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- FAQ and Rights Section -->
+  <section id="faq" class="sec">
+    <p class="eyebrow">Help</p>
+    <h2>Questions and rights</h2>
+    <div class="tabs" id="faqtabs">
+      <button class="tab" data-f="faq" aria-selected="true" type="button">FAQ</button>
+      <button class="tab" data-f="rights" aria-selected="false" type="button">Rights &amp; copyright</button>
+    </div>
+
+    <div id="faq-faq" class="faq">
+      <details>
+        <summary>What is Empirica?</summary>
+        <p>An online home for IGCSE and national-curriculum courses, plus private one-to-one therapy sessions.</p>
+      </details>
+      <details>
+        <summary>Are the courses self-paced?</summary>
+        <p>Yes. Start whenever you like and learn at your own speed.</p>
+      </details>
+      <details>
+        <summary>Where do I see the price?</summary>
+        <p>Open any course to see its details and price before you decide.</p>
+      </details>
+      <details>
+        <summary>Can other students see me in live classes?</summary>
+        <p>No. You only watch the teacher. Students never see each other, and no phone numbers or personal details are shown.</p>
+      </details>
+      <details>
+        <summary>Are therapy sessions private?</summary>
+        <p>Sessions are one-to-one video: just you and your therapist. Your name is never shown to other users.</p>
+      </details>
+      <details>
+        <summary>Is therapy for emergencies?</summary>
+        <p>No. If you are in danger or thinking about harming yourself, contact your local emergency number or someone you trust right away.</p>
+      </details>
+      <details>
+        <summary>Can I switch teachers?</summary>
+        <p>Of course. Every teacher has their own courses, so you can explore freely.</p>
+      </details>
+    </div>
+
+    <div id="faq-rights" class="faq rights" hidden>
+      <h3>© 2026 Empirica. All rights reserved.</h3>
+      <p><b>Course content.</b> Videos, notes, images and live sessions belong to Empirica and its teachers. They are for your personal, non-commercial use only.</p>
+      <p><b>Please don't.</b> Record, copy, resell or share lessons, live sessions, accounts or private links.</p>
+      <p><b>Therapy sessions.</b> Sessions are confidential. Recording, screenshots or sharing any part of a session is not allowed.</p>
+      <p><b>Brand.</b> The Empirica name and logo belong to Empirica. Teacher names, photos and covers are used with their permission.</p>
+      <p><b>Copyright concerns.</b> If you think something here infringes your rights, contact us and we will review it promptly.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="footer-left">
+    <span>© 2026 Empirica</span>
+    <span class="sep">·</span>
+    <a href="#faq" data-rights class="footer-link">Rights</a>
+    <span class="sep">·</span>
+    <a href="#" data-contact class="footer-link">Contact</a>
+  </div>
+  <div class="footer-right">
+    <button id="replayIntro" class="replay-btn" type="button">Replay intro</button>
+  </div>
+</footer>
+
+<!-- Course Details & Pricing Dialog (Rule #5 & #6: prices only shown here) -->
+<dialog id="dlg">
+  <div class="dlg-content">
+    <p class="eyebrow" id="dTag"></p>
+    <h3 id="dTitle"></h3>
+    <p id="dText" class="muted"></p>
+    <div class="price" id="dPrice"></div>
+    <div class="cta">
+      <button class="btn big" id="dGo" type="button">Enroll now</button>
+      <button class="btn ghost big" id="dClose" type="button">Close</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- Sign-up Required Dialog (enrolling asks visitors to create an account first) -->
+<dialog id="auth">
+  <div class="dlg-content auth-dlg">
+    <svg class="auth-logo" width="56" height="56" aria-hidden="true"><use href="#logo"/></svg>
+    <p class="eyebrow">Students only</p>
+    <h3>Sign up to enroll</h3>
+    <p class="muted">Create a free Empirica account (or log in to yours) to enroll in this course, keep your progress and pick up where you left off.</p>
+    <div class="cta">
+      <a class="btn big" id="authSignup" href="/register" data-signup>Create an account</a>
+      <a class="btn ghost big" id="authLogin" href="/login" data-login>I already have an account</a>
+    </div>
+    <button class="auth-x" id="authClose" type="button" aria-label="Close">&times;</button>
+  </div>
+</dialog>
+
+<!-- Psychotherapy 1-to-1 Booking Dialog -->
+<dialog id="bk">
+  <div class="dlg-content">
+    <p class="eyebrow">Intro session · video · 1-to-1</p>
+    <h3 id="bkName">Therapist Session</h3>
+    <p class="muted">Pick a day and convenient time slot for your confidential introductory session.</p>
+    <div class="chips" id="bkDays"></div>
+    <div class="chips" id="bkTimes"></div>
+    <p id="bkMsg" class="muted"></p>
+    <div class="cta">
+      <button class="btn big" id="bkGo" type="button">Request session</button>
+      <button class="btn ghost big" id="bkClose" type="button">Close</button>
+    </div>
+  </div>
+</dialog>
+
+</body>
+</html>
