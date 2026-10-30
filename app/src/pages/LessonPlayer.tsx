@@ -11,6 +11,7 @@ interface LessonData {
   title: string
   description: string | null
   videoUrl: string | null
+  storagePath: string | null
   position: number
   courseId: number
   courseName: string

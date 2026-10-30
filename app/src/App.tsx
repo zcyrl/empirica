@@ -16,6 +16,7 @@ import ManageCourses from './pages/ManageCourses'
 import Homework from './pages/Homework'
 import History from './pages/History'
 import ProfilePage from './pages/ProfilePage'
+import FeedbackPage from './pages/FeedbackPage'
 import UsersPage from './pages/UsersPage'
 import TeacherOverview from './pages/teacher/Overview'
 import TeacherLessons from './pages/teacher/Lessons'
@@ -106,6 +107,7 @@ export default function App() {
         <Route path="/homework" element={<Homework />} />
         <Route path="/history" element={<History />} />
         <Route path="/profile" element={<ProfilePage />} />
+        <Route path="/feedback" element={<FeedbackPage />} />
         <Route path="/therapy" element={<Therapy />} />
         <Route path="/lesson/:id" element={<LessonPlayer />} />
         <Route
