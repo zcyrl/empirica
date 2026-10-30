@@ -1039,7 +1039,8 @@ const COURSE_COLS = `
   (SELECT COUNT(*) FROM lessons l WHERE l.course_id = c.id) AS lesson_count`
 const COURSE_SELECT = `SELECT ${COURSE_COLS} FROM courses c JOIN teachers t ON t.id = c.teacher_id LEFT JOIN users u ON u.id = t.user_id`
 
-async function isEnrolled(env: Env, userId: string, courseId: number): Promise<boolean> {
+async function isEnrolled(env: Env, userId: string, courseId: number, isAdmin = false): Promise<boolean> {
+  if (isAdmin) return true
   const r = await env.DB.prepare('SELECT 1 FROM enrollments WHERE user_id = ?1 AND course_id = ?2')
     .bind(userId, courseId)
     .first()
@@ -1289,6 +1290,26 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       return json({ error: 'Unknown action.' }, 400)
     }
 
+    // grant a student access to a course (comp / manual payment)
+    const grantEnroll = path.match(/^\/api\/admin\/users\/([^/]+)\/enroll$/)
+    if (grantEnroll && method === 'POST') {
+      const body = await readJson<{ courseId?: number }>(request)
+      const courseId = Number(body.courseId)
+      if (!courseId) return json({ error: 'Missing courseId.' }, 400)
+      const target = await env.DB.prepare('SELECT * FROM users WHERE id = ?1 OR email = ?1')
+        .bind(decodeURIComponent(grantEnroll[1]).toLowerCase())
+        .first<UserRow>()
+      if (!target) return json({ error: 'User not found.' }, 404)
+      try {
+        await env.DB.prepare('INSERT INTO enrollments (user_id, course_id, price_paid, created_at) VALUES (?1, ?2, 0, ?3)')
+          .bind(target.id, courseId, Date.now())
+          .run()
+      } catch {
+        return json({ error: 'Already enrolled.' }, 409)
+      }
+      return json({ ok: true })
+    }
+
     // feedback & room-request moderation
     if (path === '/api/admin/feedback' && method === 'GET') {
       const { results } = await env.DB.prepare(
@@ -1398,8 +1419,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       const body = await readJson<{ storagePath?: string; keyHex?: string }>(request)
       const storagePath = clean(body.storagePath, 300)
       const keyHex = (body.keyHex ?? '').trim()
-      if (!storagePath || !/^[0-9a-fA-F]{64}$/.test(keyHex))
-        return json({ error: 'storagePath and a 64-char hex key are required.' }, 400)
+      if (!storagePath || !/^[0-9a-fA-F]{32}$/.test(keyHex))
+        return json({ error: 'storagePath and a 32-char hex AES-128 key are required.' }, 400)
       const keyEnc = await encryptAtRest(env, keyHex.toLowerCase())
       if (!keyEnc) return json({ error: 'TOKEN_ENC_KEY secret is not configured.' }, 500)
       await env.DB.prepare('UPDATE lessons SET storage_path = ?1, video_key_enc = ?2 WHERE id = ?3')
@@ -1514,14 +1535,25 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       .bind(courseId)
       .first<{ id: number; price: number | null; name: string }>()
     if (!course) return json({ error: 'Course not found.' }, 404)
+    // Admin access: admins enroll in anything without a paywall, for moderation/preview.
+    if (user.is_admin !== 1 && (course.price ?? 0) > 0)
+      return json(
+        { error: 'Paid enrollment opens with payments soon. Ask an admin to grant access in the meantime.' },
+        402,
+      )
     try {
       await env.DB.prepare('INSERT INTO enrollments (user_id, course_id, price_paid, created_at) VALUES (?1, ?2, ?3, ?4)')
-        .bind(user.id, courseId, course.price ?? 0, Date.now())
+        .bind(user.id, courseId, user.is_admin === 1 ? 0 : (course.price ?? 0), Date.now())
         .run()
     } catch {
       return json({ error: 'You are already enrolled in this course.' }, 409)
     }
     return json({ ok: true })
+  }
+
+  /* ---------- room plans (public) ---------- */
+  if (path === '/api/plans' && method === 'GET') {
+    return json(Object.values(PLANS))
   }
 
   /* ---------- student data ---------- */
@@ -1565,7 +1597,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   const meCourseLessons = path.match(/^\/api\/me\/courses\/(\d+)\/lessons$/)
   if (meCourseLessons && method === 'GET') {
     const courseId = Number(meCourseLessons[1])
-    if (!(await isEnrolled(env, user.id, courseId)))
+    if (!(await isEnrolled(env, user.id, courseId, user.is_admin === 1)))
       return json({ error: 'Enroll in this course first.' }, 403)
     const { results } = await env.DB.prepare(
       `SELECT l.id, l.title, l.description, l.video_url, l.position,
@@ -1614,7 +1646,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         course_name: string
       }>()
     if (!lesson) return json({ error: 'Lesson not found.' }, 404)
-    if (!(await isEnrolled(env, user.id, lesson.course_id)))
+    if (!(await isEnrolled(env, user.id, lesson.course_id, user.is_admin === 1)))
       return json({ error: 'Enroll in this course first.' }, 403)
     const prog = await env.DB.prepare(
       'SELECT completed_at FROM lesson_progress WHERE user_id = ?1 AND lesson_id = ?2',
@@ -1654,7 +1686,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       .bind(lessonId)
       .first<{ id: number; course_id: number }>()
     if (!lesson) return json({ error: 'Lesson not found.' }, 404)
-    if (!(await isEnrolled(env, user.id, lesson.course_id)))
+    if (!(await isEnrolled(env, user.id, lesson.course_id, user.is_admin === 1)))
       return json({ error: 'Enroll in this course first.' }, 403)
 
     if (body.done === false) {
@@ -2271,7 +2303,6 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     const message = clean(body.message, 2000)
 
     if (isRoom) {
-      if (!message) return json({ error: 'Write your request first.' }, 400)
       const pending = await env.DB.prepare(
         "SELECT id FROM feedback WHERE user_id = ?1 AND type = 'room_request' AND status = 'pending'",
       )
@@ -2281,8 +2312,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       const teacherName = clean(body.teacherName, 120)
       if (!teacherName) return json({ error: 'Tell us your name as it should appear in your room.' }, 400)
       await env.DB.prepare(
-        `INSERT INTO feedback (user_id, type, message, teacher_name, headline, subjects, experience, bio, avatar_url, created_at)
-         VALUES (?1, 'room_request', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
+        `INSERT INTO feedback (user_id, type, message, teacher_name, headline, subjects, experience, bio, avatar_url, status, created_at)
+         VALUES (?1, 'room_request', ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9)`,
       )
         .bind(
           user.id,
@@ -2347,7 +2378,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       .bind(lessonId)
       .first<{ id: number; course_id: number; storage_path: string }>()
     if (!lesson) return json({ error: 'Video not found.' }, 404)
-    const enrolled = await isEnrolled(env, user.id, lesson.course_id)
+    const enrolled = await isEnrolled(env, user.id, lesson.course_id, user.is_admin === 1)
     if (!enrolled && !teacher) return json({ error: 'Enroll in this course first.' }, 403)
     const obj = await env.VIDEO.get(`${lesson.storage_path}/index.m3u8`)
     if (!obj) return json({ error: 'Video assets missing.' }, 404)
@@ -2379,7 +2410,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       .bind(lessonId)
       .first<{ id: number; course_id: number; storage_path: string; video_key_enc: string | null }>()
     if (!lesson) return json({ error: 'Video not found.' }, 404)
-    const enrolled = await isEnrolled(env, user.id, lesson.course_id)
+    const enrolled = await isEnrolled(env, user.id, lesson.course_id, user.is_admin === 1)
     if (!enrolled && !teacher) return json({ error: 'Enroll in this course first.' }, 403)
 
     if (name === 'enc.key') {

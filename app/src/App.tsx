@@ -18,6 +18,8 @@ import Homework from './pages/Homework'
 import History from './pages/History'
 import ProfilePage from './pages/ProfilePage'
 import FeedbackPage from './pages/FeedbackPage'
+import RequestsPage from './pages/RequestsPage'
+import TeacherRoom from './pages/teacher/Room'
 import UsersPage from './pages/UsersPage'
 import TeacherOverview from './pages/teacher/Overview'
 import TeacherLessons from './pages/teacher/Lessons'
@@ -144,10 +146,26 @@ export default function App() {
           }
         />
         <Route
+          path="/requests"
+          element={
+            <AdminOnly>
+              <RequestsPage />
+            </AdminOnly>
+          }
+        />
+        <Route
           path="/teacher"
           element={
             <TeacherOnly>
               <TeacherOverview />
+            </TeacherOnly>
+          }
+        />
+        <Route
+          path="/teacher/room"
+          element={
+            <TeacherOnly>
+              <TeacherRoom />
             </TeacherOnly>
           }
         />
