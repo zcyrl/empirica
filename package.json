@@ -1,0 +1,10 @@
+{
+  "name": "empirica",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "npm run build --prefix app && node scripts/build.mjs",
+    "deploy": "npm run build && npx wrangler pages deploy dist --project-name empirica"
+  }
+}

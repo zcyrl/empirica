@@ -1,0 +1,156 @@
+import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
+import Sidebar from './components/Sidebar'
+import MobileNav from './components/MobileNav'
+import Toast from './components/Toast'
+import Splash from './components/Splash'
+import { useAuthStore } from './store/authStore'
+import { useThemeStore } from './store/themeStore'
+import type { ReactNode } from 'react'
+import { useEffect } from 'react'
+
+import LoginPage from './pages/LoginPage'
+import SignupPage from './pages/SignupPage'
+import Dashboard from './pages/Dashboard'
+import Courses from './pages/Courses'
+import ManageCourses from './pages/ManageCourses'
+import Homework from './pages/Homework'
+import History from './pages/History'
+import ProfilePage from './pages/ProfilePage'
+import UsersPage from './pages/UsersPage'
+import TeacherOverview from './pages/teacher/Overview'
+import TeacherLessons from './pages/teacher/Lessons'
+import TeacherHomework from './pages/teacher/Homework'
+import TeacherStudents from './pages/teacher/Students'
+
+function GuestOnly({ children }: { children: ReactNode }) {
+  const status = useAuthStore((s) => s.status)
+  if (status === 'loading') return <Splash />
+  if (status === 'authed') return <Navigate to="/dashboard" replace />
+  return children
+}
+
+function RequireAuth({ children }: { children: ReactNode }) {
+  const status = useAuthStore((s) => s.status)
+  if (status === 'loading') return <Splash />
+  if (status === 'guest') return <Navigate to="/login" replace />
+  return children
+}
+
+function AdminOnly({ children }: { children: ReactNode }) {
+  const user = useAuthStore((s) => s.user)
+  const status = useAuthStore((s) => s.status)
+  if (status === 'loading') return <Splash />
+  if (!user || !user.isAdmin) return <Navigate to="/dashboard" replace />
+  return children
+}
+
+function TeacherOnly({ children }: { children: ReactNode }) {
+  const user = useAuthStore((s) => s.user)
+  const status = useAuthStore((s) => s.status)
+  if (status === 'loading') return <Splash />
+  const teacher = !!user && (user.role === 'teacher' || user.isAdmin === true)
+  if (!teacher) return <Navigate to="/dashboard" replace />
+  return children
+}
+
+function AppLayout() {
+  return (
+    <div className="bg-bg flex h-full flex-col md:flex-row">
+      <Sidebar />
+      <MobileNav />
+      <main className="w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 py-4 pb-24 sm:px-6 md:px-8 md:py-7 md:pb-8">
+        <Outlet />
+      </main>
+      <Toast />
+    </div>
+  )
+}
+
+export default function App() {
+  const init = useAuthStore((s) => s.init)
+  const status = useAuthStore((s) => s.status)
+
+  useEffect(() => {
+    useThemeStore.getState().initTheme()
+    void init()
+  }, [init])
+
+  if (status === 'loading') return <Splash />
+
+  return (
+    <Routes>
+      <Route
+        element={
+          <RequireAuth>
+            <AppLayout />
+          </RequireAuth>
+        }
+      >
+        <Route path="/dashboard" element={<Dashboard />} />
+        <Route path="/courses" element={<Courses />} />
+        <Route path="/manage-courses" element={<ManageCourses />} />
+        <Route path="/homework" element={<Homework />} />
+        <Route path="/history" element={<History />} />
+        <Route path="/profile" element={<ProfilePage />} />
+        <Route
+          path="/users"
+          element={
+            <AdminOnly>
+              <UsersPage />
+            </AdminOnly>
+          }
+        />
+        <Route
+          path="/teacher"
+          element={
+            <TeacherOnly>
+              <TeacherOverview />
+            </TeacherOnly>
+          }
+        />
+        <Route
+          path="/teacher/lessons"
+          element={
+            <TeacherOnly>
+              <TeacherLessons />
+            </TeacherOnly>
+          }
+        />
+        <Route
+          path="/teacher/homework"
+          element={
+            <TeacherOnly>
+              <TeacherHomework />
+            </TeacherOnly>
+          }
+        />
+        <Route
+          path="/teacher/students"
+          element={
+            <TeacherOnly>
+              <TeacherStudents />
+            </TeacherOnly>
+          }
+        />
+      </Route>
+      <Route path="/" element={<Navigate to="/dashboard" replace />} />
+      <Route
+        path="/login"
+        element={
+          <GuestOnly>
+            <LoginPage />
+          </GuestOnly>
+        }
+      />
+      <Route
+        path="/signup"
+        element={
+          <GuestOnly>
+            <SignupPage />
+          </GuestOnly>
+        }
+      />
+      <Route path="*" element={<Navigate to="/dashboard" replace />} />
+    </Routes>
+  )
+}
