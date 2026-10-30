@@ -193,14 +193,7 @@ export default function App() {
           </GuestOnly>
         }
       />
-      <Route
-        path="/reset-password"
-        element={
-          <GuestOnly>
-            <ResetPasswordPage />
-          </GuestOnly>
-        }
-      />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
       <Route path="*" element={<Navigate to="/dashboard" replace />} />
     </Routes>
   )

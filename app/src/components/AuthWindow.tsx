@@ -35,7 +35,9 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [magicLinkSent, setMagicLinkSent] = useState(false)
+  const [magicSandboxLink, setMagicSandboxLink] = useState('')
   const [forgotSent, setForgotSent] = useState(false)
+  const [forgotSandboxLink, setForgotSandboxLink] = useState('')
 
   const handleClose = () => {
     if (onClose) {
@@ -49,6 +51,8 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
     setError('')
     setForgotSent(false)
     setMagicLinkSent(false)
+    setMagicSandboxLink('')
+    setForgotSandboxLink('')
     setMode(newMode)
   }
 
@@ -72,6 +76,7 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
         const data = await res.json()
         if (!res.ok) throw new Error(data.error || 'Failed to send reset link.')
         setForgotSent(true)
+        if (data.sandboxResetUrl) setForgotSandboxLink(data.sandboxResetUrl)
         push('Password reset link sent! Check your inbox.')
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Failed to send reset link.'
@@ -115,7 +120,10 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
           localStorage.setItem('empirica_user', JSON.stringify(data.user))
         }
 
-        push('Password reset successfully! Welcome to Empirica 🎉')
+        // Initialize store so the user is marked authed
+        await useAuthStore.getState().init()
+
+        push('Password reset successfully! Welcome back to Empirica 🎉')
         navigate('/dashboard')
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Password reset failed.'
@@ -158,13 +166,31 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
     }
   }
 
-  const handleMagicLink = () => {
-    if (!email.trim()) {
-      setError('Enter your email address first.')
+  const handleMagicLink = async () => {
+    setError('')
+    if (!email.trim() || !email.includes('@')) {
+      setError('Please enter a valid email address first.')
       return
     }
-    setMagicLinkSent(true)
-    push('A secure sign-in link has been sent to ' + email)
+    setBusy(true)
+    try {
+      const res = await fetch('/api/auth/magic-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim() }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Failed to send sign-in link.')
+      setMagicLinkSent(true)
+      if (data.sandboxLink) setMagicSandboxLink(data.sandboxLink)
+      push('A secure sign-in link has been sent to ' + email)
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to send sign-in link.'
+      setError(msg)
+      push(msg, 'err')
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
@@ -214,6 +240,16 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
           <p className="mt-1 pl-6 text-[11.5px] opacity-90">
             If an account exists for <strong className="text-text">{email}</strong>, check your inbox. Can&apos;t find it? Please check your spam or junk folder.
           </p>
+          {forgotSandboxLink && (
+            <div className="mt-2.5 pt-2 border-t border-emerald-500/20 pl-6">
+              <a
+                href={forgotSandboxLink}
+                className="inline-flex items-center gap-1.5 font-semibold text-emerald-300 underline underline-offset-2 hover:text-emerald-200"
+              >
+                <span>Click here to reset your password now &rarr;</span>
+              </a>
+            </div>
+          )}
         </div>
       )}
 
@@ -227,6 +263,16 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
           <p className="mt-1 pl-6 text-[11.5px] opacity-90">
             Can&apos;t find the email? Please check your spam or junk folder.
           </p>
+          {magicSandboxLink && (
+            <div className="mt-2.5 pt-2 border-t border-emerald-500/20 pl-6">
+              <a
+                href={magicSandboxLink}
+                className="inline-flex items-center gap-1.5 font-semibold text-emerald-300 underline underline-offset-2 hover:text-emerald-200"
+              >
+                <span>Click here to sign in now (Direct Link) &rarr;</span>
+              </a>
+            </div>
+          )}
         </div>
       )}
 
