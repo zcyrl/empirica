@@ -1,10 +1,19 @@
-import { FormEvent, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../../lib/api'
 import { useToastStore } from '../../store/toastStore'
 import Splash from '../../components/Splash'
+import CourseCreateForm from '../../components/CourseCreateForm'
 import { cn } from '../../lib/cn'
-import { Check, Crown, Rocket, Sparkles, Plus, Video, Infinity as InfinityIcon } from 'lucide-react'
+import {
+  Check,
+  Crown,
+  Rocket,
+  Sparkles,
+  Plus,
+  Video,
+  Infinity as InfinityIcon,
+} from 'lucide-react'
 
 interface Plan {
   key: 'free' | 'monthly' | 'yearly'
@@ -234,7 +243,14 @@ export default function TeacherRoom() {
             >
               <Plus size={15} /> {showCourse ? 'Close' : 'New course'}
             </button>
-            {showCourse && <NewCourse onDone={() => { setShowCourse(false); reload() }} />}
+            {showCourse && (
+              <CourseCreateForm
+                onCreated={() => {
+                  setShowCourse(false)
+                  reload()
+                }}
+              />
+            )}
           </div>
         </div>
       )}
@@ -242,69 +258,3 @@ export default function TeacherRoom() {
   )
 }
 
-function NewCourse({ onDone }: { onDone: () => void }) {
-  const push = useToastStore((s) => s.push)
-  const [busy, setBusy] = useState(false)
-  const [form, setForm] = useState({ name: '', subject: '', level: 'IGCSE', examSession: '', price: '', description: '' })
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault()
-    setBusy(true)
-    try {
-      await api('/api/teacher/courses', {
-        method: 'POST',
-        body: JSON.stringify({ ...form, price: form.price ? Number(form.price) : 0 }),
-      })
-      push('Course created inside your room.')
-      onDone()
-    } catch (err) {
-      push(err instanceof Error ? err.message : 'Could not create course', 'err')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const input =
-    'border-border bg-bg mt-1 w-full rounded-lg border px-3 py-2 text-[13px] outline-none focus:border-accent'
-  const label = 'font-ui block text-[11.5px] font-semibold text-muted'
-
-  return (
-    <form onSubmit={submit} className="mt-4 space-y-3">
-      <label className={label}>
-        Course name
-        <input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={input} />
-      </label>
-      <div className="grid grid-cols-2 gap-2">
-        <label className={label}>
-          Subject
-          <input required value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} className={input} />
-        </label>
-        <label className={label}>
-          Level
-          <input required value={form.level} onChange={(e) => setForm({ ...form, level: e.target.value })} className={input} />
-        </label>
-      </div>
-      <div className="grid grid-cols-2 gap-2">
-        <label className={label}>
-          Exam session
-          <input value={form.examSession} onChange={(e) => setForm({ ...form, examSession: e.target.value })} placeholder="Oct/Nov 26" className={input} />
-        </label>
-        <label className={label}>
-          Price (EGP, 0 = free)
-          <input type="number" min={0} value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} className={input} />
-        </label>
-      </div>
-      <label className={label}>
-        Description
-        <textarea rows={2} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className={input} />
-      </label>
-      <button
-        type="submit"
-        disabled={busy}
-        className="bg-accent hover:bg-accent-hover font-ui w-full rounded-lg py-2 text-[12.5px] font-semibold text-white disabled:opacity-60 dark:text-bg"
-      >
-        {busy ? 'Creating…' : 'Create course'}
-      </button>
-    </form>
-  )
-}

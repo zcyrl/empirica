@@ -63,15 +63,23 @@ export default function Overview() {
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {data.courses.map((c) => (
-            <div key={c.id} className="rounded-card border border-border bg-surface/80 p-5">
-              <p className="font-ui text-[11.5px] font-bold tracking-[0.1em] text-muted uppercase">
-                {c.subject} · {c.level}
-              </p>
-              <h3 className="mt-1.5 text-[17px] font-semibold">{c.name}</h3>
-              <p className="font-ui mt-1 text-[12.5px] text-muted">
-                {c.lessonsTotal} lesson{c.lessonsTotal === 1 ? '' : 's'} ·{' '}
-                {c.price ? `EGP ${c.price.toLocaleString('en-EG')}` : 'Free'}
-              </p>
+            <div key={c.id} className="rounded-card overflow-hidden border border-border bg-surface/80">
+              {c.bannerUrl && (
+                <div className="aspect-[16/9] max-h-40 w-full overflow-hidden border-b border-border/50 bg-bg">
+                  <img src={c.bannerUrl} alt={`${c.name} banner`} className="h-full w-full object-cover" />
+                </div>
+              )}
+              <div className="p-5">
+                <p className="font-ui text-[11.5px] font-bold tracking-[0.1em] text-muted uppercase">
+                  {c.subject}
+                  {c.subjectCode ? ` (${c.subjectCode})` : ''} · {c.level}
+                </p>
+                <h3 className="mt-1.5 text-[17px] font-semibold">{c.name}</h3>
+                <p className="font-ui mt-1 text-[12.5px] text-muted">
+                  {c.lessonCount} lesson{c.lessonCount === 1 ? '' : 's'} ·{' '}
+                  {c.price ? `EGP ${c.price.toLocaleString('en-EG')}` : 'Free'}
+                </p>
+              </div>
             </div>
           ))}
         </div>

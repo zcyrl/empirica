@@ -1,0 +1,328 @@
+import { ChangeEvent, FormEvent, useRef, useState } from 'react'
+import { api } from '../lib/api'
+import { useToastStore } from '../store/toastStore'
+import { processCourseBannerImage } from '../lib/imageUtils'
+import {
+  CATALOGUE_BOARDS,
+  levelsForBoard,
+  subjectsFor,
+  type Board,
+  type LevelTag,
+} from '../data/syllabusSeeds'
+import { ImagePlus, Loader2, Trash2 } from 'lucide-react'
+
+export interface CourseTeacherOption {
+  id: number
+  name: string
+  email?: string | null
+}
+
+interface Props {
+  /** When provided, the form runs in admin mode and requires an owner teacher. */
+  teacherOptions?: CourseTeacherOption[]
+  successMessage?: string
+  onCreated?: () => void
+}
+
+const SESSION_MONTHS = ['Jan', 'May/Jun', 'Oct/Nov'] as const
+
+/** Exam sessions around today, so the menu never goes stale. */
+function examSessionOptions(): string[] {
+  const year = new Date().getFullYear()
+  const options: string[] = []
+  for (let y = year - 1; y <= year + 2; y++) {
+    for (const month of SESSION_MONTHS) options.push(`${month} ${y}`)
+  }
+  return options
+}
+
+function defaultExamSession(): string {
+  const now = new Date()
+  const year = now.getFullYear()
+  const month = now.getMonth() // 0-based
+  if (month >= 8) return `Oct/Nov ${year}`
+  if (month >= 4) return `May/Jun ${year}`
+  return `Jan ${year}`
+}
+
+const firstLevel = (board: Board) => levelsForBoard(board)[0] ?? 'IGCSE'
+const firstSubjectCode = (board: Board, level: LevelTag) => subjectsFor(board, level)[0]?.code ?? ''
+
+export default function CourseCreateForm({
+  teacherOptions,
+  successMessage = 'Course created inside your room.',
+  onCreated,
+}: Props) {
+  const push = useToastStore((s) => s.push)
+  const adminMode = Boolean(teacherOptions)
+  const [busy, setBusy] = useState(false)
+  const [uploadingBanner, setUploadingBanner] = useState(false)
+  const [bannerUrl, setBannerUrl] = useState<string | null>(null)
+  const [teacherId, setTeacherId] = useState('')
+  const bannerInput = useRef<HTMLInputElement>(null)
+  const [form, setForm] = useState(() => {
+    const board = CATALOGUE_BOARDS[0]
+    const level = firstLevel(board)
+    return {
+      name: '',
+      board,
+      level,
+      subjectCode: firstSubjectCode(board, level),
+      examSession: defaultExamSession(),
+      price: '',
+      description: '',
+    }
+  })
+
+  const levels = levelsForBoard(form.board)
+  const subjects = subjectsFor(form.board, form.level as LevelTag)
+  const selectedSubject = subjects.find((s) => s.code === form.subjectCode) ?? subjects[0] ?? null
+
+  const changeBoard = (board: Board) => {
+    const level = firstLevel(board)
+    setForm((f) => ({ ...f, board, level, subjectCode: firstSubjectCode(board, level) }))
+  }
+
+  const changeLevel = (level: LevelTag) => {
+    setForm((f) => ({ ...f, level, subjectCode: firstSubjectCode(f.board, level) }))
+  }
+
+  const handleBanner = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setUploadingBanner(true)
+    try {
+      const processed = await processCourseBannerImage(file)
+      setBannerUrl(processed.dataUrl)
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Could not process the banner image', 'err')
+    } finally {
+      setUploadingBanner(false)
+      e.target.value = ''
+    }
+  }
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!selectedSubject) {
+      push('Choose a board, level and subject first.', 'err')
+      return
+    }
+    if (adminMode && !teacherId) {
+      push('Choose the teacher who owns this course.', 'err')
+      return
+    }
+    setBusy(true)
+    try {
+      await api(adminMode ? '/api/admin/courses' : '/api/teacher/courses', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(adminMode ? { teacherId: Number(teacherId) } : {}),
+          name: form.name,
+          subject: selectedSubject.name,
+          subjectCode: selectedSubject.code,
+          board: form.board,
+          level: form.level,
+          examSession: form.examSession,
+          price: form.price ? Number(form.price) : 0,
+          description: form.description,
+          bannerUrl,
+        }),
+      })
+      push(successMessage)
+      onCreated?.()
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Could not create course', 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const input =
+    'border-border bg-bg text-text mt-1 w-full rounded-lg border px-3 py-2 text-[13px] outline-none focus:border-accent'
+  const label = 'font-ui block text-[11.5px] font-semibold text-muted'
+
+  return (
+    <form onSubmit={submit} className="mt-4 space-y-3">
+      {adminMode && (
+        <label className={label}>
+          Owner teacher
+          <select
+            required
+            value={teacherId}
+            onChange={(e) => setTeacherId(e.target.value)}
+            className={input}
+          >
+            <option value="">Choose a teacher…</option>
+            {(teacherOptions ?? []).map((teacher) => (
+              <option key={teacher.id} value={teacher.id}>
+                {teacher.name}
+                {teacher.email ? ` — ${teacher.email}` : ' (no login linked)'}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+
+      {/* Course cover */}
+      <div>
+        <span className={label}>Course banner</span>
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => bannerInput.current?.click()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              bannerInput.current?.click()
+            }
+          }}
+          className="group border-border bg-bg relative mt-1 block h-24 w-full cursor-pointer overflow-hidden rounded-lg border border-dashed transition-colors hover:border-accent"
+        >
+          {bannerUrl ? (
+            <img src={bannerUrl} alt="Course banner preview" className="h-full w-full object-cover" />
+          ) : (
+            <span className="font-ui text-muted flex h-full flex-col items-center justify-center gap-1 text-[11.5px]">
+              <ImagePlus size={20} className="text-accent" />
+              {uploadingBanner ? 'Processing…' : 'Upload a cover photo'}
+            </span>
+          )}
+          {uploadingBanner && (
+            <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-white">
+              <Loader2 size={20} className="animate-spin" />
+            </span>
+          )}
+          {bannerUrl && !uploadingBanner && (
+            <span className="font-ui absolute right-1.5 bottom-1.5 rounded-md bg-black/55 px-2 py-0.5 text-[10.5px] font-semibold text-white opacity-0 transition-opacity group-hover:opacity-100">
+              Change photo
+            </span>
+          )}
+        </div>
+        <input
+          ref={bannerInput}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={handleBanner}
+        />
+        {bannerUrl && (
+          <button
+            type="button"
+            onClick={() => setBannerUrl(null)}
+            className="font-ui text-muted mt-1 inline-flex items-center gap-1 text-[11px] font-semibold hover:text-red-500"
+          >
+            <Trash2 size={11} /> Remove banner
+          </button>
+        )}
+      </div>
+
+      <label className={label}>
+        Course name
+        <input
+          required
+          value={form.name}
+          onChange={(e) => setForm({ ...form, name: e.target.value })}
+          className={input}
+        />
+      </label>
+
+      <div className="grid grid-cols-2 gap-2">
+        <label className={label}>
+          Exam board
+          <select
+            value={form.board}
+            onChange={(e) => changeBoard(e.target.value as Board)}
+            className={input}
+          >
+            {CATALOGUE_BOARDS.map((b) => (
+              <option key={b} value={b}>
+                {b}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className={label}>
+          Level
+          <select
+            value={form.level}
+            onChange={(e) => changeLevel(e.target.value as LevelTag)}
+            className={input}
+          >
+            {levels.map((l) => (
+              <option key={l} value={l}>
+                {l}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <label className={label}>
+        Subject
+        <select
+          required
+          value={selectedSubject?.code ?? ''}
+          onChange={(e) => setForm({ ...form, subjectCode: e.target.value })}
+          className={input}
+        >
+          {subjects.length === 0 && <option value="">No subjects for this board/level</option>}
+          {subjects.map((s) => (
+            <option key={s.code} value={s.code}>
+              {s.name} — {s.code}
+            </option>
+          ))}
+        </select>
+        {selectedSubject && (
+          <span className="font-ui text-muted mt-1 block text-[10.5px] font-normal">
+            {selectedSubject.board} · {selectedSubject.levelTag} · {selectedSubject.code}
+          </span>
+        )}
+      </label>
+
+      <div className="grid grid-cols-2 gap-2">
+        <label className={label}>
+          Exam session
+          <select
+            value={form.examSession}
+            onChange={(e) => setForm({ ...form, examSession: e.target.value })}
+            className={input}
+          >
+            {examSessionOptions().map((session) => (
+              <option key={session} value={session}>
+                {session}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className={label}>
+          Price (EGP, 0 = free)
+          <input
+            type="number"
+            min={0}
+            value={form.price}
+            onChange={(e) => setForm({ ...form, price: e.target.value })}
+            className={input}
+          />
+        </label>
+      </div>
+
+      <label className={label}>
+        Description
+        <textarea
+          rows={2}
+          value={form.description}
+          onChange={(e) => setForm({ ...form, description: e.target.value })}
+          className={input}
+        />
+      </label>
+
+      <button
+        type="submit"
+        disabled={busy || uploadingBanner || !selectedSubject || (adminMode && !teacherId)}
+        className="bg-accent hover:bg-accent-hover font-ui w-full rounded-lg py-2 text-[12.5px] font-semibold text-white disabled:opacity-60 dark:text-bg"
+      >
+        {busy ? 'Creating…' : 'Create course'}
+      </button>
+    </form>
+  )
+}

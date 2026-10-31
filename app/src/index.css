@@ -1,6 +1,11 @@
 @import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&display=swap');
 @import 'tailwindcss';
 
+/* Follow the app's theme dataset, not the OS preference. Without this, an
+   OS in dark mode applies `dark:` utilities even while a light theme is
+   selected, washing out labels and controls. */
+@custom-variant dark (&:where(.dark, .dark *, [data-theme='dark'], [data-theme='dark'] *, [data-theme='midnight'], [data-theme='midnight'] *));
+
 @theme {
   /* ── Palette: warm mocha (Empirica) ───────────────────────── */
   --color-bg: #f5efe6;
@@ -48,7 +53,7 @@ html.dark,
   --color-border: #e3d6c6;
   --color-text: #3b2a20;
   --color-foreground: #3b2a20;
-  --color-muted: #8a7565;
+  --color-muted: #755f4e;
   --color-accent: #8b5e3c;
   --color-accent-hover: #734c2f;
   --color-accent-soft: #efe3d3;
@@ -65,7 +70,7 @@ html.dark,
   --color-border: #d9ddc9;
   --color-text: #2e3a2c;
   --color-foreground: #2e3a2c;
-  --color-muted: #7a8672;
+  --color-muted: #64705c;
   --color-accent: #5f7a52;
   --color-accent-hover: #4e6742;
   --color-accent-soft: #e4e8dc;
@@ -82,7 +87,7 @@ html.dark,
   --color-border: #ead6d0;
   --color-text: #46302e;
   --color-foreground: #46302e;
-  --color-muted: #946f69;
+  --color-muted: #83605a;
   --color-accent: #b0605a;
   --color-accent-hover: #984f4a;
   --color-accent-soft: #f7ded9;
@@ -116,8 +121,81 @@ body,
   height: 100%;
 }
 
+#root {
+  height: 100vh;
+  height: 100dvh;
+}
+
 body {
   @apply bg-bg text-text font-serif antialiased;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Form controls live inside muted labels. Without this they inherit the
+   label colour, which is too faint on the light themes (and makes native
+   <select> menus unreadable). Utilities can still override these rules. */
+@layer base {
+  input,
+  select,
+  textarea {
+    color: var(--color-text);
+  }
+
+  select {
+    background-color: var(--color-bg);
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-muted);
+    opacity: 0.8;
+  }
+
+  /* Keep native pickers in the same light/dark mode as the page, even when
+     the OS is set to the opposite appearance. */
+  [data-theme='light'] select,
+  [data-theme='sage'] select,
+  [data-theme='rose'] select {
+    color-scheme: light;
+  }
+
+  [data-theme='dark'] select,
+  [data-theme='midnight'] select {
+    color-scheme: dark;
+  }
+
+  select option {
+    background-color: var(--color-surface);
+    color: var(--color-text);
+  }
+
+  select option:checked {
+    background-color: var(--color-accent);
+    color: var(--color-surface);
+  }
+
+  select option:disabled {
+    color: var(--color-muted);
+  }
+}
+
+button,
+a,
+input,
+select,
+textarea {
+  touch-action: manipulation;
+}
+
+/* iOS zooms the page when a control smaller than 16px gains focus */
+@media (max-width: 900px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
 }
 
 h1,

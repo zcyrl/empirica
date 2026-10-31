@@ -10,8 +10,8 @@ Empirica is a learning platform for IGCSE and national-curriculum teachers and s
 
 - Students browse courses, enroll, follow lessons, submit homework, and track progress.
 - Teachers manage courses, lessons, students, live sessions, and their own room plan.
-- Admins manage accounts, roles, teacher room plans, course-to-teacher assignment, feedback, and email announcements.
-- Therapists manage availability and private sessions.
+- Admins manage accounts, roles, teacher room plans, course-to-teacher assignment, feedback, and email announcements. Banned accounts are removed automatically after 90 days and can be deleted permanently sooner.
+- Therapists review private session requests, confirm dates and prices, and release Google Meet links after payment.
 - Live classes run on LiveKit with role-based controls and a blind classroom model.
 
 ## Live classroom
@@ -61,6 +61,12 @@ LiveKit Ingress must be enabled on the project. The stream key is treated as a s
 
 See [docs/live-classroom.md](docs/live-classroom.md) for the full implementation notes and manual test checklist.
 
+## Therapy sessions and Google Meet
+
+Therapy is request-based. A client submits a request with their reason, goals, preferred times, and an optional contact note. The therapist confirms a date, duration, price, and payment instructions. After the client marks the payment as sent and the therapist confirms it, the API creates a private Google Calendar event with a Meet conference and stores the join link encrypted in D1. The client sees the link only from 10 minutes before the session until it ends; the therapist can copy it from the therapy portal.
+
+Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REFRESH_TOKEN` to enable automatic link creation. `TOKEN_ENC_KEY` is required to store the links. See [docs/google-meet.md](docs/google-meet.md) for the Google Cloud OAuth setup, optional calendar/timezone variables, and the test checklist.
+
 ## Tech stack
 
 - React 19, Vite, TypeScript, Tailwind CSS 4
@@ -78,8 +84,10 @@ app/                         React SPA (served at /app)
 functions/api/[[route]].ts   Cloudflare Pages API
 functions/app/[[path]].ts    SPA fallback
 server/schema.sql            D1 schema
+server/migrations/           One-off schema migrations for existing databases
 server/livekit-express/      Optional Node/Express LiveKit API reference
 docs/live-classroom.md       Live classroom architecture and test plan
+docs/google-meet.md          Therapy Google Meet setup and test plan
 scripts/build.mjs            Builds dist/ for Pages
 wrangler.jsonc               Pages project and D1 binding
 ```
@@ -101,6 +109,12 @@ LIVEKIT_URL=wss://your-project.livekit.cloud
 LIVEKIT_API_KEY=APIxxxxxxxxxxxx
 LIVEKIT_API_SECRET=your-livekit-api-secret
 RESEND_API_TOKEN=re_xxxxxxxxxxxx
+TOKEN_ENC_KEY=64-hex-character-key
+GOOGLE_CLIENT_ID=xxxxxxxxxxxx.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=GOCSPX-xxxxxxxxxxxx
+GOOGLE_REFRESH_TOKEN=1//xxxxxxxxxxxx
+# Optional: GOOGLE_CALENDAR_ID=primary
+# Optional: GOOGLE_MEET_TIMEZONE=Africa/Cairo
 ```
 
 Build and run the Pages application:
@@ -128,7 +142,12 @@ The Vite development server proxies `/api` to `127.0.0.1:8787`.
 | `RESEND_API_TOKEN` | For email | Resend API token |
 | `EMAIL_FROM` | No | Sender for outbound email |
 | `ADMIN_EMAIL` | No | Admin contact address |
-| `TOKEN_ENC_KEY` | For encrypted links | Encryption key for stored meeting links |
+| `TOKEN_ENC_KEY` | For encrypted links | 32-byte (64 hex chars) key for stored meeting links |
+| `GOOGLE_CLIENT_ID` | For auto Meet links | Google OAuth client ID |
+| `GOOGLE_CLIENT_SECRET` | For auto Meet links | Google OAuth client secret |
+| `GOOGLE_REFRESH_TOKEN` | For auto Meet links | Refresh token with the `calendar.events` scope |
+| `GOOGLE_CALENDAR_ID` | No | Calendar for Meet events (default `primary`) |
+| `GOOGLE_MEET_TIMEZONE` | No | IANA timezone (default `Africa/Cairo`) |
 
 For production, set these as Cloudflare Pages secrets:
 
@@ -137,6 +156,10 @@ npx wrangler pages secret put LIVEKIT_URL --project-name empirica
 npx wrangler pages secret put LIVEKIT_API_KEY --project-name empirica
 npx wrangler pages secret put LIVEKIT_API_SECRET --project-name empirica
 npx wrangler pages secret put RESEND_API_TOKEN --project-name empirica
+npx wrangler pages secret put TOKEN_ENC_KEY --project-name empirica
+npx wrangler pages secret put GOOGLE_CLIENT_ID --project-name empirica
+npx wrangler pages secret put GOOGLE_CLIENT_SECRET --project-name empirica
+npx wrangler pages secret put GOOGLE_REFRESH_TOKEN --project-name empirica
 ```
 
 ## Database
@@ -156,6 +179,29 @@ npx wrangler d1 execute empirica --remote --file=server/schema.sql
 ```
 
 The `live_join_requests` table is required by the classroom waiting room. Apply the schema change before deploying the waiting-room code.
+
+For an existing database, apply the Google Meet migration before deploying the auto-created Meet links:
+
+```bash
+npx wrangler d1 execute empirica --local  --file=server/migrations/2026-10-31-therapy-google-meet.sql
+npx wrangler d1 execute empirica --remote --file=server/migrations/2026-10-31-therapy-google-meet.sql
+npx wrangler d1 execute empirica --local  --file=server/migrations/2026-11-01-therapy-requests.sql
+npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-01-therapy-requests.sql
+```
+
+Apply the course details migration before deploying the course banner and syllabus picker:
+
+```bash
+npx wrangler d1 execute empirica --local  --file=server/migrations/2026-11-01-course-details.sql
+npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-01-course-details.sql
+```
+
+Apply the live session class migration before deploying the session start/join controls:
+
+```bash
+npx wrangler d1 execute empirica --local  --file=server/migrations/2026-11-01-live-session-class.sql
+npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-01-live-session-class.sql
+```
 
 ## Build and deploy
 

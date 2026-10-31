@@ -4,6 +4,7 @@ import { X, Eye, EyeOff, Loader2, Mail, Check, KeyRound } from 'lucide-react'
 import { useAuthStore } from '../store/authStore'
 import { useToastStore } from '../store/toastStore'
 import { cn } from '../lib/cn'
+import Turnstile from './Turnstile'
 
 export type AuthMode = 'login' | 'signup' | 'forgot' | 'reset'
 
@@ -34,6 +35,8 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
   const [emailFeatures, setEmailFeatures] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [turnstileToken, setTurnstileToken] = useState('')
+  const [turnstileKey, setTurnstileKey] = useState(0)
   const [magicLinkSent, setMagicLinkSent] = useState(false)
   const [magicSandboxLink, setMagicSandboxLink] = useState('')
   const [forgotSent, setForgotSent] = useState(false)
@@ -42,9 +45,11 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
   const handleClose = () => {
     if (onClose) {
       onClose()
-    } else {
-      navigate('/')
+      return
     }
+    // The SPA lives under /app, so navigate('/') would land on the app root and
+    // bounce straight back to /login while signed out. Leave the SPA entirely.
+    window.location.assign('/')
   }
 
   const switchMode = (newMode: AuthMode) => {
@@ -53,6 +58,8 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
     setMagicLinkSent(false)
     setMagicSandboxLink('')
     setForgotSandboxLink('')
+    setTurnstileToken('')
+    setTurnstileKey((key) => key + 1)
     setMode(newMode)
   }
 
@@ -76,7 +83,7 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
         const data = await res.json()
         if (!res.ok) throw new Error(data.error || 'Failed to send reset link.')
         setForgotSent(true)
-        if (data.sandboxResetUrl) setForgotSandboxLink(data.sandboxResetUrl)
+        /* direct reset link removed for security */
         push('Password reset link sent! Check your inbox.')
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Failed to send reset link.'
@@ -145,10 +152,28 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
       return
     }
 
+    if (mode === 'signup' && password !== confirmPassword) {
+      setError('Passwords do not match.')
+      return
+    }
+
+    if (mode === 'signup' && !turnstileToken) {
+      setError('Please complete the CAPTCHA challenge.')
+      return
+    }
+
     setBusy(true)
     try {
       if (mode === 'signup') {
-        await signup(email.trim(), password, firstName.trim(), lastName.trim(), emailFeatures)
+        await signup(
+          email.trim(),
+          password,
+          firstName.trim(),
+          lastName.trim(),
+          emailFeatures,
+          confirmPassword,
+          turnstileToken,
+        )
         push('Account created! Welcome to Empirica 🎉')
       } else {
         await login(email.trim(), password)
@@ -161,6 +186,10 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
       const msg = err instanceof Error ? err.message : 'Authentication failed.'
       setError(msg)
       push(msg, 'err')
+      if (mode === 'signup') {
+        setTurnstileToken('')
+        setTurnstileKey((key) => key + 1)
+      }
     } finally {
       setBusy(false)
     }
@@ -182,7 +211,6 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Failed to send sign-in link.')
       setMagicLinkSent(true)
-      if (data.sandboxLink) setMagicSandboxLink(data.sandboxLink)
       push('A secure sign-in link has been sent to ' + email)
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to send sign-in link.'
@@ -240,16 +268,7 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
           <p className="mt-1 pl-6 text-[11.5px] opacity-90">
             If an account exists for <strong className="text-text">{email}</strong>, check your inbox. Can&apos;t find it? Please check your spam or junk folder.
           </p>
-          {forgotSandboxLink && (
-            <div className="mt-2.5 pt-2 border-t border-emerald-500/20 pl-6">
-              <a
-                href={forgotSandboxLink}
-                className="inline-flex items-center gap-1.5 font-semibold text-emerald-300 underline underline-offset-2 hover:text-emerald-200"
-              >
-                <span>Click here to reset your password now &rarr;</span>
-              </a>
-            </div>
-          )}
+
         </div>
       )}
 
@@ -263,16 +282,6 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
           <p className="mt-1 pl-6 text-[11.5px] opacity-90">
             Can&apos;t find the email? Please check your spam or junk folder.
           </p>
-          {magicSandboxLink && (
-            <div className="mt-2.5 pt-2 border-t border-emerald-500/20 pl-6">
-              <a
-                href={magicSandboxLink}
-                className="inline-flex items-center gap-1.5 font-semibold text-emerald-300 underline underline-offset-2 hover:text-emerald-200"
-              >
-                <span>Click here to sign in now (Direct Link) &rarr;</span>
-              </a>
-            </div>
-          )}
         </div>
       )}
 
@@ -346,8 +355,8 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
           </div>
         )}
 
-        {/* Confirm Password Input (only in reset mode) */}
-        {mode === 'reset' && (
+        {/* Confirm Password Input (in signup or reset mode) */}
+        {(mode === 'signup' || mode === 'reset') && (
           <div>
             <input
               type={showPassword ? 'text' : 'password'}
@@ -358,6 +367,21 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
               placeholder="Confirm new password"
               className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40 tracking-wider"
             />
+          </div>
+        )}
+
+        {/* Cloudflare Turnstile — account creation only */}
+        {mode === 'signup' && (
+          <div className="rounded-2xl border border-border bg-surface-2/60 px-3 py-3">
+            <Turnstile
+              action="signup"
+              resetKey={turnstileKey}
+              onToken={setTurnstileToken}
+              className="flex justify-center"
+            />
+            <p className="mt-1.5 text-center text-[10.5px] text-muted/70">
+              Protected by Cloudflare Turnstile
+            </p>
           </div>
         )}
 
@@ -505,11 +529,11 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
         {/* Terms footer */}
         <p className="text-center text-[11px] text-muted/60 pt-1">
           By continuing you agree to the{' '}
-          <a href="#terms" className="underline hover:text-text">
+          <a href="/terms/" target="_blank" rel="noopener" className="underline hover:text-text">
             Terms
           </a>{' '}
           and{' '}
-          <a href="#privacy" className="underline hover:text-text">
+          <a href="/privacy/" target="_blank" rel="noopener" className="underline hover:text-text">
             Privacy Policy
           </a>
           .

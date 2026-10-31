@@ -34,15 +34,30 @@
     ["midnight", "Midnight Ink", "linear-gradient(135deg, #12161f 50%, #8ba8dc 50%)"]
   ];
 
+  /* Keeps the mobile browser chrome in step with the chosen theme */
+  var THEME_COLORS = {
+    dark: "#15110e",
+    light: "#f4ede4",
+    sage: "#eef0e6",
+    rose: "#f6ebe7",
+    midnight: "#12161b"
+  };
+
   var menu = $("#themeMenu");
   var btn = $("#themeBtn");
+  var themeColor = $("#themeColor");
 
   function setTheme(t) {
     var resolved = (t === "ink" || t === "midnight") ? "midnight" : t;
+    var isDark = resolved === "dark" || resolved === "midnight";
     document.documentElement.dataset.theme = resolved;
+    document.documentElement.classList.toggle("dark", isDark);
     if (document.body) document.body.dataset.theme = resolved;
     set("theme", resolved);
     set("empirica-theme", resolved);
+    if (themeColor && THEME_COLORS[resolved]) {
+      themeColor.setAttribute("content", THEME_COLORS[resolved]);
+    }
     $$("#themeMenu button").forEach(function (b) {
       b.setAttribute("aria-checked", String(b.dataset.t === resolved));
     });
@@ -93,6 +108,58 @@
   }
 
   /* ==========================================================================
+     MOBILE NAVIGATION (phones & tablets)
+     ========================================================================== */
+  var navToggle = $("#navToggle");
+  var mobileMenu = $("#mobileMenu");
+  var mobileQuery = window.matchMedia("(max-width: 900px)");
+
+  function setMenu(open) {
+    if (!mobileMenu || !navToggle) return;
+    mobileMenu.classList.toggle("open", open);
+    navToggle.setAttribute("aria-expanded", String(open));
+    navToggle.setAttribute("aria-label", open ? "Close menu" : "Open menu");
+  }
+
+  function closeMenu() {
+    setMenu(false);
+  }
+
+  if (navToggle && mobileMenu) {
+    navToggle.onclick = function (e) {
+      e.stopPropagation();
+      setMenu(!mobileMenu.classList.contains("open"));
+    };
+
+    mobileMenu.addEventListener("click", function (e) {
+      var link = e.target.closest ? e.target.closest("a") : null;
+      if (link) closeMenu();
+    });
+
+    document.addEventListener("click", function (e) {
+      if (!mobileMenu.classList.contains("open")) return;
+      if (mobileMenu.contains(e.target) || navToggle.contains(e.target)) return;
+      closeMenu();
+    });
+
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && mobileMenu.classList.contains("open")) {
+        closeMenu();
+        navToggle.focus();
+      }
+    });
+
+    var onViewportChange = function () {
+      if (!mobileQuery.matches) closeMenu();
+    };
+    if (typeof mobileQuery.addEventListener === "function") {
+      mobileQuery.addEventListener("change", onViewportChange);
+    } else if (typeof mobileQuery.addListener === "function") {
+      mobileQuery.addListener(onViewportChange);
+    }
+  }
+
+  /* ==========================================================================
      FLOATING AUTH MODAL (Overlays home page smoothly without leaving the tab)
      ========================================================================== */
   var authModal = $("#authModal");
@@ -118,8 +185,68 @@
   var authModalSwitchBtn = $("#authModalSwitchBtn");
   var authModalSwitchPrompt = $("#authModalSwitchPrompt");
   var authModalNewsletter = $("#authModalNewsletter");
+  var authModalTurnstile = $("#authModalTurnstile");
 
   var authCurrentMode = "login";
+  var turnstileWidgetId = null;
+  var turnstileToken = "";
+  var turnstileRetry = null;
+  var turnstileAttempts = 0;
+
+  function removeTurnstile() {
+    if (turnstileRetry) {
+      clearTimeout(turnstileRetry);
+      turnstileRetry = null;
+    }
+    if (turnstileWidgetId && window.turnstile) {
+      try { window.turnstile.remove(turnstileWidgetId); } catch (e) {}
+    }
+    turnstileWidgetId = null;
+    turnstileToken = "";
+  }
+
+  function renderTurnstile() {
+    if (!authModalTurnstile) return;
+    if (authCurrentMode !== "signup") {
+      removeTurnstile();
+      authModalTurnstile.hidden = true;
+      return;
+    }
+    authModalTurnstile.hidden = false;
+
+    if (!window.turnstile) {
+      turnstileAttempts += 1;
+      if (turnstileAttempts > 80) {
+        if (authModalError) {
+          authModalError.textContent = "The CAPTCHA could not load. Please refresh the page and try again.";
+          authModalError.hidden = false;
+        }
+        return;
+      }
+      if (turnstileRetry) clearTimeout(turnstileRetry);
+      turnstileRetry = setTimeout(renderTurnstile, 250);
+      return;
+    }
+
+    turnstileAttempts = 0;
+    removeTurnstile();
+    authModalTurnstile.innerHTML = "";
+    turnstileWidgetId = window.turnstile.render(authModalTurnstile, {
+      sitekey: C.TURNSTILE_SITE_KEY || "TURNSTILE_SITE_KEY_HERE",
+      action: "signup",
+      theme: "auto",
+      callback: function (token) { turnstileToken = token; },
+      "expired-callback": function () { turnstileToken = ""; },
+      "error-callback": function () { turnstileToken = ""; }
+    });
+  }
+
+  function resetTurnstile() {
+    turnstileToken = "";
+    if (turnstileWidgetId && window.turnstile) {
+      try { window.turnstile.reset(turnstileWidgetId); } catch (e) {}
+    }
+  }
 
   function setAuthModalMode(mode) {
     authCurrentMode = mode;
@@ -167,6 +294,9 @@
       if (authModalForgotRow) authModalForgotRow.style.display = "";
       if (authModalPassword) authModalPassword.required = true;
     }
+
+    turnstileAttempts = 0;
+    renderTurnstile();
   }
 
   function openAuthModal(mode) {
@@ -185,6 +315,7 @@
     authModal.classList.remove("open");
     authModal.setAttribute("aria-hidden", "true");
     document.body.style.overflow = "";
+    removeTurnstile();
   }
 
   if (authModalClose) authModalClose.onclick = closeAuthModal;
@@ -332,13 +463,21 @@
         return;
       }
 
+      if (authCurrentMode === "signup" && !turnstileToken) {
+        if (authModalError) {
+          authModalError.textContent = "Please complete the CAPTCHA challenge.";
+          authModalError.hidden = false;
+        }
+        return;
+      }
+
       if (authModalSubmitBtn) authModalSubmitBtn.disabled = true;
       if (authModalBtnText) authModalBtnText.textContent = authCurrentMode === "signup" ? "Creating account…" : "Signing in…";
 
       try {
         var endpoint = authCurrentMode === "signup" ? "/api/auth/signup" : "/api/auth/login";
         var payload = authCurrentMode === "signup"
-          ? { email: email, password: password, firstName: firstName, lastName: lastName, newsletterOptIn: newsletter }
+          ? { email: email, password: password, firstName: firstName, lastName: lastName, newsletterOptIn: newsletter, turnstileToken: turnstileToken }
           : { email: email, password: password };
 
         var res = await fetch(endpoint, {
@@ -363,6 +502,7 @@
           authModalError.textContent = err.message || "An unexpected error occurred.";
           authModalError.hidden = false;
         }
+        if (authCurrentMode === "signup") resetTurnstile();
       } finally {
         if (authModalSubmitBtn) authModalSubmitBtn.disabled = false;
         if (authModalBtnText) authModalBtnText.textContent = authCurrentMode === "signup" ? "Create account" : "Sign in";
@@ -1071,6 +1211,7 @@
   var tfront = ta;
   var chi = -1;
   var tick = false;
+  var stackedStory = window.matchMedia("(max-width: 700px), (max-width: 900px) and (max-height: 840px)");
 
   if (story && stext && rail) {
     story.style.height = (100 + (CHN - 1) * 85) + "vh";
@@ -1081,6 +1222,7 @@
       var a = document.createElement("article");
       a.className = "ch";
       a.innerHTML =
+        '<img class="ch-media" src="img/scenes/' + c.s + '.svg" alt="" loading="lazy">' +
         '<p class="eyebrow">' + c.e + '</p>' +
         '<h2>' + c.t + '</h2>' +
         '<p>' + c.b + '</p>' +
@@ -1152,6 +1294,8 @@
 
     function frame() {
       tick = false;
+      // Phones render the story as normal cards, so there is nothing to pin or fly.
+      if (stackedStory.matches) return;
       var vh = window.innerHeight;
       var vw = window.innerWidth;
       var p = Math.min(1, window.scrollY / (vh * 0.8));

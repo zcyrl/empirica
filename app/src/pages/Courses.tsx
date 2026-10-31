@@ -124,12 +124,21 @@ export default function Courses() {
             <div
               key={c.id}
               className={cn(
-                'group relative flex flex-col justify-between rounded-xl border p-4 text-left transition-all',
+                'group relative flex flex-col justify-between overflow-hidden rounded-xl border p-4 text-left transition-all',
                 c.enrolled
                   ? 'border-emerald-500/40 bg-emerald-500/5 shadow-xs'
                   : 'border-border bg-surface hover:border-accent hover:shadow-md hover:translate-y-[-1px]',
               )}
             >
+              {c.bannerUrl && (
+                <div className="-mx-4 -mt-4 mb-3 aspect-[16/9] overflow-hidden border-b border-border/50 bg-bg">
+                  <img
+                    src={c.bannerUrl}
+                    alt={`${c.name} banner`}
+                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                  />
+                </div>
+              )}
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -171,21 +180,33 @@ export default function Courses() {
                 </div>
               </div>
 
-              <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-2">
-                {c.examSession && (
-                  <span className="border-border bg-bg/80 font-mono rounded-md border px-2 py-0.5 text-[11px] font-bold text-foreground">
-                    {c.examSession}
+              <div className="mt-4 flex items-start justify-between gap-2 border-t border-border/50 pt-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-1">
+                  {c.examSession && (
+                    <span className="border-border bg-bg/80 font-mono rounded-md border px-1.5 py-0.5 text-[10.5px] font-bold text-foreground">
+                      {c.examSession}
+                    </span>
+                  )}
+                  {c.subjectCode && (
+                    <span className="border-border bg-bg/80 font-mono rounded-md border px-1.5 py-0.5 text-[10.5px] font-bold text-foreground">
+                      {c.subjectCode}
+                    </span>
+                  )}
+                  {c.board && (
+                    <span className="font-ui border-border bg-surface rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold text-muted">
+                      {c.board}
+                    </span>
+                  )}
+                  <span className="font-ui rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10.5px] font-semibold text-sky-700 dark:text-sky-300">
+                    {c.subject}
                   </span>
-                )}
-                <span className="font-ui rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300">
-                  {c.subject}
-                </span>
-                <span className="font-ui rounded-md border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-[11px] font-semibold text-violet-700 dark:text-violet-300">
-                  {c.level}
-                </span>
+                  <span className="font-ui rounded-md border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-[10.5px] font-semibold text-violet-700 dark:text-violet-300">
+                    {c.level}
+                  </span>
+                </div>
                 <span
                   className={cn(
-                    'font-ui ml-auto rounded-md border px-2 py-0.5 text-[11px] font-bold',
+                    'font-ui shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-bold whitespace-nowrap',
                     c.price === null || c.price === 0
                       ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                       : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300',

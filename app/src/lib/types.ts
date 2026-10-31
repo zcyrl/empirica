@@ -10,10 +10,13 @@ export interface Course {
   id: number
   name: string
   subject: string
+  subjectCode?: string | null
+  board?: string | null
   level: string
   examSession: string | null
   price: number | null
   description: string | null
+  bannerUrl?: string | null
   lessonCount: number
   teacherId: number
   teacherName: string
@@ -69,6 +72,8 @@ export interface UserRow {
   isAdmin: boolean
   banned?: boolean
   banReason?: string | null
+  bannedAt?: number | null
+  banDeleteAt?: number | null
   teacherRoom?: {
     id: number
     plan: string | null

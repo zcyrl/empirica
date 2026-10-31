@@ -14,6 +14,7 @@ import ResetPasswordPage from './pages/ResetPasswordPage'
 import Dashboard from './pages/Dashboard'
 import Courses from './pages/Courses'
 import ManageCourses from './pages/ManageCourses'
+import StudentLiveSessions from './pages/StudentLiveSessions'
 import Homework from './pages/Homework'
 import History from './pages/History'
 import ProfilePage from './pages/ProfilePage'
@@ -26,10 +27,12 @@ import TeacherOverview from './pages/teacher/Overview'
 import TeacherLessons from './pages/teacher/Lessons'
 import TeacherHomework from './pages/teacher/Homework'
 import TeacherStudents from './pages/teacher/Students'
+import TeacherHistory from './pages/teacher/History'
 import Therapy from './pages/Therapy'
 import TherapyOverview from './pages/therapy/Overview'
-import TherapyAvailability from './pages/therapy/Availability'
+import TherapyRequests from './pages/therapy/Requests'
 import TherapySessions from './pages/therapy/Sessions'
+import TherapyHistory from './pages/therapy/History'
 import LessonPlayer from './pages/LessonPlayer'
 
 // LiveKit is heavy; keep it out of the main bundle until someone opens a class.
@@ -90,10 +93,10 @@ function TherapistOnly({ children }: { children: ReactNode }) {
 
 function AppLayout() {
   return (
-    <div className="bg-bg flex h-full flex-col md:flex-row">
+    <div className="bg-bg flex h-dvh flex-col md:flex-row">
       <Sidebar />
       <MobileNav />
-      <main className="w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 py-4 pb-24 sm:px-6 md:px-8 md:py-7 md:pb-8">
+      <main className="w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 py-4 pb-[calc(6rem+env(safe-area-inset-bottom))] sm:px-6 md:px-8 md:py-7 md:pb-8">
         <Outlet />
       </main>
     </div>
@@ -126,6 +129,7 @@ export default function App() {
         <Route path="/dashboard" element={<Dashboard />} />
         <Route path="/courses" element={<Courses />} />
         <Route path="/manage-courses" element={<ManageCourses />} />
+        <Route path="/live-sessions" element={<StudentLiveSessions />} />
         <Route path="/homework" element={<Homework />} />
         <Route path="/history" element={<History />} />
         <Route path="/profile" element={<ProfilePage />} />
@@ -142,9 +146,13 @@ export default function App() {
         />
         <Route
           path="/therapy-portal/availability"
+          element={<Navigate to="/therapy-portal/requests" replace />}
+        />
+        <Route
+          path="/therapy-portal/requests"
           element={
             <TherapistOnly>
-              <TherapyAvailability />
+              <TherapyRequests />
             </TherapistOnly>
           }
         />
@@ -153,6 +161,14 @@ export default function App() {
           element={
             <TherapistOnly>
               <TherapySessions />
+            </TherapistOnly>
+          }
+        />
+        <Route
+          path="/therapy-portal/history"
+          element={
+            <TherapistOnly>
+              <TherapyHistory />
             </TherapistOnly>
           }
         />
@@ -217,6 +233,14 @@ export default function App() {
           element={
             <TeacherOnly>
               <TeacherStudents />
+            </TeacherOnly>
+          }
+        />
+        <Route
+          path="/teacher/history"
+          element={
+            <TeacherOnly>
+              <TeacherHistory />
             </TeacherOnly>
           }
         />

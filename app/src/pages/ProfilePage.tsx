@@ -21,6 +21,7 @@ import {
   Loader2,
 } from 'lucide-react'
 import { useAuthStore } from '../store/authStore'
+import { useHideEmail } from '../store/emailPrivacyStore'
 import { useToastStore } from '../store/toastStore'
 import { processAvatarImage, processBannerImage } from '../lib/imageUtils'
 import { maskEmail } from '../lib/maskEmail'
@@ -33,7 +34,7 @@ export default function ProfilePage() {
   const push = useToastStore((s) => s.push)
 
   const [overview, setOverview] = useState<Overview | null>(null)
-  const [hideEmail, setHideEmail] = useState(false)
+  const { hideEmail, setHideEmail, toggleHideEmail } = useHideEmail()
 
   // File refs
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -436,7 +437,7 @@ export default function ProfilePage() {
                   <p className="font-ui text-[13px] text-muted">{maskEmail(user?.email, hideEmail)}</p>
                   <button
                     type="button"
-                    onClick={() => setHideEmail(!hideEmail)}
+                    onClick={toggleHideEmail}
                     className="inline-flex items-center justify-center rounded p-1 text-muted hover:text-text hover:bg-surface-2 transition-colors cursor-pointer"
                     title={hideEmail ? 'Show email' : 'Hide email'}
                   >
@@ -595,7 +596,7 @@ export default function ProfilePage() {
                   <span className="text-muted">Current Email</span>
                   <button
                     type="button"
-                    onClick={() => setHideEmail(!hideEmail)}
+                    onClick={toggleHideEmail}
                     className="inline-flex items-center justify-center rounded p-1 text-muted hover:text-text hover:bg-surface-2 transition-colors cursor-pointer"
                     title={hideEmail ? 'Show email' : 'Hide email'}
                   >
@@ -824,6 +825,45 @@ export default function ProfilePage() {
                 )}
               />
             </button>
+          </div>
+        </section>
+
+        {/* Card 7: Legal */}
+        <section className="rounded-2xl border border-border bg-surface p-5 shadow-xs flex flex-col justify-between">
+          <div>
+            <div className="flex items-start gap-3 mb-2">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
+                <ShieldCheck size={18} />
+              </div>
+              <div>
+                <h3 className="font-semibold text-[15px] text-text">Legal &amp; privacy</h3>
+                <p className="font-ui text-[12px] text-muted">How Empirica protects your account and data</p>
+              </div>
+            </div>
+
+            <p className="font-ui text-[12px] leading-relaxed text-muted mt-2">
+              Read the rules for courses, live classes and therapy, including our zero-tolerance
+              policy on lesson and account sharing.
+            </p>
+          </div>
+
+          <div className="mt-4 pt-3 border-t border-border/50 flex flex-wrap gap-2">
+            <a
+              href="/terms/"
+              target="_blank"
+              rel="noopener"
+              className="font-ui rounded-lg border border-border px-3 py-1.5 text-[12.5px] font-semibold text-text transition-colors hover:border-accent hover:text-accent"
+            >
+              Terms of Service
+            </a>
+            <a
+              href="/privacy/"
+              target="_blank"
+              rel="noopener"
+              className="font-ui rounded-lg border border-border px-3 py-1.5 text-[12.5px] font-semibold text-text transition-colors hover:border-accent hover:text-accent"
+            >
+              Privacy Policy
+            </a>
           </div>
         </section>
       </div>

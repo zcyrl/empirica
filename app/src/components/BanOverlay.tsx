@@ -3,7 +3,7 @@ import { ShieldOff, Mail } from 'lucide-react'
 
 /** Full-screen notice shown when the API reports a suspended account. */
 export default function BanOverlay() {
-  const { banned, reason, contact } = useBanStore()
+  const { banned, reason, contact, deleteAt } = useBanStore()
   if (!banned) return null
 
   return (
@@ -20,6 +20,24 @@ export default function BanOverlay() {
           <div className="border-border bg-bg mt-4 rounded-xl border p-3.5 text-left">
             <p className="font-ui text-[11px] font-bold tracking-wide text-muted uppercase">Reason</p>
             <p className="mt-1 text-[13.5px] leading-relaxed">{reason}</p>
+          </div>
+        )}
+        {deleteAt && (
+          <div className="mt-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-left">
+            <p className="font-ui text-[11px] font-bold tracking-wide text-amber-700 uppercase dark:text-amber-300">
+              Automatic removal
+            </p>
+            <p className="mt-1 text-[13px] leading-relaxed text-muted">
+              This account will be permanently deleted on{' '}
+              <span className="text-text font-semibold">
+                {new Date(deleteAt).toLocaleDateString(undefined, {
+                  year: 'numeric',
+                  month: 'long',
+                  day: 'numeric',
+                })}
+              </span>{' '}
+              unless the ban is lifted.
+            </p>
           </div>
         )}
         <a

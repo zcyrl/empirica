@@ -22,6 +22,7 @@ import { api } from '../lib/api'
 import { useAuthStore } from '../store/authStore'
 import { useToastStore } from '../store/toastStore'
 import { cn } from '../lib/cn'
+import Turnstile from '../components/Turnstile'
 import type { FeedbackItem, FeedbackCategory, TeacherInfo } from '../lib/types'
 
 const CATEGORIES: {
@@ -83,6 +84,14 @@ export default function FeedbackPage() {
   const [message, setMessage] = useState('')
   const [rating, setRating] = useState<number>(5)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [honeypot, setHoneypot] = useState('')
+  const [turnstileToken, setTurnstileToken] = useState('')
+  const [turnstileKey, setTurnstileKey] = useState(0)
+
+  // Teacher room application CAPTCHA / honeypot
+  const [roomHoneypot, setRoomHoneypot] = useState('')
+  const [roomTurnstileToken, setRoomTurnstileToken] = useState('')
+  const [roomTurnstileKey, setRoomTurnstileKey] = useState(0)
 
   // Teacher room application
   const [showRoomModal, setShowRoomModal] = useState(false)
@@ -164,6 +173,14 @@ export default function FeedbackPage() {
       push('Please enter a subject and message.', 'err')
       return
     }
+    if (message.trim().length > 1000) {
+      push('Feedback must be 1000 characters or fewer.', 'err')
+      return
+    }
+    if (!turnstileToken) {
+      push('Please complete the CAPTCHA challenge.', 'err')
+      return
+    }
 
     try {
       setIsSubmitting(true)
@@ -177,6 +194,8 @@ export default function FeedbackPage() {
           message: message.trim(),
           rating,
           contact: user?.email,
+          website: honeypot,
+          turnstileToken,
         }),
       })
 
@@ -200,9 +219,13 @@ export default function FeedbackPage() {
       setShowModal(false)
       setSubject('')
       setMessage('')
+      setHoneypot('')
+      setTurnstileToken('')
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to submit'
       push(msg, 'err')
+      setTurnstileToken('')
+      setTurnstileKey((key) => key + 1)
     } finally {
       setIsSubmitting(false)
     }
@@ -215,17 +238,30 @@ export default function FeedbackPage() {
       push('Tell us your name as it should appear in your room.', 'err')
       return
     }
+    if (!roomTurnstileToken) {
+      push('Please complete the CAPTCHA challenge.', 'err')
+      return
+    }
     setRoomBusy(true)
     try {
       await api('/api/feedback', {
         method: 'POST',
-        body: JSON.stringify({ type: 'room_request', ...roomForm }),
+        body: JSON.stringify({
+          type: 'room_request',
+          ...roomForm,
+          website: roomHoneypot,
+          turnstileToken: roomTurnstileToken,
+        }),
       })
       push('Room request submitted — we review applications within 24 hours ✓')
       setShowRoomModal(false)
+      setRoomHoneypot('')
+      setRoomTurnstileToken('')
       setMyRequest({ id: Date.now(), type: 'room_request', status: 'pending', reviewNote: null, createdAt: Date.now() })
     } catch (err: unknown) {
       push(err instanceof Error ? err.message : 'Failed to submit request', 'err')
+      setRoomTurnstileToken('')
+      setRoomTurnstileKey((key) => key + 1)
     } finally {
       setRoomBusy(false)
     }
@@ -610,6 +646,7 @@ export default function FeedbackPage() {
                 <input
                   type="text"
                   required
+                  maxLength={150}
                   value={subject}
                   onChange={(e) => setSubject(e.target.value)}
                   placeholder="e.g. Please add formula sheets before Chapter 4"
@@ -623,11 +660,15 @@ export default function FeedbackPage() {
                 <textarea
                   required
                   rows={4}
+                  maxLength={1000}
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
                   placeholder="Describe your feedback, suggestion, or question in detail..."
                   className="w-full rounded-xl border border-border bg-bg px-3.5 py-2.5 text-[13.5px] text-text outline-none focus:border-accent resize-none"
                 />
+                <p className="mt-1 text-right text-[10.5px] text-muted/70">
+                  {message.length}/1000
+                </p>
               </div>
 
               {/* Rating */}
@@ -651,6 +692,32 @@ export default function FeedbackPage() {
                   ))}
                   <span className="text-[12px] text-muted ml-2">{rating}/5 stars</span>
                 </div>
+              </div>
+
+              {/* Honeypot — hidden from people, tempting for bots */}
+              <div className="absolute -left-[9999px] top-auto h-px w-px overflow-hidden" aria-hidden="true">
+                <label>
+                  Website
+                  <input
+                    type="text"
+                    tabIndex={-1}
+                    autoComplete="off"
+                    value={honeypot}
+                    onChange={(e) => setHoneypot(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <div className="rounded-xl border border-border bg-surface-2/60 px-3 py-3">
+                <Turnstile
+                  action="feedback"
+                  resetKey={turnstileKey}
+                  onToken={setTurnstileToken}
+                  className="flex justify-center"
+                />
+                <p className="mt-1.5 text-center text-[10.5px] text-muted/70">
+                  Protected by Cloudflare Turnstile
+                </p>
               </div>
 
               {/* Buttons */}
@@ -700,6 +767,7 @@ export default function FeedbackPage() {
                   Your name (public)
                   <input
                     required
+                    maxLength={120}
                     value={roomForm.teacherName}
                     onChange={(e) => setRoomForm({ ...roomForm, teacherName: e.target.value })}
                     placeholder="e.g. Mr. Ahmed Hassan"
@@ -709,6 +777,7 @@ export default function FeedbackPage() {
                 <label className="block text-[12px] font-semibold text-muted">
                   Headline
                   <input
+                    maxLength={160}
                     value={roomForm.headline}
                     onChange={(e) => setRoomForm({ ...roomForm, headline: e.target.value })}
                     placeholder="e.g. IGCSE Chemistry · 12 years"
@@ -719,6 +788,7 @@ export default function FeedbackPage() {
               <label className="block text-[12px] font-semibold text-muted">
                 Subjects you teach
                 <input
+                  maxLength={200}
                   value={roomForm.subjects}
                   onChange={(e) => setRoomForm({ ...roomForm, subjects: e.target.value })}
                   placeholder="Chemistry, Physics"
@@ -728,6 +798,7 @@ export default function FeedbackPage() {
               <label className="block text-[12px] font-semibold text-muted">
                 Experience & qualifications
                 <input
+                  maxLength={600}
                   value={roomForm.experience}
                   onChange={(e) => setRoomForm({ ...roomForm, experience: e.target.value })}
                   placeholder="12 years teaching IGCSE, BSc Chemistry (Cairo University)"
@@ -737,6 +808,7 @@ export default function FeedbackPage() {
               <label className="block text-[12px] font-semibold text-muted">
                 Profile picture URL (optional)
                 <input
+                  maxLength={500}
                   value={roomForm.avatarUrl}
                   onChange={(e) => setRoomForm({ ...roomForm, avatarUrl: e.target.value })}
                   placeholder="https://…"
@@ -747,6 +819,7 @@ export default function FeedbackPage() {
                 About you
                 <textarea
                   rows={3}
+                  maxLength={2000}
                   value={roomForm.bio}
                   onChange={(e) => setRoomForm({ ...roomForm, bio: e.target.value })}
                   placeholder="Teaching style, results, what students should expect…"
@@ -757,12 +830,39 @@ export default function FeedbackPage() {
                 Why do you want to join Empirica? (optional)
                 <textarea
                   rows={2}
+                  maxLength={1000}
                   value={roomForm.message}
                   onChange={(e) => setRoomForm({ ...roomForm, message: e.target.value })}
                   placeholder="Plans, ideas, what you can contribute…"
                   className="mt-1 w-full resize-none rounded-xl border border-border bg-bg px-3.5 py-2.5 text-[13.5px] text-text outline-none focus:border-accent"
                 />
               </label>
+
+              {/* Honeypot — hidden from people, tempting for bots */}
+              <div className="absolute -left-[9999px] top-auto h-px w-px overflow-hidden" aria-hidden="true">
+                <label>
+                  Website
+                  <input
+                    type="text"
+                    tabIndex={-1}
+                    autoComplete="off"
+                    value={roomHoneypot}
+                    onChange={(e) => setRoomHoneypot(e.target.value)}
+                  />
+                </label>
+              </div>
+
+              <div className="rounded-xl border border-border bg-surface-2/60 px-3 py-3">
+                <Turnstile
+                  action="teacher_request"
+                  resetKey={roomTurnstileKey}
+                  onToken={setRoomTurnstileToken}
+                  className="flex justify-center"
+                />
+                <p className="mt-1.5 text-center text-[10.5px] text-muted/70">
+                  Protected by Cloudflare Turnstile
+                </p>
+              </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
                 <button

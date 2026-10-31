@@ -1,5 +1,84 @@
 # Changelog
 
+## 1.4.0 — 2026-10-31
+
+### Security
+
+- Added Cloudflare Turnstile to account creation, teacher-room applications and feedback, verified server-side with `TURNSTILE_SECRET`.
+- Added shared D1-backed rate limiting for every mutating API endpoint, plus tighter per-action limits for signup, feedback and teacher requests.
+- Capped signup/account creation at 5 per IP per day; feedback is limited to 3/hour and 10/day per user.
+- Added read-only guards for anonymous/unverified accounts, a 7-day anonymous-account cleanup script, and a database unique index for one pending teacher-room request per user.
+- Added a 30-day cooldown after a rejected teacher-room request and a 50-request global pending cap.
+- Added request body size limits, field validation, duplicate-feedback rejection and a hidden feedback honeypot.
+- Added `LOCKDOWN=1` to pause signup, teacher requests and feedback with a 503 response.
+- Added a `*.pages.dev` → custom-domain redirect, with a safe placeholder guard until the canonical domain is configured.
+- Added cache headers for public/static data and `no-store` defaults for authenticated API responses.
+- Added `docs/security-hardening.md` with migration, secret, cleanup and dashboard instructions.
+
+### Legal
+
+- Added full Terms of Service and Privacy Policy pages at `/terms/` and `/privacy/`, available signed in or out and matching the five site themes.
+- Added an explicit zero-tolerance clause: sharing lessons, live online lessons, recordings or account access can lead to a permanent ban with no course refund or credit.
+- Documented fees and refunds, live-class rules, therapy limitations and confidentiality, intellectual property, liability, termination and Egyptian governing law.
+- Documented the data Empirica collects, cookies and storage, processors, therapy and minors’ data, retention, security and user rights.
+- Linked the policies from the auth screens, landing footer, Rights tab and the profile page.
+
+### Mobile & tablet UI
+
+- Added a floating mobile menu with page links, log in, and sign up (replaces the hidden desktop nav on phones and tablets).
+- Rebuilt the landing story as readable cards on phones and short tablets instead of a pinned scroll section.
+- Made the hero, path tabs, teacher tabs, scene strip, courses, steps, FAQ, and footer fit phone and iPad widths without sideways scrolling.
+- Reworked course, booking, and auth dialogs into bottom sheets on phones and scrollable cards on short screens.
+- Added safe-area support (notch and home indicator), 44px touch targets, 16px form fields to stop iOS zoom, and reduced-motion/paint work on mobile.
+- Applied the same safe-area and dynamic-viewport fixes to the signed-in app shell and bottom navigation.
+- The signed-in mobile bottom bar theme button now opens a floating appearance card with all five themes instead of toggling light/dark.
+
+### Fixes
+
+- The close (X) button on the login, signup, and reset-password screens now returns to the public home page instead of bouncing back to the sign-in screen.
+- Courses can now be created on an unlimited room instead of failing with “Your plan allows up to null course(s).”
+- Fixed light-theme contrast: muted text is darker, form controls no longer inherit faint label colours, and native dropdowns follow the selected light/dark appearance.
+- Scoped Tailwind dark-mode utilities to the app’s selected theme instead of the operating-system preference.
+
+### Courses
+
+- Added course banner uploads with a 16:9 preview, stored with the course and shown on course cards.
+- The course subject picker now follows the board catalogue: choose the exam board and level, then the subject name and syllabus code from the shared syllabus list instead of typing them.
+- Exam sessions are now chosen from a dropdown menu generated around the current year.
+- Course cards show the syllabus code and exam board alongside the subject and level.
+
+### Live sessions
+
+- Students now have a Live Sessions page showing classes scheduled by their teachers.
+- Teachers get a Create class button on each scheduled session; once started, students see a Join class button.
+- Added a green “Lesson time is now” badge during the scheduled slot and an amber countdown badge before it.
+- Countdowns and session lists refresh when the browser tab is focused or reopened.
+- Ending a live class marks the scheduled session as ended for students.
+
+### Administration
+
+- Admins can now create a course directly from Courses & Teachers, reusing the Teacher Room card (board, level, subject, exam session, price, banner) and choosing the owning teacher room.
+- Added status filter chips to the Admin Center user list: All, Banned, Authorized, Unauthorized, Admin, Teacher, Therapist, and Student.
+- Banned accounts are now permanently removed automatically 90 days after the ban.
+- The suspension notice now shows the exact permanent-deletion date.
+- Admins can permanently delete a banned account after typing its email to confirm. Teacher/therapist rooms and courses are kept but unlinked.
+
+### Therapy
+
+- Replaced open-slot booking with a request-based therapy flow.
+- Clients now submit a request with their reason, goals, preferred times, and an optional contact note.
+- Therapists review requests, confirm a date and duration, set a price, and add payment instructions.
+- Clients mark a payment as sent; therapists confirm it before the session is finalised.
+- The Google Meet link is created only after payment is confirmed and unlocks for the client 10 minutes before the session.
+- Added therapist decline and client cancellation flows.
+- Replaced the therapist Availability page with a Requests inbox; Upcoming Sessions now shows paid sessions only.
+- Added automatic Google Meet link creation for therapy sessions via the Google Calendar API.
+- Added encrypted storage of the Meet link and the backing Google Calendar event id.
+- Added therapist controls to create, copy, or replace a session's Meet link from the Sessions page.
+- Added Google Meet URL validation and clear errors when `TOKEN_ENC_KEY` or Google credentials are missing.
+- Deleting an unbooked slot now removes its Google Calendar event.
+- Clients still receive the join link only from 10 minutes before the session starts.
+
 ## 1.3.0 — 2026-10-31
 
 ### Live classroom

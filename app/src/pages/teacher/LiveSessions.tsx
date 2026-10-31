@@ -1,14 +1,20 @@
-import { FormEvent, useEffect, useState } from 'react'
+import { FormEvent, useCallback, useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { api } from '../../lib/api'
 import { useToastStore } from '../../store/toastStore'
+import { useNow, useTabRefresh } from '../../lib/useNow'
+import { cn } from '../../lib/cn'
 import Splash from '../../components/Splash'
-import { CalendarPlus, Video, Trash2, Lock } from 'lucide-react'
+import SessionTimeBadge from '../../components/SessionTimeBadge'
+import { CalendarPlus, Video, Trash2, Lock, PlayCircle } from 'lucide-react'
 
 interface SessionRow {
   id: number
   title: string
   startsAt: number
   endsAt: number
+  startedAt: number | null
+  endedAt: number | null
   createdAt: number
 }
 interface RoomInfo {
@@ -28,12 +34,15 @@ const fmt = (ts: number) =>
 
 export default function TeacherLiveSessions() {
   const push = useToastStore((s) => s.push)
+  const navigate = useNavigate()
+  const now = useNow()
   const [rows, setRows] = useState<SessionRow[] | null>(null)
   const [room, setRoom] = useState<RoomInfo | null>(null)
   const [busy, setBusy] = useState(false)
+  const [startingId, setStartingId] = useState<number | null>(null)
   const [form, setForm] = useState({ title: '', date: '', from: '', to: '', meetUrl: '' })
 
-  const reload = () => {
+  const reload = useCallback(() => {
     api<SessionRow[]>('/api/teacher/sessions')
       .then(setRows)
       .catch((e) => {
@@ -41,8 +50,24 @@ export default function TeacherLiveSessions() {
         setRows([])
       })
     api<RoomInfo>('/api/teacher/room').then(setRoom).catch(() => {})
+  }, [push])
+
+  useEffect(reload, [reload])
+  useTabRefresh(reload)
+
+  const openClass = async (session: SessionRow) => {
+    setStartingId(session.id)
+    try {
+      if (!session.startedAt) {
+        await api(`/api/teacher/sessions/${session.id}/start`, { method: 'POST' })
+      }
+      navigate('/live/teacher')
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Could not start the class', 'err')
+    } finally {
+      setStartingId(null)
+    }
   }
-  useEffect(reload, [push])
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -178,25 +203,62 @@ export default function TeacherLiveSessions() {
             {rows.length === 0 ? (
               <p className="font-ui p-3 text-[13px] text-muted">No live sessions yet.</p>
             ) : (
-              rows.map((s) => (
-                <div key={s.id} className="flex items-center gap-3 py-3">
-                  <Video size={15} className="text-accent shrink-0" />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13.5px] font-medium">{s.title}</p>
-                    <p className="font-ui text-[11.5px] text-muted">
-                      {fmt(s.startsAt)} → {fmt(s.endsAt)}
-                    </p>
+              rows.map((s) => {
+                const live = s.startedAt !== null && s.endedAt === null
+                const missed = s.endedAt !== null || (s.startedAt === null && now >= s.endsAt)
+                return (
+                  <div key={s.id} className="flex flex-wrap items-start gap-3 py-3">
+                    <Video
+                      size={15}
+                      className={cn('mt-1 shrink-0', live ? 'text-emerald-500' : 'text-accent')}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <p className="truncate text-[13.5px] font-medium">{s.title}</p>
+                        <SessionTimeBadge startsAt={s.startsAt} endsAt={s.endsAt} now={now} />
+                      </div>
+                      <p className="font-ui mt-1 text-[11.5px] text-muted">
+                        {fmt(s.startsAt)} → {fmt(s.endsAt)}
+                      </p>
+                      {live && (
+                        <p className="font-ui mt-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          Class is live — students can join now.
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {!missed && (
+                        <button
+                          type="button"
+                          onClick={() => openClass(s)}
+                          disabled={startingId === s.id || !room.authorized}
+                          className={cn(
+                            'font-ui inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-semibold transition-colors disabled:opacity-60',
+                            live
+                              ? 'border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300'
+                              : 'bg-accent hover:bg-accent-hover text-white dark:text-bg',
+                          )}
+                        >
+                          <PlayCircle size={13} />
+                          {startingId === s.id
+                            ? 'Opening…'
+                            : live
+                              ? 'Open class'
+                              : 'Create class'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => remove(s.id)}
+                        title="Delete session"
+                        className="text-muted hover:text-danger p-1.5"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => remove(s.id)}
-                    title="Delete session"
-                    className="text-muted hover:text-danger p-1.5"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-              ))
+                )
+              })
             )}
           </div>
         </div>

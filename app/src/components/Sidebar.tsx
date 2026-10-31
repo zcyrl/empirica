@@ -15,7 +15,6 @@ import {
   UsersRound,
   ClipboardPlus,
   HeartHandshake,
-  CalendarDays,
   Video,
   Sun,
   MessageSquareHeart,
@@ -24,13 +23,16 @@ import {
 } from 'lucide-react'
 import Logo from './Logo'
 import { cn } from '../lib/cn'
+import { maskEmail } from '../lib/maskEmail'
 import { useAuthStore, isTeacher, isTherapist } from '../store/authStore'
+import { useHideEmail } from '../store/emailPrivacyStore'
 import { useThemeStore, THEME_OPTIONS } from '../store/themeStore'
 
 const studentItems = [
   { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
   { to: '/courses', icon: Compass, label: 'Courses' },
   { to: '/manage-courses', icon: BookMarked, label: 'Manage Courses' },
+  { to: '/live-sessions', icon: Video, label: 'Live Sessions' },
   { to: '/homework', icon: ClipboardList, label: 'Homework' },
   { to: '/history', icon: History, label: 'History' },
   { to: '/therapy', icon: HeartHandshake, label: 'Psychotherapy' },
@@ -45,14 +47,16 @@ const teacherItems = [
   { to: '/teacher/live', icon: Video, label: 'Live Sessions' },
   { to: '/teacher/homework', icon: ClipboardPlus, label: 'Assign Homework' },
   { to: '/teacher/students', icon: UsersRound, label: 'My Students' },
+  { to: '/teacher/history', icon: History, label: 'History' },
   { to: '/feedback', icon: MessageSquareHeart, label: 'Feedback' },
   { to: '/profile', icon: UserCircle, label: 'Profile' },
 ]
 
 const therapistItems = [
   { to: '/therapy-portal', icon: LayoutDashboard, label: 'My Profile' },
-  { to: '/therapy-portal/availability', icon: CalendarDays, label: 'Availability' },
+  { to: '/therapy-portal/requests', icon: Inbox, label: 'Requests' },
   { to: '/therapy-portal/sessions', icon: Video, label: 'Upcoming Sessions' },
+  { to: '/therapy-portal/history', icon: History, label: 'History' },
   { to: '/feedback', icon: MessageSquareHeart, label: 'Feedback' },
   { to: '/profile', icon: UserCircle, label: 'Profile' },
 ]
@@ -60,6 +64,7 @@ const therapistItems = [
 export default function Sidebar() {
   const user = useAuthStore((s) => s.user)
   const logout = useAuthStore((s) => s.logout)
+  const { hideEmail } = useHideEmail()
   const resolvedTheme = useThemeStore((s) => s.resolvedTheme)
   const setTheme = useThemeStore((s) => s.setTheme)
   const [themeMenuOpen, setThemeMenuOpen] = useState(false)
@@ -279,7 +284,7 @@ export default function Sidebar() {
               <p className="truncate text-[12.5px] leading-tight font-semibold text-text group-hover:text-accent transition-colors">
                 {name}
               </p>
-              <p className="font-ui truncate text-[10.5px] text-muted">{user?.email}</p>
+              <p className="font-ui truncate text-[10.5px] text-muted">{maskEmail(user?.email, hideEmail)}</p>
             </div>
           </div>
           <button

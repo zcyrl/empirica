@@ -4,7 +4,15 @@
  * Auth: email + PBKDF2-hashed password, HttpOnly session cookies (SHA-256 at rest),
  * D1-backed rate limiting, same-origin check on mutating requests.
  * Data: teachers, courses, lessons, enrollments, progress, homework.
+ *
+ * Abuse controls: shared D1 rate limiting, Turnstile on account creation /
+ * feedback / teacher-room applications, JSON body size limits and a LOCKDOWN
+ * kill switch.
  */
+
+import { HttpError, MAX_JSON_BYTES, readJson as readJsonBody, textField } from './_http.js'
+import { checkRate, clientIp } from './_rate-limit.js'
+import { verifyTurnstile } from './_turnstile.js'
 
 export interface Env {
   DB: D1Database
@@ -14,10 +22,22 @@ export interface Env {
   EMAIL_FROM?: string
   ADMIN_EMAIL?: string
   TOKEN_ENC_KEY?: string
+  /* Turnstile secret (`wrangler pages secret put TURNSTILE_SECRET`) */
+  TURNSTILE_SECRET?: string
+  /* Canonical custom domain used to redirect *.pages.dev traffic */
+  CANONICAL_HOST?: string
+  /* "1" pauses signup, teacher requests and feedback with a 503 */
+  LOCKDOWN?: string
   /* LiveKit (set with `wrangler secret put LIVEKIT_API_KEY`, etc.) */
   LIVEKIT_URL?: string
   LIVEKIT_API_KEY?: string
   LIVEKIT_API_SECRET?: string
+  /* Google Meet auto-creation via Calendar API (see docs/google-meet.md) */
+  GOOGLE_CLIENT_ID?: string
+  GOOGLE_CLIENT_SECRET?: string
+  GOOGLE_REFRESH_TOKEN?: string
+  GOOGLE_CALENDAR_ID?: string
+  GOOGLE_MEET_TIMEZONE?: string
 }
 
 /* ── Room plans (prices are placeholders until running costs are known) ── */
@@ -96,6 +116,12 @@ const SESSION_COOKIE = 'empr_session'
 const HINT_COOKIE = 'empr_hint'
 const SESSION_TTL = 60 * 60 * 24 * 7 // 7 days, sliding
 const PBKDF2_ITERATIONS = 25_000
+const BAN_RETENTION_DAYS = 90
+const BAN_RETENTION_MS = BAN_RETENTION_DAYS * 24 * 60 * 60 * 1000
+const ANONYMOUS_RETENTION_DAYS = 7
+const TEACHER_REQUEST_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000
+const MAX_PENDING_TEACHER_REQUESTS = 50
+const MAX_FEEDBACK_CHARS = 1000
 const encoder = new TextEncoder()
 
 const DEFAULT_ADMIN_EMAIL = 'contact@empirica-igcse.com'
@@ -115,6 +141,9 @@ const json = (
 ) => {
   const h = new Headers({
     'content-type': 'application/json; charset=utf-8',
+    // Authenticated API responses are never cacheable by default. The public
+    // endpoints explicitly override this with their own cache-control header.
+    'cache-control': 'no-store',
     ...SECURITY_HEADERS,
     ...headers,
   })
@@ -177,38 +206,18 @@ function sameOrigin(request: Request): boolean {
 const clean = (s: unknown, max = 120) =>
   typeof s === 'string' ? s.replace(/[<>]/g, '').trim().slice(0, max) : ''
 
-async function readJson<T = Record<string, unknown>>(request: Request): Promise<T> {
-  try {
-    return (await request.json()) as T
-  } catch {
-    return {} as T
-  }
-}
-
-/* ─────────────────────────── rate limiting ───────────────────────── */
-
-async function checkRate(env: Env, key: string, limit: number, windowMs: number): Promise<boolean> {
-  const now = Date.now()
-  const row = await env.DB.prepare('SELECT count, window_start FROM rate_limits WHERE key = ?1')
-    .bind(key)
-    .first<{ count: number; window_start: number }>()
-  if (!row || now - row.window_start >= windowMs) {
-    await env.DB.prepare(
-      `INSERT INTO rate_limits (key, count, window_start) VALUES (?1, 1, ?2)
-       ON CONFLICT (key) DO UPDATE SET count = 1, window_start = ?2`,
-    )
-      .bind(key, now)
-      .run()
-    return true
-  }
-  if (row.count >= limit) return false
-  await env.DB.prepare('UPDATE rate_limits SET count = count + 1 WHERE key = ?1').bind(key).run()
-  return true
+/** Typed wrapper around the shared body reader. */
+async function readJson<T = Record<string, unknown>>(
+  request: Request,
+  maxBytes = MAX_JSON_BYTES,
+): Promise<T> {
+  return (await readJsonBody(request, maxBytes)) as T
 }
 
 /* ─────────────────────────── email (Resend) ──────────────────────── */
 
-const getResendToken = (env: Env) => env.RESEND_API_TOKEN?.trim() || ''
+const getResendToken = (env: Env) =>
+  (env.RESEND_API_TOKEN || (env as any).RESEND_API_KEY || (env as any).RESEND_KEY || '').trim()
 
 async function sendWelcomeEmail(env: Env, to: string, name: string): Promise<void> {
   const token = getResendToken(env)
@@ -546,8 +555,34 @@ interface UserRow {
   banned: number
   ban_reason: string | null
   banned_at: number | null
+  is_anonymous: number
+  email_verified: number
   created_at: number
   last_active: number | null
+}
+
+interface TherapyRequestRow {
+  id: number
+  therapist_id: number
+  user_id: string
+  status: string
+  reason: string
+  goals: string | null
+  preferred_times: string | null
+  contact_note: string | null
+  starts_at: number | null
+  ends_at: number | null
+  price_egp: number | null
+  payment_note: string | null
+  payment_reference: string | null
+  decline_reason: string | null
+  paid_at: number | null
+  payment_confirmed_at: number | null
+  meet_uri_enc: string | null
+  google_event_id: string | null
+  meet_ended: number
+  created_at: number
+  updated_at: number
 }
 
 const sessionCookie = (token: string, secure: boolean, maxAge = SESSION_TTL) =>
@@ -598,6 +633,12 @@ async function userFromRequest(env: Env, request: Request): Promise<UserRow | nu
     .first<UserRow & { session_id: string; session_expires_at: number }>()
   if (!row) return null
 
+  // Expired bans are removed lazily even if the account still has a session.
+  if (row.banned === 1 && row.banned_at && row.banned_at < Date.now() - BAN_RETENTION_MS) {
+    await deleteUserPermanently(env, row)
+    return null
+  }
+
   // One-active-device enforcement for students: a newer login invalidates this one.
   if (row.role === 'student' && row.is_admin !== 1 && row.active_session && row.active_session !== row.session_id)
     return null
@@ -624,46 +665,158 @@ const publicUser = (u: UserRow) => ({
   newsletterOptIn: u.newsletter_opt_in === 1,
   role: u.role,
   isAdmin: u.is_admin === 1,
+  /** Anonymous accounts are read-only (feedback/teacher requests are blocked). */
+  isAnonymous: u.is_anonymous === 1,
+  emailVerified: u.email_verified !== 0,
   /** Stable pseudonym shown in watermarks & staff views instead of the real name. */
   alias: aliasFor(u.id),
   banned: u.banned === 1,
   banReason: u.ban_reason,
+  bannedAt: u.banned_at,
+  banDeleteAt: u.banned_at ? u.banned_at + BAN_RETENTION_MS : null,
   createdAt: u.created_at,
 })
 
 /** 403 that the app turns into a "suspended account" notice with the admin contact. */
-const bannedResponse = (env: Env, u: UserRow) =>
-  json(
+const bannedResponse = (env: Env, u: UserRow) => {
+  const deleteAt = u.banned_at ? u.banned_at + BAN_RETENTION_MS : null
+  const reasonNote = u.ban_reason ? ` Reason: ${u.ban_reason}.` : ''
+  const deleteNote = deleteAt
+    ? ` This account will be permanently deleted on ${new Date(deleteAt).toLocaleDateString('en-GB', {
+        timeZone: 'UTC',
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      })} unless the ban is lifted.`
+    : ''
+  return json(
     {
-      error: `Your account has been suspended. ${u.ban_reason ? `Reason: ${u.ban_reason}` : ''}`,
+      error: `Your account has been suspended.${reasonNote}${deleteNote}`,
       banned: true,
       reason: u.ban_reason,
+      bannedAt: u.banned_at,
+      deleteAt,
       contact: env.ADMIN_EMAIL || 'contact@empirica-igcse.com',
     },
     403,
   )
+}
+
+/** Anonymous/unverified accounts may read public data but must not write
+ *  feedback or apply for a teacher room. Existing password accounts are
+ *  treated as verified (the migration defaults email_verified to 1). */
+const isAnonymousAccount = (u: UserRow) => u.is_anonymous === 1 || u.email_verified === 0
+
+const requireVerifiedAccount = (u: UserRow): Response | null =>
+  isAnonymousAccount(u)
+    ? json(
+        {
+          error:
+            'Please verify your email or create a full account before posting feedback or requesting a teacher room.',
+        },
+        403,
+      )
+    : null
+
+const lockdownResponse = () =>
+  json(
+    {
+      error:
+        'New submissions are temporarily paused while we catch up. Please try again later.',
+    },
+    503,
+  )
+
+const isLockdown = (env: Env) => (env.LOCKDOWN || '').trim() === '1'
+
+/** Permanently remove an account and its login artefacts. Teacher/therapist
+ *  rooms and courses are kept but unlinked so they can be reassigned. */
+async function deleteUserPermanently(env: Env, user: { id: string; email: string }): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(user.id),
+    env.DB.prepare('DELETE FROM password_resets WHERE user_id = ?1').bind(user.id),
+    env.DB.prepare('DELETE FROM magic_links WHERE user_id = ?1').bind(user.id),
+    env.DB.prepare('DELETE FROM enrollments WHERE user_id = ?1').bind(user.id),
+    env.DB.prepare('DELETE FROM lesson_progress WHERE user_id = ?1').bind(user.id),
+    env.DB.prepare('DELETE FROM watch_positions WHERE user_id = ?1').bind(user.id),
+    env.DB.prepare('DELETE FROM feedback WHERE user_id = ?1').bind(user.id),
+    env.DB.prepare('DELETE FROM live_join_requests WHERE user_id = ?1').bind(user.id),
+    env.DB.prepare('DELETE FROM therapy_requests WHERE user_id = ?1').bind(user.id),
+    env.DB.prepare('UPDATE therapy_slots SET booked_by = NULL WHERE booked_by = ?1').bind(user.id),
+    env.DB.prepare('UPDATE teachers SET user_id = NULL WHERE user_id = ?1').bind(user.id),
+    env.DB.prepare('UPDATE therapists SET user_id = NULL WHERE user_id = ?1').bind(user.id),
+    env.DB.prepare('UPDATE homework SET teacher_id = NULL WHERE teacher_id = ?1').bind(user.id),
+    env.DB.prepare('UPDATE announcements SET sent_by = NULL WHERE sent_by = ?1').bind(user.id),
+    env.DB.prepare('DELETE FROM rate_limits WHERE key = ?1').bind(`login:em:${user.email.toLowerCase()}`),
+    env.DB.prepare('DELETE FROM users WHERE id = ?1').bind(user.id),
+  ])
+}
+
+/** Lazy cleanup: called when the admin user list loads. */
+async function purgeExpiredBans(env: Env): Promise<number> {
+  const cutoff = Date.now() - BAN_RETENTION_MS
+  const { results } = await env.DB.prepare(
+    'SELECT id, email FROM users WHERE banned = 1 AND is_admin = 0 AND banned_at IS NOT NULL AND banned_at < ?1',
+  )
+    .bind(cutoff)
+    .all<{ id: string; email: string }>()
+  for (const row of results || []) {
+    await deleteUserPermanently(env, row)
+  }
+  return (results || []).length
+}
 
 /* ──────────────────────────── auth handlers ──────────────────────── */
 
 async function handleSignup(request: Request, env: Env): Promise<Response> {
-  if (!(await checkRate(env, `signup:${clientIp(request)}`, 10, 60 * 60 * 1000)))
-    return json({ error: 'Too many signup attempts. Try again later.' }, 429)
+  if (isLockdown(env)) return lockdownResponse()
 
   const body = await readJson<{
     email?: string
     password?: string
+    confirmPassword?: string
     firstName?: string
     lastName?: string
     newsletterOptIn?: boolean
-  }>(request)
-  const email = clean(body.email, 200).toLowerCase()
-  const password = typeof body.password === 'string' ? body.password : ''
-  const firstName = clean(body.firstName, 60)
-  const lastName = clean(body.lastName, 60)
-  const newsletterOptIn = body.newsletterOptIn !== false ? 1 : 0
+    turnstileToken?: string
+    'cf-turnstile-response'?: string
+  }>(request, 16_000)
 
+  const rawEmail = typeof body.email === 'string' ? body.email.trim() : ''
+  const email = clean(rawEmail, 254).toLowerCase()
+  const password = typeof body.password === 'string' ? body.password : ''
+  const confirmPassword = typeof body.confirmPassword === 'string' ? body.confirmPassword : ''
+  const firstNameField = textField(body.firstName, 60, 'First name')
+  const lastNameField = textField(body.lastName, 60, 'Last name')
+  const firstName = firstNameField.value
+  const lastName = lastNameField.value
+  const newsletterOptIn = body.newsletterOptIn !== false ? 1 : 0
+  const turnstileToken =
+    typeof body.turnstileToken === 'string'
+      ? body.turnstileToken
+      : typeof body['cf-turnstile-response'] === 'string'
+        ? body['cf-turnstile-response']
+        : ''
+
+  if (firstNameField.error) return json({ error: firstNameField.error }, 400)
+  if (lastNameField.error) return json({ error: lastNameField.error }, 400)
+  if (rawEmail.length > 254) return json({ error: 'Email address is too long.' }, 400)
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Enter a valid email address.' }, 400)
   if (password.length < 8) return json({ error: 'Password must be at least 8 characters.' }, 400)
+  if (password.length > 200) return json({ error: 'Password must be 200 characters or fewer.' }, 400)
+  if (confirmPassword && confirmPassword !== password) return json({ error: 'Passwords do not match.' }, 400)
+
+  // CAPTCHA before any account lookup / write.
+  const captcha = await verifyTurnstile(request, env, turnstileToken, 'signup')
+  if (!captcha.success) return json({ error: captcha.error }, 403)
+
+  const ip = clientIp(request)
+  if (
+    !(await checkRate(env, `signup:ip:${ip}:hour`, 5, 60 * 60 * 1000)) ||
+    !(await checkRate(env, `signup:ip:${ip}:day`, 5, 24 * 60 * 60 * 1000))
+  ) {
+    return json({ error: 'Too many accounts created from this connection today. Try again tomorrow.' }, 429)
+  }
 
   const exists = await env.DB.prepare('SELECT id FROM users WHERE email = ?1').bind(email).first()
   if (exists) return json({ error: 'An account with this email already exists — try logging in.' }, 409)
@@ -702,6 +855,8 @@ async function handleLogin(request: Request, env: Env): Promise<Response> {
   const email = clean(body.email, 200).toLowerCase()
   const password = typeof body.password === 'string' ? body.password : ''
 
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Enter a valid email address.' }, 400)
+
   // Rate-limit per IP and per email account
   if (!(await checkRate(env, `login:ip:${clientIp(request)}`, 20, 15 * 60 * 1000)) ||
       !(await checkRate(env, `login:em:${email || 'blank'}`, 10, 15 * 60 * 1000)))
@@ -713,16 +868,13 @@ async function handleLogin(request: Request, env: Env): Promise<Response> {
   const hash = await pbkdf2(password, row.salt)
   if (!digestEquals(hash, row.password_hash)) return json({ error: 'Wrong email or password.' }, 401)
 
-  if (row.banned === 1)
-    return json(
-      {
-        error: `Your account has been suspended. ${row.ban_reason ? `Reason: ${row.ban_reason}` : ''}`,
-        banned: true,
-        reason: row.ban_reason,
-        contact: env.ADMIN_EMAIL || 'contact@empirica-igcse.com',
-      },
-      403,
-    )
+  if (row.banned === 1) {
+    if (row.banned_at && row.banned_at < Date.now() - BAN_RETENTION_MS) {
+      await deleteUserPermanently(env, row)
+      return json({ error: 'Wrong email or password.' }, 401)
+    }
+    return bannedResponse(env, row)
+  }
 
   return json(publicUser(row), 200, {}, await createSession(env, row, request))
 }
@@ -747,7 +899,7 @@ async function handleForgotPassword(request: Request, env: Env): Promise<Respons
 
   const body = await readJson<{ email?: string }>(request)
   const email = clean(body.email, 200).toLowerCase()
-  if (!email || !email.includes('@')) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return json({ error: 'Please enter a valid email address.' }, 400)
   }
 
@@ -756,8 +908,6 @@ async function handleForgotPassword(request: Request, env: Env): Promise<Respons
   )
     .bind(email)
     .first<{ id: string; email: string; first_name: string | null; display_name: string | null }>()
-
-  let sandboxResetUrl: string | undefined = undefined
 
   if (user) {
     const token = randomToken()
@@ -774,18 +924,14 @@ async function handleForgotPassword(request: Request, env: Env): Promise<Respons
 
     const name = user.display_name || user.first_name || 'there'
     const resendResult = await sendPasswordResetEmail(env, user.email, name, token)
-    const resetUrl = `https://empirica.pages.dev/reset-password?token=${token}`
-
     if (!resendResult.success) {
-      console.warn('Resend email delivery failed, providing sandboxResetUrl:', resendResult.error)
-      sandboxResetUrl = resetUrl
+      console.error('Password reset email failed:', resendResult.error)
     }
   }
 
   return json({
     ok: true,
     message: 'If an account exists with that email, a password reset link has been sent.',
-    sandboxResetUrl,
   })
 }
 
@@ -839,12 +985,16 @@ async function handleResetPassword(request: Request, env: Env): Promise<Response
 
 async function handleMagicLinkRequest(request: Request, env: Env): Promise<Response> {
   const ip = clientIp(request)
-  const allowed = await checkRate(env, `magic:${ip}`, 5, 15 * 60 * 1000)
-  if (!allowed) return json({ error: 'Too many requests. Please wait a few minutes.' }, 429)
+  // 2-minute delay between requests from the same IP
+  const delayOk = await checkRate(env, `magic:delay:${ip}`, 1, 2 * 60 * 1000)
+  if (!delayOk) return json({ error: 'Please wait 2 minutes before requesting another sign-in link.' }, 429)
+  // 3 requests per 24 hours per IP
+  const dailyOk = await checkRate(env, `magic:daily:${ip}`, 3, 24 * 60 * 60 * 1000)
+  if (!dailyOk) return json({ error: 'You have reached the limit of 3 sign-in links per 24 hours.' }, 429)
 
   const body = await readJson<{ email?: string }>(request)
   const email = clean(body.email, 200).toLowerCase()
-  if (!email || !email.includes('@')) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return json({ error: 'Please enter a valid email address.' }, 400)
   }
 
@@ -854,8 +1004,12 @@ async function handleMagicLinkRequest(request: Request, env: Env): Promise<Respo
     .bind(email)
     .first<{ id: string; email: string; first_name: string | null; display_name: string | null }>()
 
-  // Auto-create student user if they don't exist yet so magic link signs them up seamlessly
+  // Auto-create student user if they don't exist yet so magic link signs them up seamlessly.
+  // Apply the same per-IP account-creation cap as the signup form.
   if (!user) {
+    if (!(await checkRate(env, `signup:ip:${ip}:day`, 5, 24 * 60 * 60 * 1000))) {
+      return json({ error: 'Too many accounts created from this connection today. Try again tomorrow.' }, 429)
+    }
     const id = crypto.randomUUID()
     const now = Date.now()
     const dummySalt = randomToken()
@@ -883,12 +1037,15 @@ async function handleMagicLinkRequest(request: Request, env: Env): Promise<Respo
 
   const name = user.display_name || user.first_name || 'there'
   const resendResult = await sendMagicLinkEmail(env, user.email, name, token)
-  const loginUrl = `https://empirica.pages.dev/api/auth/magic-verify?token=${token}`
+
+  if (!resendResult.success) {
+    console.error('Magic link email failed:', resendResult.error)
+    return json({ error: 'Could not send the sign-in email. Please try again later.' }, 502)
+  }
 
   return json({
     ok: true,
     message: 'A secure sign-in link has been sent to your email address.',
-    sandboxLink: !resendResult.success ? loginUrl : undefined,
   })
 }
 
@@ -942,11 +1099,6 @@ function digestEquals(a: string, b: string): boolean {
   return diff === 0
 }
 
-const clientIp = (request: Request) =>
-  request.headers.get('CF-Connecting-IP') ??
-  request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ??
-  'unknown'
-
 /* ─────────────────────────── course queries ──────────────────────── */
 
 /* ── crypto: AES-GCM at-rest encryption (Meet links etc.) ──────────── */
@@ -989,6 +1141,122 @@ const aliasFor = (userId: string) => {
   let h = 0
   for (let i = 0; i < userId.length; i++) h = (h * 31 + userId.charCodeAt(i)) >>> 0
   return 'Student-' + h.toString(16).slice(0, 6)
+}
+
+/* ── Google Meet (Calendar API) ─────────────────────────────────────── */
+
+const isGoogleMeetUrl = (value: string): boolean => {
+  try {
+    const u = new URL(value)
+    return u.protocol === 'https:' && u.hostname === 'meet.google.com' && u.pathname !== '/'
+  } catch {
+    return false
+  }
+}
+
+const googleMeetConfigured = (env: Env): boolean =>
+  Boolean(
+    env.GOOGLE_CLIENT_ID?.trim() &&
+      env.GOOGLE_CLIENT_SECRET?.trim() &&
+      env.GOOGLE_REFRESH_TOKEN?.trim(),
+  )
+
+async function googleAccessToken(env: Env): Promise<string> {
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: env.GOOGLE_CLIENT_ID!.trim(),
+      client_secret: env.GOOGLE_CLIENT_SECRET!.trim(),
+      refresh_token: env.GOOGLE_REFRESH_TOKEN!.trim(),
+      grant_type: 'refresh_token',
+    }),
+  })
+  const data = (await res.json().catch(() => ({}))) as {
+    access_token?: string
+    error?: string
+    error_description?: string
+  }
+  if (!res.ok || !data.access_token) {
+    console.error('Google OAuth token error:', res.status, data)
+    if (data.error === 'invalid_grant')
+      throw new Error(
+        'Google Meet authorization expired or was revoked. Re-authorize the Google account and update GOOGLE_REFRESH_TOKEN.',
+      )
+    throw new Error(data.error_description || data.error || 'Google authorization failed.')
+  }
+  return data.access_token
+}
+
+interface GoogleMeetEvent {
+  eventId: string
+  meetUrl: string
+}
+
+async function createGoogleMeetEvent(
+  env: Env,
+  input: { summary: string; description: string; startsAt: number; endsAt: number },
+): Promise<GoogleMeetEvent> {
+  const token = await googleAccessToken(env)
+  const calendarId = encodeURIComponent(env.GOOGLE_CALENDAR_ID?.trim() || 'primary')
+  const timeZone = env.GOOGLE_MEET_TIMEZONE?.trim() || 'Africa/Cairo'
+  const res = await fetch(
+    `https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events?conferenceDataVersion=1&sendUpdates=none`,
+    {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        summary: input.summary,
+        description: input.description,
+        visibility: 'private',
+        start: { dateTime: new Date(input.startsAt).toISOString(), timeZone },
+        end: { dateTime: new Date(input.endsAt).toISOString(), timeZone },
+        conferenceData: {
+          createRequest: {
+            requestId: crypto.randomUUID(),
+            conferenceSolutionKey: { type: 'hangoutsMeet' },
+          },
+        },
+      }),
+    },
+  )
+  const data = (await res.json().catch(() => ({}))) as {
+    id?: string
+    hangoutLink?: string
+    conferenceData?: { entryPoints?: Array<{ entryPointType?: string; uri?: string }> }
+    error?: { message?: string }
+  }
+  if (!res.ok) {
+    console.error('Google Calendar create event error:', res.status, data)
+    throw new Error(data.error?.message || 'Google Calendar could not create the event.')
+  }
+  const meetUrl =
+    data.hangoutLink ||
+    data.conferenceData?.entryPoints?.find((e) => e.entryPointType === 'video')?.uri ||
+    ''
+  if (!data.id || !meetUrl) {
+    console.error('Google Calendar returned no Meet link:', data)
+    throw new Error('Google Calendar did not return a Meet link.')
+  }
+  return { eventId: data.id, meetUrl }
+}
+
+/** Best-effort cleanup so deleting a slot does not leave a stale calendar event. */
+async function deleteGoogleMeetEvent(env: Env, eventId: string): Promise<void> {
+  if (!googleMeetConfigured(env)) return
+  try {
+    const token = await googleAccessToken(env)
+    const calendarId = encodeURIComponent(env.GOOGLE_CALENDAR_ID?.trim() || 'primary')
+    const res = await fetch(
+      `https://www.googleapis.com/calendar/v3/calendars/${calendarId}/events/${encodeURIComponent(eventId)}?sendUpdates=none`,
+      { method: 'DELETE', headers: { authorization: `Bearer ${token}` } },
+    )
+    if (!res.ok && res.status !== 404 && res.status !== 410) {
+      console.error('Google Calendar delete event error:', res.status, await res.text().catch(() => ''))
+    }
+  } catch (e) {
+    console.error('Google Calendar delete event failed:', e)
+  }
 }
 
 /** The login's linked teacher room (null when the user has no room). */
@@ -1702,10 +1970,13 @@ interface CourseRow {
   id: number
   name: string
   subject: string
+  subject_code: string | null
+  board: string | null
   level: string
   exam_session: string | null
   price: number | null
   description: string | null
+  banner_url: string | null
   teacher_id: number
   teacher_name: string
   teacher_title: string | null
@@ -1714,7 +1985,8 @@ interface CourseRow {
 }
 
 const COURSE_COLS = `
-  c.id, c.name, c.subject, c.level, c.exam_session, c.price, c.description,
+  c.id, c.name, c.subject, c.subject_code, c.board, c.level, c.exam_session, c.price, c.description,
+  c.banner_url,
   t.id AS teacher_id, t.name AS teacher_name, t.title AS teacher_title,
   COALESCE(u.avatar_url, t.avatar_url, CASE t.id WHEN 1 THEN '/img/t1.svg' WHEN 2 THEN '/img/t2.svg' ELSE '/img/t3.svg' END) AS teacher_avatar_url,
   (SELECT COUNT(*) FROM lessons l WHERE l.course_id = c.id) AS lesson_count`
@@ -1733,10 +2005,13 @@ function mapCourse(r: CourseRow, enrolled?: boolean) {
     id: r.id,
     name: r.name,
     subject: r.subject,
+    subjectCode: r.subject_code ?? null,
+    board: r.board ?? null,
     level: r.level,
     examSession: r.exam_session,
     price: r.price,
     description: r.description,
+    bannerUrl: r.banner_url ?? null,
     teacherId: r.teacher_id,
     teacherName: r.teacher_name,
     teacherTitle: r.teacher_title,
@@ -1748,15 +2023,34 @@ function mapCourse(r: CourseRow, enrolled?: boolean) {
 
 /* ─────────────────────────── main handler ────────────────────────── */
 
-export const onRequest: PagesFunction<Env> = async (context) => {
+async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise<Response> {
   const { request, env } = context
   const url = new URL(request.url)
   const path = url.pathname.replace(/\/+$/, '') || '/api'
   const method = request.method
+  const mutating = method === 'POST' || method === 'PUT' || method === 'DELETE' || method === 'PATCH'
 
-  // CSRF defence: mutating requests must come from this origin
-  if (method === 'POST' || method === 'PUT' || method === 'DELETE') {
+  if (mutating) {
+    // CSRF defence: mutating requests must come from this origin
     if (!sameOrigin(request)) return json({ error: 'Cross-origin request blocked.' }, 403)
+
+    // Reject absurd bodies before parsing or touching D1.
+    const declared = Number(request.headers.get('content-length') || 0)
+    if (Number.isFinite(declared) && declared > MAX_JSON_BYTES) {
+      return json({ error: 'Request body is too large.' }, 413)
+    }
+
+    // Kill switch for the abuse-prone public write paths. This covers both
+    // general feedback and teacher-room applications (same endpoint).
+    if (isLockdown(env) && (path === '/api/auth/signup' || path === '/api/feedback')) {
+      return lockdownResponse()
+    }
+
+    // Shared flood guard for every mutating endpoint. Per-action limits below
+    // are stricter for expensive or spam-prone operations.
+    if (!(await checkRate(env, `write:ip:${clientIp(request)}`, 120, 60 * 1000))) {
+      return json({ error: 'Too many requests from this connection. Please slow down.' }, 429)
+    }
   }
 
   /* ---------- public / auth ---------- */
@@ -1772,7 +2066,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     const { results } = await env.DB.prepare(
       `SELECT t.id, t.name, t.title, t.subjects,
               COALESCE(u.avatar_url, t.avatar_url, CASE t.id WHEN 1 THEN '/img/t1.svg' WHEN 2 THEN '/img/t2.svg' ELSE '/img/t3.svg' END) AS avatar_url
-       FROM teachers t LEFT JOIN users u ON u.id = t.user_id ORDER BY t.id`,
+       FROM teachers t LEFT JOIN users u ON u.id = t.user_id ORDER BY t.id LIMIT 200`,
     ).all()
     return json(
       (results || []).map((r: Record<string, unknown>) => ({
@@ -1782,6 +2076,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         subjects: r.subjects,
         avatarUrl: r.avatar_url,
       })),
+      200,
+      { 'cache-control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=600' },
     )
   }
 
@@ -1917,13 +2213,14 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     if (user.is_admin !== 1) return json({ error: 'Forbidden — admin only.' }, 403)
 
     if (path === '/api/admin/users' && method === 'GET') {
+      await purgeExpiredBans(env)
       const { results } = await env.DB.prepare(
         `SELECT u.id, u.email, u.first_name, u.last_name, u.display_name, u.role, u.is_admin,
-                u.banned, u.ban_reason, u.created_at, u.last_active, u.avatar_url, u.banner_url,
+                u.banned, u.ban_reason, u.banned_at, u.created_at, u.last_active, u.avatar_url, u.banner_url,
                 u.newsletter_opt_in,
                 t.id AS teacher_id, t.plan, t.plan_started_at, t.room_status, t.override_unlimited
          FROM users u LEFT JOIN teachers t ON t.user_id = u.id
-         ORDER BY u.created_at DESC`,
+         ORDER BY u.created_at DESC LIMIT 1000`,
       ).all<Record<string, unknown>>()
       return json(
         (results || []).map((u) => {
@@ -1986,7 +2283,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     // admin actions on a user: revoke_session kicks the device immediately
     const userAction = path.match(/^\/api\/admin\/users\/([^/]+)\/action$/)
     if (userAction && method === 'POST') {
-      const body = await readJson<{ action?: string; reason?: string }>(request)
+      const body = await readJson<{ action?: string; reason?: string; confirmEmail?: string }>(request)
       const target = await env.DB.prepare('SELECT * FROM users WHERE id = ?1 OR email = ?1')
         .bind(decodeURIComponent(userAction[1]).toLowerCase())
         .first<UserRow>()
@@ -2016,6 +2313,16 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           .bind(target.id)
           .run()
         return json({ ok: true, action: 'unban', email: target.email })
+      }
+
+      if (body.action === 'delete') {
+        if (target.is_admin === 1) return json({ error: 'Admin accounts cannot be deleted.' }, 403)
+        if (target.banned !== 1)
+          return json({ error: 'Only banned accounts can be permanently deleted.' }, 403)
+        if ((body.confirmEmail ?? '').trim().toLowerCase() !== target.email.toLowerCase())
+          return json({ error: 'Type the account email to confirm permanent deletion.' }, 400)
+        await deleteUserPermanently(env, target)
+        return json({ ok: true, action: 'delete', email: target.email })
       }
 
       return json({ error: 'Unknown action.' }, 400)
@@ -2130,6 +2437,62 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           createdAt: r.created_at,
         })),
       )
+    }
+
+    // Create a course from the Admin Center. Admins bypass room plan limits, but
+    // the course still belongs to a real teacher room so it shows up everywhere.
+    if (path === '/api/admin/courses' && method === 'POST') {
+      const body = await readJson<{
+        teacherId?: unknown
+        name?: string
+        subject?: string
+        subjectCode?: string
+        board?: string
+        level?: string
+        examSession?: string
+        price?: number
+        description?: string
+        bannerUrl?: string | null
+      }>(request)
+      const teacherId = Number(body.teacherId)
+      if (!Number.isSafeInteger(teacherId) || teacherId <= 0)
+        return json({ error: 'Choose a valid teacher.' }, 400)
+
+      const teacher = await env.DB.prepare('SELECT id, name FROM teachers WHERE id = ?1')
+        .bind(teacherId)
+        .first<{ id: number; name: string }>()
+      if (!teacher) return json({ error: 'Teacher room not found.' }, 404)
+
+      const name = clean(body.name, 120)
+      const subject = clean(body.subject, 60)
+      const subjectCode = clean(body.subjectCode, 30)
+      const board = clean(body.board, 40)
+      const level = clean(body.level, 60)
+      if (!name || !subject || !level)
+        return json({ error: 'Name, subject and level are required.' }, 400)
+
+      const bannerUrl =
+        typeof body.bannerUrl === 'string' && body.bannerUrl.startsWith('data:image/')
+          ? body.bannerUrl.slice(0, 1_500_000)
+          : null
+      const res = await env.DB.prepare(
+        'INSERT INTO courses (teacher_id, name, subject, subject_code, board, level, exam_session, price, description, banner_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)',
+      )
+        .bind(
+          teacherId,
+          name,
+          subject,
+          subjectCode || null,
+          board || null,
+          level,
+          clean(body.examSession, 40) || null,
+          Number(body.price) > 0 ? Math.round(Number(body.price)) : null,
+          clean(body.description, 1000) || null,
+          bannerUrl,
+          Date.now(),
+        )
+        .run()
+      return json({ ok: true, id: res.meta.last_row_id, teacherId, teacherName: teacher.name })
     }
 
     // Assign one or many courses to a teacher. Courses keep their lessons and
@@ -2405,9 +2768,10 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         return json({ error: 'Subject and description are required.' }, 400)
       }
 
-      // Fetch all subscribed user emails
+      // Fetch subscribed user emails. Cap the blast size so one request cannot
+      // trigger an unbounded number of outbound emails.
       const { results: users } = await env.DB.prepare(
-        'SELECT email FROM users WHERE newsletter_opt_in = 1',
+        'SELECT email FROM users WHERE newsletter_opt_in = 1 ORDER BY created_at DESC LIMIT 5000',
       ).all<{ email: string }>()
 
       const emails = (users || []).map((u) => u.email).filter(Boolean)
@@ -2455,6 +2819,9 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   const user = await userFromRequest(env, request)
   if (!user) return json({ error: 'Unauthorized' }, 401)
   if (user.banned === 1) return bannedResponse(env, user)
+  if (mutating && !(await checkRate(env, `write:user:${user.id}`, 90, 60 * 1000))) {
+    return json({ error: 'You are sending requests too quickly. Please slow down.' }, 429)
+  }
   const teacher = user.role === 'teacher' || user.is_admin === 1
 
   /* ---------- live classroom (LiveKit) ---------- */
@@ -3219,6 +3586,14 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         .catch(() => {
           /* waiting-room table may not exist on an older deployment */
         })
+      await env.DB.prepare(
+        'UPDATE teacher_sessions SET ended_at = ?1 WHERE teacher_id = ?2 AND started_at IS NOT NULL AND ended_at IS NULL',
+      )
+        .bind(Date.now(), room.id)
+        .run()
+        .catch(() => {
+          /* session table may not have started_at on an older deployment */
+        })
       await deleteAllRoomIngress(env, roomName).catch(() => {
         /* ingress may be disabled on the project */
       })
@@ -3230,19 +3605,23 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
   /* ---------- courses (browse & enroll) ---------- */
   if (path === '/api/courses' && method === 'GET') {
-    const { results } = await env.DB.prepare(`${COURSE_SELECT} ORDER BY c.id`).all<CourseRow>()
-    const rows = results || []
-    if (user.role === 'student' || !teacher) {
-      const enrolled = new Set(
-        (
-          await env.DB.prepare('SELECT course_id FROM enrollments WHERE user_id = ?1')
-            .bind(user.id)
-            .all<{ course_id: number }>()
-        ).results?.map((r) => r.course_id) ?? [],
-      )
-      return json(rows.map((r) => mapCourse(r, enrolled.has(r.id))))
+    try {
+      const { results } = await env.DB.prepare(`${COURSE_SELECT} ORDER BY c.id LIMIT 500`).all<CourseRow>()
+      const rows = results || []
+      if (user.role === 'student' || !teacher) {
+        const enrolled = new Set(
+          (
+            await env.DB.prepare('SELECT course_id FROM enrollments WHERE user_id = ?1')
+              .bind(user.id)
+              .all<{ course_id: number }>()
+          ).results?.map((r) => r.course_id) ?? [],
+        )
+        return json(rows.map((r) => mapCourse(r, enrolled.has(r.id))))
+      }
+      return json(rows.map((r) => mapCourse(r)))
+    } catch (e) {
+      return json({ error: e instanceof Error ? e.message : String(e) }, 500)
     }
-    return json(rows.map((r) => mapCourse(r)))
   }
 
   if (path === '/api/courses/enroll' && method === 'POST') {
@@ -3269,9 +3648,51 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     return json({ ok: true })
   }
 
-  /* ---------- room plans (public) ---------- */
+  /* ---------- room plans ---------- */
   if (path === '/api/plans' && method === 'GET') {
     return json(Object.values(PLANS))
+  }
+
+  /* ---------- student live sessions (scheduled by their teachers) ---------- */
+  if (path === '/api/me/live-sessions' && method === 'GET') {
+    const now = Date.now()
+    const { results } = await env.DB.prepare(
+      `SELECT DISTINCT ts.id, ts.title, ts.starts_at, ts.ends_at, ts.started_at, ts.ended_at,
+              t.id AS teacher_id, t.name AS teacher_name
+       FROM teacher_sessions ts
+       JOIN teachers t ON t.id = ts.teacher_id
+       JOIN courses c ON c.teacher_id = t.id
+       JOIN enrollments e ON e.course_id = c.id AND e.user_id = ?1
+       WHERE t.room_status = 'active'
+         AND ts.ended_at IS NULL
+         AND ts.ends_at >= ?2
+       ORDER BY ts.starts_at ASC
+       LIMIT 100`,
+    )
+      .bind(user.id, now - 12 * 3600000)
+      .all<{
+        id: number
+        title: string
+        starts_at: number
+        ends_at: number
+        started_at: number | null
+        ended_at: number | null
+        teacher_id: number
+        teacher_name: string
+      }>()
+    return json(
+      (results || []).map((r) => ({
+        id: r.id,
+        title: r.title,
+        startsAt: r.starts_at,
+        endsAt: r.ends_at,
+        startedAt: r.started_at,
+        endedAt: r.ended_at,
+        teacherId: r.teacher_id,
+        teacherName: r.teacher_name,
+        roomName: liveRoomName(r.teacher_id),
+      })),
+    )
   }
 
   /* ---------- student data ---------- */
@@ -3630,31 +4051,43 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
     if (path === '/api/teacher/courses' && method === 'POST') {
       if (!state.plan?.active) return json({ error: 'Choose a room plan first.' }, 403)
-      if (state.plan.usage.courses >= state.plan.maxCourses)
+      if (state.plan.maxCourses !== null && state.plan.usage.courses >= state.plan.maxCourses)
         return json({ error: `Your plan allows up to ${state.plan.maxCourses} course(s).` }, 403)
       const body = await readJson<{
         name?: string
         subject?: string
+        subjectCode?: string
+        board?: string
         level?: string
         examSession?: string
         price?: number
         description?: string
+        bannerUrl?: string | null
       }>(request)
       const name = clean(body.name, 120)
       const subject = clean(body.subject, 60)
+      const subjectCode = clean(body.subjectCode, 30)
+      const board = clean(body.board, 40)
       const level = clean(body.level, 60)
       if (!name || !subject || !level) return json({ error: 'Name, subject and level are required.' }, 400)
+      const bannerUrl =
+        typeof body.bannerUrl === 'string' && body.bannerUrl.startsWith('data:image/')
+          ? body.bannerUrl.slice(0, 1_500_000)
+          : null
       const res = await env.DB.prepare(
-        'INSERT INTO courses (teacher_id, name, subject, level, exam_session, price, description, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)',
+        'INSERT INTO courses (teacher_id, name, subject, subject_code, board, level, exam_session, price, description, banner_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)',
       )
         .bind(
           room.id,
           name,
           subject,
+          subjectCode || null,
+          board || null,
           level,
           clean(body.examSession, 40) || null,
           Number(body.price) > 0 ? Math.round(Number(body.price)) : null,
           clean(body.description, 1000) || null,
+          bannerUrl,
           Date.now(),
         )
         .run()
@@ -3782,16 +4215,26 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     /* ---------- teacher live sessions (counted against the plan) ---------- */
     if (path === '/api/teacher/sessions' && method === 'GET') {
       const { results } = await env.DB.prepare(
-        'SELECT id, title, starts_at, ends_at, created_at FROM teacher_sessions WHERE teacher_id = ?1 ORDER BY starts_at DESC LIMIT 100',
+        'SELECT id, title, starts_at, ends_at, started_at, ended_at, created_at FROM teacher_sessions WHERE teacher_id = ?1 ORDER BY starts_at DESC LIMIT 100',
       )
         .bind(room.id)
-        .all<{ id: number; title: string; starts_at: number; ends_at: number; created_at: number }>()
+        .all<{
+          id: number
+          title: string
+          starts_at: number
+          ends_at: number
+          started_at: number | null
+          ended_at: number | null
+          created_at: number
+        }>()
       return json(
         (results || []).map((r) => ({
           id: r.id,
           title: r.title,
           startsAt: r.starts_at,
           endsAt: r.ends_at,
+          startedAt: r.started_at,
+          endedAt: r.ended_at,
           createdAt: r.created_at,
         })),
       )
@@ -3821,6 +4264,36 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         .bind(room.id, title, startsAt, endsAt, meetEnc, Date.now())
         .run()
       return json({ ok: true })
+    }
+
+    const teacherSessionAction = path.match(/^\/api\/teacher\/sessions\/(\d+)\/(start|end)$/)
+    if (teacherSessionAction && method === 'POST') {
+      if (!state.authorized)
+        return json(
+          { error: 'Your room is not authorized yet. Choose a plan before starting a live session.', unauthorized: true },
+          403,
+        )
+      const sessionId = Number(teacherSessionAction[1])
+      const action = teacherSessionAction[2]
+      const now = Date.now()
+      const res =
+        action === 'start'
+          ? await env.DB.prepare(
+              'UPDATE teacher_sessions SET started_at = ?1, ended_at = NULL WHERE id = ?2 AND teacher_id = ?3',
+            )
+              .bind(now, sessionId, room.id)
+              .run()
+          : await env.DB.prepare(
+              'UPDATE teacher_sessions SET ended_at = ?1 WHERE id = ?2 AND teacher_id = ?3',
+            )
+              .bind(now, sessionId, room.id)
+              .run()
+      if (!res.meta.changes) return json({ error: 'Session not found.' }, 404)
+      return json({
+        ok: true,
+        startedAt: action === 'start' ? now : null,
+        endedAt: action === 'end' ? now : null,
+      })
     }
 
     const teacherSessionDelete = path.match(/^\/api\/teacher\/sessions\/(\d+)$/)
@@ -3890,6 +4363,37 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       return json({ ok: true })
     }
 
+    if (path === '/api/teacher/history' && method === 'GET') {
+      const items: Array<{ id: string; type: string; title: string; detail: string | null; date: number }> = []
+      const { results: sessions } = await env.DB.prepare(
+        'SELECT id, title, starts_at, created_at FROM teacher_sessions WHERE teacher_id = ?1 ORDER BY created_at DESC LIMIT 100',
+      )
+        .bind(room.id)
+        .all<{ id: number; title: string; starts_at: number; created_at: number }>()
+      for (const r of sessions || [])
+        items.push({ id: `session-${r.id}`, type: 'Session', title: r.title, detail: null, date: r.starts_at || r.created_at })
+      const { results: hws } = await env.DB.prepare(
+        `SELECT h.id, h.title, h.created_at, c.name AS course_name
+         FROM homework h JOIN courses c ON c.id = h.course_id
+         WHERE c.teacher_id = ?1 ORDER BY h.created_at DESC LIMIT 100`,
+      )
+        .bind(room.id)
+        .all<{ id: number; title: string; created_at: number; course_name: string }>()
+      for (const r of hws || [])
+        items.push({ id: `homework-${r.id}`, type: 'Homework', title: r.title, detail: r.course_name, date: r.created_at })
+      const { results: lessons } = await env.DB.prepare(
+        `SELECT l.id, l.title, l.created_at, c.name AS course_name
+         FROM lessons l JOIN courses c ON c.id = l.course_id
+         WHERE c.teacher_id = ?1 ORDER BY l.created_at DESC LIMIT 100`,
+      )
+        .bind(room.id)
+        .all<{ id: number; title: string; created_at: number; course_name: string }>()
+      for (const r of lessons || [])
+        items.push({ id: `lesson-${r.id}`, type: 'Lesson', title: r.title, detail: r.course_name, date: r.created_at })
+      items.sort((a, b) => b.date - a.date)
+      return json(items.slice(0, 200))
+    }
+
     return json({ error: 'Not found' }, 404)
   }
 
@@ -3917,7 +4421,192 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     }
     if (!therapistRow) return json({ error: 'Forbidden — therapists only.' }, 403)
 
-    if (path === '/api/therapy/me' && method === 'GET') return json(therapistRow)
+    if (path === '/api/therapy/me' && method === 'GET')
+      return json({
+        ...therapistRow,
+        googleMeet: googleMeetConfigured(env),
+        meetStorage: Boolean(await tokenEncKey(env)),
+      })
+
+    /* ---------- therapy requests (therapist inbox) ---------- */
+    if (path === '/api/therapy/requests' && method === 'GET') {
+      const { results } = await env.DB.prepare(
+        `SELECT r.*, u.email AS client_email, u.display_name AS client_name
+         FROM therapy_requests r LEFT JOIN users u ON u.id = r.user_id
+         WHERE r.therapist_id = ?1 ORDER BY r.created_at DESC LIMIT 200`,
+      )
+        .bind(therapistRow.id)
+        .all<TherapyRequestRow & { client_email: string | null; client_name: string | null }>()
+      const now = Date.now()
+      const out = []
+      for (const r of results || []) {
+        const status = r.status === 'paid' && r.ends_at && r.ends_at < now ? 'completed' : r.status
+        out.push({
+          id: r.id,
+          clientAlias: aliasFor(r.user_id),
+          status,
+          reason: r.reason,
+          goals: r.goals,
+          preferredTimes: r.preferred_times,
+          contactNote: r.contact_note,
+          startsAt: r.starts_at,
+          endsAt: r.ends_at,
+          priceEgp: r.price_egp,
+          paymentNote: r.payment_note,
+          paymentReference: r.payment_reference,
+          declineReason: r.decline_reason,
+          paidAt: r.paid_at,
+          paymentConfirmedAt: r.payment_confirmed_at,
+          meetUri: r.meet_uri_enc ? await decryptAtRest(env, r.meet_uri_enc) : null,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        })
+      }
+      return json(out)
+    }
+
+    const reqConfirm = path.match(/^\/api\/therapy\/requests\/(\d+)\/confirm$/)
+    if (reqConfirm && method === 'POST') {
+      const requestId = Number(reqConfirm[1])
+      const body = await readJson<{
+        startsAt?: number
+        endsAt?: number
+        priceEgp?: number
+        paymentNote?: string
+      }>(request)
+      const startsAt = Number(body.startsAt)
+      const endsAt = Number(body.endsAt)
+      const priceEgp = Math.round(Number(body.priceEgp))
+      if (!startsAt || !endsAt || endsAt <= startsAt)
+        return json({ error: 'Choose a valid session date and time.' }, 400)
+      if (endsAt - startsAt > 4 * 60 * 60 * 1000)
+        return json({ error: 'A single session cannot exceed 4 hours.' }, 400)
+      if (startsAt < Date.now() - 5 * 60 * 1000)
+        return json({ error: 'Choose a future session time.' }, 400)
+      if (!Number.isFinite(priceEgp) || priceEgp <= 0)
+        return json({ error: 'Set a session price greater than zero.' }, 400)
+
+      const req = await env.DB.prepare(
+        'SELECT * FROM therapy_requests WHERE id = ?1 AND therapist_id = ?2',
+      )
+        .bind(requestId, therapistRow.id)
+        .first<TherapyRequestRow>()
+      if (!req) return json({ error: 'Request not found.' }, 404)
+      if (req.status !== 'pending')
+        return json({ error: 'This request has already been handled.' }, 409)
+
+      const clash = await env.DB.prepare(
+        `SELECT 1 FROM therapy_requests
+         WHERE therapist_id = ?1 AND id != ?2
+         AND status IN ('confirmed','payment_review','paid')
+         AND starts_at < ?3 AND ends_at > ?4`,
+      )
+        .bind(therapistRow.id, requestId, endsAt, startsAt)
+        .first()
+      if (clash) return json({ error: 'That overlaps another confirmed session.' }, 409)
+
+      const paymentNote = clean(body.paymentNote, 1000)
+      await env.DB.prepare(
+        `UPDATE therapy_requests
+         SET status = 'confirmed', starts_at = ?1, ends_at = ?2, price_egp = ?3,
+             payment_note = ?4, updated_at = ?5
+         WHERE id = ?6 AND therapist_id = ?7`,
+      )
+        .bind(startsAt, endsAt, priceEgp, paymentNote || null, Date.now(), requestId, therapistRow.id)
+        .run()
+      return json({ ok: true })
+    }
+
+    const reqDecline = path.match(/^\/api\/therapy\/requests\/(\d+)\/decline$/)
+    if (reqDecline && method === 'POST') {
+      const requestId = Number(reqDecline[1])
+      const body = await readJson<{ reason?: string }>(request)
+      const req = await env.DB.prepare(
+        'SELECT * FROM therapy_requests WHERE id = ?1 AND therapist_id = ?2',
+      )
+        .bind(requestId, therapistRow.id)
+        .first<TherapyRequestRow>()
+      if (!req) return json({ error: 'Request not found.' }, 404)
+      if (req.status !== 'pending')
+        return json({ error: 'This request has already been handled.' }, 409)
+      const reason = clean(body.reason, 1000)
+      await env.DB.prepare(
+        "UPDATE therapy_requests SET status = 'declined', decline_reason = ?1, updated_at = ?2 WHERE id = ?3 AND therapist_id = ?4",
+      )
+        .bind(reason || null, Date.now(), requestId, therapistRow.id)
+        .run()
+      return json({ ok: true })
+    }
+
+    const reqConfirmPayment = path.match(/^\/api\/therapy\/requests\/(\d+)\/confirm-payment$/)
+    if (reqConfirmPayment && method === 'POST') {
+      const requestId = Number(reqConfirmPayment[1])
+      const body = await readJson<{ meetUri?: string }>(request)
+      const manualMeetUri = clean(body.meetUri, 500)
+      if (manualMeetUri && !isGoogleMeetUrl(manualMeetUri))
+        return json({ error: 'Enter a valid Google Meet link (https://meet.google.com/…).' }, 400)
+
+      const req = await env.DB.prepare(
+        'SELECT * FROM therapy_requests WHERE id = ?1 AND therapist_id = ?2',
+      )
+        .bind(requestId, therapistRow.id)
+        .first<TherapyRequestRow>()
+      if (!req) return json({ error: 'Request not found.' }, 404)
+      if (!['confirmed', 'payment_review'].includes(req.status))
+        return json({ error: 'This request is not awaiting payment confirmation.' }, 409)
+      if (!req.starts_at || !req.ends_at)
+        return json({ error: 'Set the session date before confirming payment.' }, 409)
+
+      let meetUri = req.meet_uri_enc ? await decryptAtRest(env, req.meet_uri_enc) : null
+      let googleEventId = req.google_event_id
+
+      if (manualMeetUri) {
+        if (req.google_event_id) await deleteGoogleMeetEvent(env, req.google_event_id)
+        meetUri = manualMeetUri
+        googleEventId = null
+      } else if (!meetUri) {
+        if (!googleMeetConfigured(env))
+          return json(
+            {
+              error:
+                'Google Meet is not connected. Paste a Meet link or configure the Google secrets first.',
+            },
+            503,
+          )
+        try {
+          const event = await createGoogleMeetEvent(env, {
+            summary: `Therapy session — ${therapistRow.name}`,
+            description:
+              'Private psychotherapy session booked through Empirica. The join link is revealed in Empirica 10 minutes before the session.',
+            startsAt: req.starts_at,
+            endsAt: req.ends_at,
+          })
+          meetUri = event.meetUrl
+          googleEventId = event.eventId
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : 'Google Meet is unavailable.'
+          return json({ error: `Could not create a Google Meet link: ${msg}` }, 502)
+        }
+      }
+
+      const meetEnc = meetUri ? await encryptAtRest(env, meetUri) : null
+      if (meetUri && !meetEnc)
+        return json(
+          { error: 'Meeting links cannot be stored because the TOKEN_ENC_KEY secret is not configured.' },
+          500,
+        )
+
+      const now = Date.now()
+      await env.DB.prepare(
+        `UPDATE therapy_requests
+         SET status = 'paid', paid_at = COALESCE(paid_at, ?1), payment_confirmed_at = ?1,
+             meet_uri_enc = ?2, google_event_id = ?3, updated_at = ?1
+         WHERE id = ?4 AND therapist_id = ?5`,
+      )
+        .bind(now, meetEnc, googleEventId, requestId, therapistRow.id)
+        .run()
+      return json({ ok: true, meetUri })
+    }
 
     if (path === '/api/therapy/slots' && method === 'POST') {
       const body = await readJson<{ startsAt?: number; endsAt?: number; meetUri?: string }>(request)
@@ -3934,21 +4623,156 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         .bind(therapistRow.id, endsAt, startsAt)
         .first()
       if (clash) return json({ error: 'That overlaps another open slot.' }, 409)
-      const meetEnc = body.meetUri ? await encryptAtRest(env, clean(body.meetUri, 500)) : null
-      await env.DB.prepare(
-        'INSERT INTO therapy_slots (therapist_id, starts_at, ends_at, meet_uri_enc, created_at) VALUES (?1, ?2, ?3, ?4, ?5)',
-      )
-        .bind(therapistRow.id, startsAt, endsAt, meetEnc, Date.now())
-        .run()
-      return json({ ok: true })
+
+      const manualMeetUri = clean(body.meetUri, 500)
+      if (manualMeetUri && !isGoogleMeetUrl(manualMeetUri))
+        return json({ error: 'Enter a valid Google Meet link (https://meet.google.com/…).' }, 400)
+      const autoMeet = !manualMeetUri && googleMeetConfigured(env)
+      if ((manualMeetUri || autoMeet) && !(await tokenEncKey(env)))
+        return json(
+          { error: 'Meeting links cannot be stored because the TOKEN_ENC_KEY secret is not configured.' },
+          500,
+        )
+
+      let meetUri: string | null = manualMeetUri || null
+      let googleEventId: string | null = null
+      let meetWarning: string | null = null
+
+      if (!meetUri) {
+        if (autoMeet) {
+          try {
+            const event = await createGoogleMeetEvent(env, {
+              summary: `Therapy session — ${therapistRow.name}`,
+              description:
+                'Private psychotherapy session booked through Empirica. The join link is revealed in Empirica 10 minutes before the session.',
+              startsAt,
+              endsAt,
+            })
+            meetUri = event.meetUrl
+            googleEventId = event.eventId
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : 'Google Meet is unavailable.'
+            return json({ error: `Could not create a Google Meet link: ${msg}` }, 502)
+          }
+        } else {
+          meetWarning =
+            'Slot published without a meeting link because Google Meet is not connected. Create one from Availability.'
+        }
+      }
+
+      const meetEnc = meetUri ? await encryptAtRest(env, meetUri) : null
+      if (meetUri && !meetEnc)
+        return json(
+          { error: 'Meeting links cannot be stored because the TOKEN_ENC_KEY secret is not configured.' },
+          500,
+        )
+
+      let insert
+      try {
+        insert = await env.DB.prepare(
+          'INSERT INTO therapy_slots (therapist_id, starts_at, ends_at, meet_uri_enc, google_event_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)',
+        )
+          .bind(therapistRow.id, startsAt, endsAt, meetEnc, googleEventId, Date.now())
+          .run()
+      } catch (e) {
+        // Do not leave an orphaned calendar event if the slot could not be saved.
+        if (googleEventId) await deleteGoogleMeetEvent(env, googleEventId)
+        throw e
+      }
+      return json({ ok: true, id: insert.meta.last_row_id, meetUri, meetWarning })
     }
 
     const slotDel = path.match(/^\/api\/therapy\/slots\/(\d+)$/)
     if (slotDel && method === 'DELETE') {
+      const slot = await env.DB.prepare(
+        'SELECT id, google_event_id FROM therapy_slots WHERE id = ?1 AND therapist_id = ?2 AND booked_by IS NULL',
+      )
+        .bind(Number(slotDel[1]), therapistRow.id)
+        .first<{ id: number; google_event_id: string | null }>()
+      if (!slot) return json({ error: 'Slot not found or already booked.' }, 404)
+      if (slot.google_event_id) await deleteGoogleMeetEvent(env, slot.google_event_id)
       await env.DB.prepare('DELETE FROM therapy_slots WHERE id = ?1 AND therapist_id = ?2 AND booked_by IS NULL')
         .bind(Number(slotDel[1]), therapistRow.id)
         .run()
       return json({ ok: true })
+    }
+
+    // Create, replace, or clear the Google Meet link for an existing slot.
+    const slotMeet = path.match(/^\/api\/therapy\/slots\/(\d+)\/meet$/)
+    if (slotMeet && method === 'PUT') {
+      const slotId = Number(slotMeet[1])
+      const slot = await env.DB.prepare(
+        'SELECT id, starts_at, ends_at, meet_uri_enc, google_event_id FROM therapy_slots WHERE id = ?1 AND therapist_id = ?2',
+      )
+        .bind(slotId, therapistRow.id)
+        .first<{
+          id: number
+          starts_at: number
+          ends_at: number
+          meet_uri_enc: string | null
+          google_event_id: string | null
+        }>()
+      if (!slot) return json({ error: 'Session not found.' }, 404)
+
+      const body = await readJson<{ meetUri?: string | null; regenerate?: boolean }>(request)
+      const manualMeetUri = typeof body.meetUri === 'string' ? clean(body.meetUri, 500) : ''
+      const clearing = body.meetUri === null || body.meetUri === ''
+      const regenerate = body.regenerate === true
+
+      if (manualMeetUri && !isGoogleMeetUrl(manualMeetUri))
+        return json({ error: 'Enter a valid Google Meet link (https://meet.google.com/…).' }, 400)
+
+      let meetUri: string | null = null
+      let googleEventId: string | null = slot.google_event_id
+
+      if (clearing) {
+        if (slot.google_event_id) await deleteGoogleMeetEvent(env, slot.google_event_id)
+        googleEventId = null
+      } else if (manualMeetUri) {
+        if (slot.google_event_id) await deleteGoogleMeetEvent(env, slot.google_event_id)
+        googleEventId = null
+        meetUri = manualMeetUri
+      } else if (regenerate || !slot.google_event_id) {
+        if (!googleMeetConfigured(env))
+          return json(
+            {
+              error:
+                'Google Meet is not connected. Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and GOOGLE_REFRESH_TOKEN, or paste a Meet link.',
+            },
+            503,
+          )
+        if (slot.google_event_id) await deleteGoogleMeetEvent(env, slot.google_event_id)
+        try {
+          const event = await createGoogleMeetEvent(env, {
+            summary: `Therapy session — ${therapistRow.name}`,
+            description:
+              'Private psychotherapy session booked through Empirica. The join link is revealed in Empirica 10 minutes before the session.',
+            startsAt: slot.starts_at,
+            endsAt: slot.ends_at,
+          })
+          meetUri = event.meetUrl
+          googleEventId = event.eventId
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : 'Google Meet is unavailable.'
+          return json({ error: `Could not create a Google Meet link: ${msg}` }, 502)
+        }
+      } else {
+        meetUri = slot.meet_uri_enc ? await decryptAtRest(env, slot.meet_uri_enc) : null
+      }
+
+      const meetEnc = meetUri ? await encryptAtRest(env, meetUri) : null
+      if (meetUri && !meetEnc)
+        return json(
+          { error: 'Meeting links cannot be stored because the TOKEN_ENC_KEY secret is not configured.' },
+          500,
+        )
+
+      await env.DB.prepare(
+        'UPDATE therapy_slots SET meet_uri_enc = ?1, google_event_id = ?2, meet_ended = 0 WHERE id = ?3 AND therapist_id = ?4',
+      )
+        .bind(meetEnc, googleEventId, slotId, therapistRow.id)
+        .run()
+      return json({ ok: true, meetUri })
     }
 
     if (path === '/api/therapy/sessions' && method === 'GET') {
@@ -3981,12 +4805,40 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       return json(out)
     }
 
+    if (path === '/api/therapy/history' && method === 'GET') {
+      const items: Array<{ id: string; type: string; title: string; detail: string | null; date: number }> = []
+      const { results: reqs } = await env.DB.prepare(
+        'SELECT id, status, reason, starts_at, created_at FROM therapy_requests WHERE therapist_id = ?1 ORDER BY created_at DESC LIMIT 100',
+      )
+        .bind(therapistRow.id)
+        .all<{ id: number; status: string; reason: string; starts_at: number | null; created_at: number }>()
+      for (const r of reqs || [])
+        items.push({ id: `request-${r.id}`, type: 'Request', title: r.reason, detail: r.status, date: r.starts_at || r.created_at })
+      const { results: slots } = await env.DB.prepare(
+        'SELECT id, starts_at, created_at, booked_by FROM therapy_slots WHERE therapist_id = ?1 ORDER BY created_at DESC LIMIT 100',
+      )
+        .bind(therapistRow.id)
+        .all<{ id: number; starts_at: number; created_at: number; booked_by: string | null }>()
+      for (const r of slots || [])
+        items.push({
+          id: `slot-${r.id}`,
+          type: 'Session',
+          title: r.booked_by ? 'Booked session' : 'Available slot',
+          detail: null,
+          date: r.starts_at || r.created_at,
+        })
+      items.sort((a, b) => b.date - a.date)
+      return json(items.slice(0, 200))
+    }
+
     return json({ error: 'Not found' }, 404)
   }
 
   /* ---------- therapy booking (any logged-in user) ---------- */
   if (path === '/api/therapists' && method === 'GET') {
-    const { results } = await env.DB.prepare('SELECT id, name, title, bio FROM therapists ORDER BY id').all()
+    const { results } = await env.DB.prepare(
+      'SELECT id, name, title, bio FROM therapists ORDER BY id LIMIT 100',
+    ).all()
     return json(results || [])
   }
 
@@ -4049,6 +4901,142 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     return json(out)
   }
 
+  /* ---------- therapy requests (client side) ---------- */
+  if (path === '/api/me/therapy/requests' && method === 'GET') {
+    const { results } = await env.DB.prepare(
+      `SELECT r.*, t.name AS therapist_name
+       FROM therapy_requests r JOIN therapists t ON t.id = r.therapist_id
+       WHERE r.user_id = ?1 ORDER BY r.created_at DESC LIMIT 100`,
+    )
+      .bind(user.id)
+      .all<TherapyRequestRow & { therapist_name: string }>()
+    const now = Date.now()
+    const out = []
+    for (const r of results || []) {
+      const status = r.status === 'paid' && r.ends_at && r.ends_at < now ? 'completed' : r.status
+      const revealAt = r.starts_at ? r.starts_at - 10 * 60 * 1000 : null
+      const meetVisible =
+        status !== 'completed' &&
+        !!r.meet_uri_enc &&
+        !!r.starts_at &&
+        !!r.ends_at &&
+        revealAt !== null &&
+        now >= revealAt &&
+        now <= r.ends_at
+      out.push({
+        id: r.id,
+        therapistId: r.therapist_id,
+        therapistName: r.therapist_name,
+        status,
+        reason: r.reason,
+        goals: r.goals,
+        preferredTimes: r.preferred_times,
+        contactNote: r.contact_note,
+        startsAt: r.starts_at,
+        endsAt: r.ends_at,
+        priceEgp: r.price_egp,
+        paymentNote: r.payment_note,
+        paymentReference: r.payment_reference,
+        declineReason: r.decline_reason,
+        meetUri: meetVisible && r.meet_uri_enc ? await decryptAtRest(env, r.meet_uri_enc) : null,
+        meetUnlocksAt: revealAt,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      })
+    }
+    return json(out)
+  }
+
+  if (path === '/api/me/therapy/requests' && method === 'POST') {
+    if (!(await checkRate(env, `therapy-request:${user.id}`, 10, 24 * 60 * 60 * 1000)))
+      return json({ error: 'Too many therapy requests. Try again later.' }, 429)
+    const body = await readJson<{
+      therapistId?: number
+      reason?: string
+      goals?: string
+      preferredTimes?: string
+      contactNote?: string
+    }>(request)
+    const therapistId = Number(body.therapistId)
+    const reason = clean(body.reason, 2000)
+    if (!therapistId || !reason)
+      return json({ error: 'Choose a therapist and explain why you want a session.' }, 400)
+    const therapist = await env.DB.prepare('SELECT id, name FROM therapists WHERE id = ?1')
+      .bind(therapistId)
+      .first<{ id: number; name: string }>()
+    if (!therapist) return json({ error: 'Therapist not found.' }, 404)
+    const self = await env.DB.prepare('SELECT 1 FROM therapists WHERE id = ?1 AND user_id = ?2')
+      .bind(therapistId, user.id)
+      .first()
+    if (self) return json({ error: 'You cannot request a session from your own therapist profile.' }, 400)
+    const active = await env.DB.prepare(
+      `SELECT 1 FROM therapy_requests
+       WHERE user_id = ?1 AND therapist_id = ?2
+       AND status IN ('pending','confirmed','payment_review','paid')`,
+    )
+      .bind(user.id, therapistId)
+      .first()
+    if (active)
+      return json({ error: 'You already have an active request with this therapist.' }, 409)
+    const now = Date.now()
+    await env.DB.prepare(
+      `INSERT INTO therapy_requests
+       (therapist_id, user_id, status, reason, goals, preferred_times, contact_note, created_at, updated_at)
+       VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?6, ?7, ?7)`,
+    )
+      .bind(
+        therapistId,
+        user.id,
+        reason,
+        clean(body.goals, 2000) || null,
+        clean(body.preferredTimes, 500) || null,
+        clean(body.contactNote, 500) || null,
+        now,
+      )
+      .run()
+    return json({ ok: true })
+  }
+
+  const myReqPay = path.match(/^\/api\/me\/therapy\/requests\/(\d+)\/pay$/)
+  if (myReqPay && method === 'POST') {
+    const requestId = Number(myReqPay[1])
+    const body = await readJson<{ reference?: string }>(request)
+    const req = await env.DB.prepare(
+      'SELECT * FROM therapy_requests WHERE id = ?1 AND user_id = ?2',
+    )
+      .bind(requestId, user.id)
+      .first<TherapyRequestRow>()
+    if (!req) return json({ error: 'Request not found.' }, 404)
+    if (req.status !== 'confirmed')
+      return json({ error: 'This request is not awaiting payment.' }, 409)
+    const reference = clean(body.reference, 200)
+    await env.DB.prepare(
+      "UPDATE therapy_requests SET status = 'payment_review', payment_reference = ?1, updated_at = ?2 WHERE id = ?3 AND user_id = ?4",
+    )
+      .bind(reference || null, Date.now(), requestId, user.id)
+      .run()
+    return json({ ok: true })
+  }
+
+  const myReqCancel = path.match(/^\/api\/me\/therapy\/requests\/(\d+)\/cancel$/)
+  if (myReqCancel && method === 'POST') {
+    const requestId = Number(myReqCancel[1])
+    const req = await env.DB.prepare(
+      'SELECT * FROM therapy_requests WHERE id = ?1 AND user_id = ?2',
+    )
+      .bind(requestId, user.id)
+      .first<TherapyRequestRow>()
+    if (!req) return json({ error: 'Request not found.' }, 404)
+    if (!['pending', 'confirmed'].includes(req.status))
+      return json({ error: 'This request can no longer be cancelled.' }, 409)
+    await env.DB.prepare(
+      "UPDATE therapy_requests SET status = 'cancelled', updated_at = ?1 WHERE id = ?2 AND user_id = ?3",
+    )
+      .bind(Date.now(), requestId, user.id)
+      .run()
+    return json({ ok: true })
+  }
+
   /* ---------- teachers list (for feedback & course selector) ---------- */
   if (path === '/api/teachers/list' && method === 'GET') {
     const { results } = await env.DB.prepare(
@@ -4098,9 +5086,13 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   }
 
   if (path === '/api/feedback/upvote' && method === 'POST') {
-    const body = await readJson<{ id?: string | number }>(request)
-    const id = body.id
-    if (!id) return json({ error: 'Missing feedback id.' }, 400)
+    const gate = requireVerifiedAccount(user)
+    if (gate) return gate
+    if (!(await checkRate(env, `feedback-upvote:${user.id}`, 30, 60 * 60 * 1000)))
+      return json({ error: 'Too many upvotes. Try again later.' }, 429)
+    const body = await readJson<{ id?: string | number }>(request, 4_000)
+    const id = Number(body.id)
+    if (!Number.isInteger(id) || id <= 0) return json({ error: 'Missing feedback id.' }, 400)
     await env.DB.prepare('UPDATE feedback SET upvotes = COALESCE(upvotes, 0) + 1 WHERE id = ?1')
       .bind(id)
       .run()
@@ -4108,6 +5100,11 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   }
 
   if (path === '/api/feedback' && method === 'POST') {
+    if (isLockdown(env)) return lockdownResponse()
+
+    const gate = requireVerifiedAccount(user)
+    if (gate) return gate
+
     const body = await readJson<{
       type?: string
       targetType?: string
@@ -4123,46 +5120,160 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       experience?: string
       bio?: string
       avatarUrl?: string
-    }>(request)
+      website?: string
+      turnstileToken?: string
+      'cf-turnstile-response'?: string
+    }>(request, 32_000)
+
+    // Honeypot: real users never see this field. Pretend it worked so bots
+    // don't learn that they were filtered.
+    const honeypot = typeof body.website === 'string' ? body.website.trim() : ''
+    if (honeypot) return json({ ok: true })
+
     const isRoom = body.type === 'room_request'
-    const message = clean(body.message, 2000)
+    const turnstileToken =
+      typeof body.turnstileToken === 'string'
+        ? body.turnstileToken
+        : typeof body['cf-turnstile-response'] === 'string'
+          ? body['cf-turnstile-response']
+          : ''
+
+    const messageField = textField(body.message, MAX_FEEDBACK_CHARS, 'Feedback')
+    if (messageField.error) return json({ error: messageField.error }, 400)
+    const message = messageField.value
+
+    const captcha = await verifyTurnstile(
+      request,
+      env,
+      turnstileToken,
+      isRoom ? 'teacher_request' : 'feedback',
+    )
+    if (!captcha.success) return json({ error: captcha.error }, 403)
 
     if (isRoom) {
+      // Validate and length-limit every field before touching D1.
+      const teacherNameField = textField(body.teacherName, 120, 'Teacher name')
+      const headlineField = textField(body.headline, 160, 'Headline')
+      const subjectsField = textField(body.subjects, 200, 'Subjects')
+      const experienceField = textField(body.experience, 600, 'Experience')
+      const bioField = textField(body.bio, 2000, 'About you')
+      const avatarField = textField(body.avatarUrl, 500, 'Profile picture URL')
+      for (const field of [
+        teacherNameField,
+        headlineField,
+        subjectsField,
+        experienceField,
+        bioField,
+        avatarField,
+      ]) {
+        if (field.error) return json({ error: field.error }, 400)
+      }
+      const teacherName = teacherNameField.value
+      if (!teacherName) return json({ error: 'Tell us your name as it should appear in your room.' }, 400)
+      if (avatarField.value && !/^https:\/\//i.test(avatarField.value)) {
+        return json({ error: 'Profile picture URL must start with https://.' }, 400)
+      }
+
+      if (!(await checkRate(env, `teacher-request:user:${user.id}:day`, 3, 24 * 60 * 60 * 1000)))
+        return json({ error: 'Too many teacher room requests. Try again tomorrow.' }, 429)
+
       const pending = await env.DB.prepare(
         "SELECT id FROM feedback WHERE user_id = ?1 AND type = 'room_request' AND status = 'pending'",
       )
         .bind(user.id)
         .first()
       if (pending) return json({ error: 'You already have a room request under review.' }, 409)
-      const teacherName = clean(body.teacherName, 120)
-      if (!teacherName) return json({ error: 'Tell us your name as it should appear in your room.' }, 400)
-      await env.DB.prepare(
-        `INSERT INTO feedback (user_id, type, message, teacher_name, headline, subjects, experience, bio, avatar_url, status, created_at)
-         VALUES (?1, 'room_request', ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9)`,
-      )
-        .bind(
-          user.id,
-          message || null,
-          teacherName,
-          clean(body.headline, 160) || null,
-          clean(body.subjects, 200) || null,
-          clean(body.experience, 600) || null,
-          clean(body.bio, 2000) || null,
-          clean(body.avatarUrl, 500) || null,
-          Date.now(),
+
+      const pendingCount = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM feedback WHERE type = 'room_request' AND status = 'pending'",
+      ).first<{ n: number }>()
+      if ((pendingCount?.n ?? 0) >= MAX_PENDING_TEACHER_REQUESTS) {
+        return json(
+          { error: 'Teacher room applications are temporarily full. Please try again in a few days.' },
+          503,
         )
-        .run()
+      }
+
+      const lastRejected = await env.DB.prepare(
+        `SELECT reviewed_at, created_at FROM feedback
+         WHERE user_id = ?1 AND type = 'room_request' AND status = 'rejected'
+         ORDER BY COALESCE(reviewed_at, created_at) DESC LIMIT 1`,
+      )
+        .bind(user.id)
+        .first<{ reviewed_at: number | null; created_at: number }>()
+      const rejectedAt = lastRejected?.reviewed_at ?? lastRejected?.created_at ?? 0
+      if (rejectedAt && Date.now() - rejectedAt < TEACHER_REQUEST_COOLDOWN_MS) {
+        const daysLeft = Math.max(
+          1,
+          Math.ceil((TEACHER_REQUEST_COOLDOWN_MS - (Date.now() - rejectedAt)) / (24 * 60 * 60 * 1000)),
+        )
+        return json(
+          {
+            error: `Your previous teacher room application was not approved. You can apply again in ${daysLeft} day${daysLeft === 1 ? '' : 's'}.`,
+          },
+          429,
+        )
+      }
+
+      try {
+        await env.DB.prepare(
+          `INSERT INTO feedback (user_id, type, message, teacher_name, headline, subjects, experience, bio, avatar_url, status, created_at)
+           VALUES (?1, 'room_request', ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9)`,
+        )
+          .bind(
+            user.id,
+            message || null,
+            teacherName,
+            headlineField.value || null,
+            subjectsField.value || null,
+            experienceField.value || null,
+            bioField.value || null,
+            avatarField.value || null,
+            Date.now(),
+          )
+          .run()
+      } catch (err) {
+        // Partial unique index is the final guard against concurrent submits.
+        if (/unique|constraint/i.test(String(err))) {
+          return json({ error: 'You already have a room request under review.' }, 409)
+        }
+        throw err
+      }
       return json({ ok: true })
     }
 
-    const subject = clean(body.subject, 150) || 'Feedback'
     if (!message) return json({ error: 'Write your feedback details first.' }, 400)
 
+    const subjectField = textField(body.subject, 150, 'Subject')
+    const targetField = textField(body.targetTeacher, 120, 'Teacher')
+    const categoryField = textField(body.category, 60, 'Category')
+    const contactField = textField(body.contact, 200, 'Contact')
+    for (const field of [subjectField, targetField, categoryField, contactField]) {
+      if (field.error) return json({ error: field.error }, 400)
+    }
+
+    if (
+      !(await checkRate(env, `feedback:user:${user.id}:hour`, 3, 60 * 60 * 1000)) ||
+      !(await checkRate(env, `feedback:user:${user.id}:day`, 10, 24 * 60 * 60 * 1000))
+    ) {
+      return json({ error: 'You have reached the feedback limit. Please try again later.' }, 429)
+    }
+
+    const subject = subjectField.value || 'Feedback'
     const targetType = body.targetType === 'teacher' ? 'teacher' : 'platform'
-    const targetTeacher = targetType === 'teacher' ? clean(body.targetTeacher, 120) || null : null
-    const category = clean(body.category, 60) || 'Feature'
-    const contact = clean(body.contact, 200) || user.email || null
+    const targetTeacher = targetType === 'teacher' ? targetField.value || null : null
+    const category = categoryField.value || 'Feature'
+    const contact = contactField.value || user.email || null
     const rating = typeof body.rating === 'number' ? Math.max(1, Math.min(5, body.rating)) : null
+
+    const duplicate = await env.DB.prepare(
+      `SELECT id FROM feedback
+       WHERE user_id = ?1 AND type = 'general' AND subject = ?2 AND message = ?3
+       LIMIT 1`,
+    )
+      .bind(user.id, subject, message)
+      .first()
+    if (duplicate) return json({ error: 'You already submitted this exact feedback.' }, 409)
 
     const res = await env.DB.prepare(
       `INSERT INTO feedback (user_id, type, target_type, target_teacher, category, subject, message, contact, rating, status, upvotes, created_at)
@@ -4255,4 +5366,14 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   }
 
   return json({ error: 'Not found' }, 404)
+}
+
+export const onRequest: PagesFunction<Env> = async (context) => {
+  try {
+    return await routeRequest(context)
+  } catch (err) {
+    if (err instanceof HttpError) return json({ error: err.message }, err.status)
+    console.error('Unhandled API error:', err)
+    return json({ error: 'Something went wrong. Please try again.' }, 500)
+  }
 }
