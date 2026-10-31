@@ -14,7 +14,7 @@ export default function StatCard({
   icon?: React.ReactNode
 }) {
   return (
-    <div className="animate-fade-up rounded-card border border-border bg-surface/80 p-5 shadow-xs backdrop-blur-xs">
+    <div className="animate-fade-up rounded-card border border-border bg-surface/80 p-6 shadow-xs backdrop-blur-xs">
       <div className="font-ui flex items-center justify-between text-[11.5px] font-bold tracking-[0.12em] text-muted uppercase">
         <span>{label}</span>
         {icon !== undefined ? (
@@ -25,8 +25,8 @@ export default function StatCard({
           </span>
         ) : null}
       </div>
-      <p className="mt-2.5 text-[30px] leading-none font-semibold text-foreground">{value}</p>
-      {sub && <p className="font-ui mt-2 text-[12px] leading-snug text-muted">{sub}</p>}
+      <p className="mt-3 text-[30px] leading-none font-semibold text-foreground">{value}</p>
+      {sub && <p className="font-ui mt-2.5 text-[12px] leading-snug text-muted">{sub}</p>}
     </div>
   )
 }

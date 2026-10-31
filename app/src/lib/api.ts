@@ -1,7 +1,11 @@
 const BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? ''
 
+import { useBanStore } from '../store/banStore'
+
 export interface ApiError extends Error {
   status: number
+  banned?: boolean
+  reason?: string | null
 }
 
 export async function api<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
@@ -12,14 +16,26 @@ export async function api<T = unknown>(path: string, init: RequestInit = {}): Pr
   })
   if (!res.ok) {
     let message = `Request failed (${res.status})`
+    let banned = false
+    let reason: string | null = null
     try {
-      const body = (await res.json()) as { error?: string }
+      const body = (await res.json()) as { error?: string; banned?: boolean; reason?: string | null; contact?: string }
       if (body?.error) message = body.error
+      if (body?.banned) {
+        banned = true
+        reason = body.reason ?? null
+        // Suspended accounts get a full-screen notice with the admin contact.
+        useBanStore.getState().setBan(reason, body.contact)
+      }
     } catch {
       /* keep default message */
     }
     const err = new Error(message) as ApiError
     err.status = res.status
+    if (banned) {
+      err.banned = true
+      err.reason = reason
+    }
     throw err
   }
   if (res.status === 204) return undefined as T

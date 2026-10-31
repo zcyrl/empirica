@@ -22,16 +22,24 @@ export default function TherapyOverview() {
   const push = useToastStore((s) => s.push)
   const [me, setMe] = useState<TherapistMe | null>(null)
   const [sessions, setSessions] = useState<SessionRow[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     api<TherapistMe>('/api/therapy/me')
       .then(setMe)
-      .catch((e) => push(e instanceof Error ? e.message : 'Failed to load', 'err'))
+      .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load'))
     api<SessionRow[]>('/api/therapy/sessions')
       .then(setSessions)
       .catch(() => setSessions([]))
   }, [push])
 
+  if (error)
+    return (
+      <div className="rounded-card border-border bg-surface/80 mx-auto max-w-md border p-8 text-center">
+        <h1 className="text-[19px] font-semibold">Therapy portal unavailable</h1>
+        <p className="font-ui text-muted mt-2 text-[13px]">{error}</p>
+      </div>
+    )
   if (!me || !sessions) return <Splash />
 
   const now = Date.now()

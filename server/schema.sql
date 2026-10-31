@@ -13,6 +13,9 @@ CREATE TABLE IF NOT EXISTS users (
   role          TEXT NOT NULL DEFAULT 'student',   -- 'student' | 'teacher'
   is_admin      INTEGER NOT NULL DEFAULT 0,
   active_session TEXT,                             -- SHA-256 of the single active session (device kick)
+  banned        INTEGER NOT NULL DEFAULT 0,         -- admin suspension
+  ban_reason    TEXT,
+  banned_at     INTEGER,
   created_at    INTEGER NOT NULL,
   last_active   INTEGER
 );

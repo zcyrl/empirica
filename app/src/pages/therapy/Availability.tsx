@@ -34,7 +34,7 @@ export default function Availability() {
   const reload = () => {
     api<SessionRow[]>('/api/therapy/sessions')
       .then(setRows)
-      .catch((e) => push(e instanceof Error ? e.message : 'Failed to load', 'err'))
+      .catch((e) => { push(e instanceof Error ? e.message : 'Failed to load', 'err'); setRows([]) })
   }
   useEffect(reload, [push])
 

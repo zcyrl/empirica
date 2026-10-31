@@ -540,6 +540,9 @@ interface UserRow {
   role: string
   is_admin: number
   active_session: string | null
+  banned: number
+  ban_reason: string | null
+  banned_at: number | null
   created_at: number
   last_active: number | null
 }
@@ -620,8 +623,22 @@ const publicUser = (u: UserRow) => ({
   isAdmin: u.is_admin === 1,
   /** Stable pseudonym shown in watermarks & staff views instead of the real name. */
   alias: aliasFor(u.id),
+  banned: u.banned === 1,
+  banReason: u.ban_reason,
   createdAt: u.created_at,
 })
+
+/** 403 that the app turns into a "suspended account" notice with the admin contact. */
+const bannedResponse = (env: Env, u: UserRow) =>
+  json(
+    {
+      error: `Your account has been suspended. ${u.ban_reason ? `Reason: ${u.ban_reason}` : ''}`,
+      banned: true,
+      reason: u.ban_reason,
+      contact: env.ADMIN_EMAIL || 'contact@empirica-igcse.com',
+    },
+    403,
+  )
 
 /* ──────────────────────────── auth handlers ──────────────────────── */
 
@@ -692,6 +709,17 @@ async function handleLogin(request: Request, env: Env): Promise<Response> {
 
   const hash = await pbkdf2(password, row.salt)
   if (!digestEquals(hash, row.password_hash)) return json({ error: 'Wrong email or password.' }, 401)
+
+  if (row.banned === 1)
+    return json(
+      {
+        error: `Your account has been suspended. ${row.ban_reason ? `Reason: ${row.ban_reason}` : ''}`,
+        banned: true,
+        reason: row.ban_reason,
+        contact: env.ADMIN_EMAIL || 'contact@empirica-igcse.com',
+      },
+      403,
+    )
 
   return json(publicUser(row), 200, {}, await createSession(env, row, request))
 }
@@ -1107,6 +1135,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   if (path === '/api/auth/me') {
     const user = await userFromRequest(env, request)
     if (!user) return json({ error: 'Unauthorized' }, 401)
+    if (user.banned === 1) return bannedResponse(env, user)
     return json(publicUser(user))
   }
 
@@ -1231,11 +1260,12 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   if (path.startsWith('/api/admin')) {
     const user = await userFromRequest(env, request)
     if (!user) return json({ error: 'Unauthorized' }, 401)
+    if (user.banned === 1) return bannedResponse(env, user)
     if (user.is_admin !== 1) return json({ error: 'Forbidden — admin only.' }, 403)
 
     if (path === '/api/admin/users' && method === 'GET') {
       const { results } = await env.DB.prepare(
-        'SELECT id, email, first_name, last_name, display_name, role, is_admin, created_at, last_active FROM users ORDER BY created_at DESC',
+        'SELECT id, email, first_name, last_name, display_name, role, is_admin, banned, ban_reason, created_at, last_active FROM users ORDER BY created_at DESC',
       ).all<UserRow & { is_admin: number }>()
       return json((results || []).map((u) => publicUser(u)))
     }
@@ -1276,7 +1306,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     // admin actions on a user: revoke_session kicks the device immediately
     const userAction = path.match(/^\/api\/admin\/users\/([^/]+)\/action$/)
     if (userAction && method === 'POST') {
-      const body = await readJson<{ action?: string }>(request)
+      const body = await readJson<{ action?: string; reason?: string }>(request)
       const target = await env.DB.prepare('SELECT * FROM users WHERE id = ?1 OR email = ?1')
         .bind(decodeURIComponent(userAction[1]).toLowerCase())
         .first<UserRow>()
@@ -1287,6 +1317,27 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         await env.DB.prepare('UPDATE users SET active_session = NULL WHERE id = ?1').bind(target.id).run()
         return json({ ok: true, action: 'revoke_session', email: target.email })
       }
+
+      if (body.action === 'ban') {
+        if (target.is_admin === 1) return json({ error: 'Admins cannot be banned.' }, 403)
+        const reason = clean(body.reason, 500)
+        if (!reason) return json({ error: 'A ban reason is required — the user will see it.' }, 400)
+        await env.DB.prepare('UPDATE users SET banned = 1, ban_reason = ?1, banned_at = ?2 WHERE id = ?3')
+          .bind(reason, Date.now(), target.id)
+          .run()
+        // kick every device immediately
+        await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(target.id).run()
+        await env.DB.prepare('UPDATE users SET active_session = NULL WHERE id = ?1').bind(target.id).run()
+        return json({ ok: true, action: 'ban', email: target.email })
+      }
+
+      if (body.action === 'unban') {
+        await env.DB.prepare('UPDATE users SET banned = 0, ban_reason = NULL, banned_at = NULL WHERE id = ?1')
+          .bind(target.id)
+          .run()
+        return json({ ok: true, action: 'unban', email: target.email })
+      }
+
       return json({ error: 'Unknown action.' }, 400)
     }
 
@@ -1508,6 +1559,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   /* ---------- everything below needs a login ---------- */
   const user = await userFromRequest(env, request)
   if (!user) return json({ error: 'Unauthorized' }, 401)
+  if (user.banned === 1) return bannedResponse(env, user)
   const teacher = user.role === 'teacher' || user.is_admin === 1
 
   /* ---------- courses (browse & enroll) ---------- */
@@ -1869,8 +1921,21 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   /* ---------- teacher endpoints (room-scoped) ---------- */
   if (path.startsWith('/api/teacher')) {
     if (!teacher) return json({ error: 'Forbidden — teachers only.' }, 403)
-    const room = await myTeacherRow(env, user.id)
+    let room = await myTeacherRow(env, user.id)
+    // Admins get their own demo room on first visit so they can manage every portal.
+    if (!room && user.is_admin === 1) {
+      const name =
+        user.display_name || [user.first_name, user.last_name].filter(Boolean).join(' ') || user.email.split('@')[0]
+      await env.DB.prepare(
+        "INSERT INTO teachers (user_id, name, title, plan, plan_started_at) VALUES (?1, ?2, 'Platform admin', 'yearly', ?3)",
+      )
+        .bind(user.id, name, Date.now())
+        .run()
+      room = await myTeacherRow(env, user.id)
+    }
     if (!room) return json({ error: 'No teacher room linked to this account yet.' }, 403)
+    if (room.room_status === 'suspended' && user.is_admin !== 1)
+      return json({ error: 'Your room is suspended. Contact the admin.' }, 403)
     const state = await roomState(env, room)
 
     if (path === '/api/teacher/room' && method === 'GET') return json(state)
@@ -2042,7 +2107,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
     if (path === '/api/teacher/students' && method === 'GET') {
       const { results } = await env.DB.prepare(
-        `SELECT u.id, u.email, u.display_name, u.first_name, u.last_name,
+        `SELECT e.id AS enrollment_id, u.id, u.email, u.display_name, u.first_name, u.last_name,
                 c.name AS course_name, e.course_id, e.created_at AS enrolled_at
          FROM enrollments e
          JOIN users u ON u.id = e.user_id
@@ -2052,6 +2117,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       )
         .bind(room.id)
         .all<{
+        enrollment_id: number
         id: string
         email: string
         display_name: string | null
@@ -2071,10 +2137,12 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           .bind(r.id, r.course_id)
           .first<{ n: number }>()
         out.push({
+          enrollmentId: r.enrollment_id,
           id: r.id,
           email: r.email,
           displayName: r.display_name || [r.first_name, r.last_name].filter(Boolean).join(' ') || null,
           courseName: r.course_name,
+          courseId: r.course_id,
           enrolledAt: r.enrolled_at,
           lessonsDone: doneRow?.n ?? 0,
         })
@@ -2082,14 +2150,45 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       return json(out)
     }
 
+    // Teachers can revoke a student's access to one of their own courses.
+    const revokeEnrollment = path.match(/^\/api\/teacher\/enrollments\/(\d+)$/)
+    if (revokeEnrollment && method === 'DELETE') {
+      const enrollment = await env.DB.prepare(
+        `SELECT e.id FROM enrollments e JOIN courses c ON c.id = e.course_id
+         WHERE e.id = ?1 AND c.teacher_id = ?2`,
+      )
+        .bind(Number(revokeEnrollment[1]), room.id)
+        .first()
+      if (!enrollment) return json({ error: 'Enrollment not found in your room.' }, 404)
+      await env.DB.prepare('DELETE FROM enrollments WHERE id = ?1').bind(Number(revokeEnrollment[1])).run()
+      return json({ ok: true })
+    }
+
     return json({ error: 'Not found' }, 404)
   }
 
   /* ---------- therapy (therapist portal; /api/therapy/book below is for clients) ---------- */
   if (path.startsWith('/api/therapy') && path !== '/api/therapy/book') {
-    const therapistRow = await env.DB.prepare('SELECT * FROM therapists WHERE user_id = ?1')
+    let therapistRow = await env.DB.prepare('SELECT * FROM therapists WHERE user_id = ?1')
       .bind(user.id)
       .first<{ id: number; name: string; title: string | null }>()
+    // Admins can open the therapy portal: attach the unlinked clinic profile, or create one.
+    if (!therapistRow && user.is_admin === 1) {
+      const unlinked = await env.DB.prepare('SELECT * FROM therapists WHERE user_id IS NULL ORDER BY id LIMIT 1')
+        .first<{ id: number; name: string; title: string | null }>()
+      if (unlinked) {
+        await env.DB.prepare('UPDATE therapists SET user_id = ?1 WHERE id = ?2').bind(user.id, unlinked.id).run()
+      } else {
+        const name =
+          user.display_name || [user.first_name, user.last_name].filter(Boolean).join(' ') || user.email.split('@')[0]
+        await env.DB.prepare("INSERT INTO therapists (user_id, name, title) VALUES (?1, ?2, 'Psychotherapy')")
+          .bind(user.id, name)
+          .run()
+      }
+      therapistRow = await env.DB.prepare('SELECT * FROM therapists WHERE user_id = ?1')
+        .bind(user.id)
+        .first<{ id: number; name: string; title: string | null }>()
+    }
     if (!therapistRow) return json({ error: 'Forbidden — therapists only.' }, 403)
 
     if (path === '/api/therapy/me' && method === 'GET') return json(therapistRow)

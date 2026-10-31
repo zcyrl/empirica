@@ -2,6 +2,7 @@ import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import Sidebar from './components/Sidebar'
 import MobileNav from './components/MobileNav'
 import Toast from './components/Toast'
+import BanOverlay from './components/BanOverlay'
 import Splash from './components/Splash'
 import { useAuthStore } from './store/authStore'
 import { useThemeStore } from './store/themeStore'
@@ -96,6 +97,8 @@ export default function App() {
   if (status === 'loading') return <Splash />
 
   return (
+    <>
+    <BanOverlay />
     <Routes>
       <Route
         element={
@@ -214,5 +217,6 @@ export default function App() {
       <Route path="/reset-password" element={<ResetPasswordPage />} />
       <Route path="*" element={<Navigate to="/dashboard" replace />} />
     </Routes>
+    </>
   )
 }

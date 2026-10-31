@@ -67,6 +67,8 @@ export interface UserRow {
   newsletterOptIn?: boolean
   role: 'student' | 'teacher' | 'therapist'
   isAdmin: boolean
+  banned?: boolean
+  banReason?: string | null
   createdAt: number
   lastActive: number | null
 }

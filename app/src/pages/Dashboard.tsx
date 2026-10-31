@@ -13,8 +13,8 @@ export default function Dashboard() {
   const first = user?.firstName || user?.displayName || user?.email.split('@')[0]
 
   return (
-    <div>
-      <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
+    <div className="pb-10">
+      <header className="mb-7 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-[36px] leading-tight font-semibold">Dashboard</h1>
           <p className="font-ui mt-1 text-[13.5px] text-muted">
@@ -30,7 +30,7 @@ export default function Dashboard() {
       </header>
 
       {/* Stat cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Lessons finished"
           value={String(data.lessonsFinished)}
@@ -59,7 +59,7 @@ export default function Dashboard() {
       {/* Continue watching */}
       <h2 className="mt-9 mb-3 text-[22px] font-semibold">Continue watching</h2>
       {data.continueWatching.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-border bg-surface/50 p-10 text-center">
+        <div className="rounded-2xl border border-dashed border-border bg-surface/50 p-12 text-center">
           <p className="text-[15px] font-semibold text-foreground">No courses yet</p>
           <p className="font-ui mt-1 text-[13px] text-muted">
             Enroll in a course and your next lesson will be waiting here.
@@ -72,11 +72,11 @@ export default function Dashboard() {
           </Link>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           {data.continueWatching.map((c) => {
             const pct = c.lessonsTotal > 0 ? Math.round((c.lessonsDone / c.lessonsTotal) * 100) : 0
             return (
-              <div key={c.id} className="rounded-card border border-border bg-surface/80 p-5">
+              <div key={c.id} className="rounded-card border border-border bg-surface/80 p-6">
                 <div className="font-ui flex items-center justify-between text-[11.5px] font-bold tracking-[0.1em] text-muted uppercase">
                   <span>
                     {c.subject} · {c.level}
@@ -115,7 +115,7 @@ export default function Dashboard() {
       )}
 
       {/* Recent activity */}
-      <div className="mt-9 grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="mt-10 grid grid-cols-1 gap-5 lg:grid-cols-2">
         <div>
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-[22px] font-semibold">Recent activity</h2>
@@ -128,7 +128,7 @@ export default function Dashboard() {
               <p className="font-ui p-5 text-[13px] text-muted">Nothing logged yet — finish your first lesson!</p>
             ) : (
               data.recent.slice(0, 5).map((r) => (
-                <div key={r.id} className="flex items-center gap-3 p-4">
+                <div key={r.id} className="flex items-center gap-3 p-5">
                   <span className="bg-accent-soft text-accent font-ui rounded-full px-2 py-0.5 text-[10.5px] font-bold tracking-wide uppercase">
                     Lesson
                   </span>
@@ -145,7 +145,7 @@ export default function Dashboard() {
           </div>
         </div>
 
-        <div className="rounded-card border border-border bg-surface/80 p-5">
+        <div className="rounded-card border border-border bg-surface/80 p-6">
           <h2 className="text-[20px] font-semibold">Keep your streak alive</h2>
           <p className="font-ui mt-2 text-[13.5px] leading-relaxed text-muted">
             Students who finish at least one lesson a day retain far more by exam day. Finish a lesson
