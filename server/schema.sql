@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS users (
   banned        INTEGER NOT NULL DEFAULT 0,         -- admin suspension
   ban_reason    TEXT,
   banned_at     INTEGER,
+  is_anonymous  INTEGER NOT NULL DEFAULT 0,         -- guest/trial accounts: read-only
+  email_verified INTEGER NOT NULL DEFAULT 1,        -- 0 = unverified/anonymous
   created_at    INTEGER NOT NULL,
   last_active   INTEGER
 );
@@ -50,6 +52,10 @@ CREATE TABLE IF NOT EXISTS rate_limits (
   count        INTEGER NOT NULL,
   window_start INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start);
+
+CREATE INDEX IF NOT EXISTS idx_users_anonymous_last_active
+  ON users(is_anonymous, last_active);
 
 -- Teachers (seeded platform teachers; user_id links a login to a teacher)
 CREATE TABLE IF NOT EXISTS teachers (
@@ -70,10 +76,13 @@ CREATE TABLE IF NOT EXISTS courses (
   teacher_id   INTEGER NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
   name         TEXT NOT NULL,
   subject      TEXT NOT NULL,
+  subject_code TEXT,                -- syllabus/qualification code, e.g. 9700
+  board        TEXT,                -- Cambridge | Edexcel | AQA | OCR
   level        TEXT NOT NULL,
   exam_session TEXT,
   price        INTEGER,            -- EGP; NULL/0 = free
   description  TEXT,
+  banner_url   TEXT,               -- uploaded course cover image (data URL)
   created_at   INTEGER NOT NULL
 );
 
@@ -120,6 +129,21 @@ CREATE TABLE IF NOT EXISTS homework (
 );
 CREATE INDEX IF NOT EXISTS idx_homework_course ON homework(course_id);
 
+-- Scheduled teacher live sessions. A teacher opens the actual class from a row;
+-- started_at/ended_at let students see the Join button only while it is running.
+CREATE TABLE IF NOT EXISTS teacher_sessions (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  teacher_id   INTEGER NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
+  title        TEXT NOT NULL,
+  starts_at    INTEGER NOT NULL,
+  ends_at      INTEGER NOT NULL,
+  started_at   INTEGER,
+  ended_at     INTEGER,
+  meet_url_enc TEXT,
+  created_at   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_teacher_sessions ON teacher_sessions(teacher_id);
+
 -- Waiting room for live classes. A student cannot receive a LiveKit token until
 -- the teacher accepts their request for that room.
 CREATE TABLE IF NOT EXISTS live_join_requests (
@@ -163,10 +187,42 @@ CREATE TABLE IF NOT EXISTS therapy_slots (
   booked_by         TEXT REFERENCES users(id) ON DELETE SET NULL,
   booked_at         INTEGER,
   meet_uri_enc      TEXT,                            -- AES-GCM at rest
+  google_event_id   TEXT,                            -- Google Calendar event backing the Meet link
   meet_ended        INTEGER NOT NULL DEFAULT 0,
   created_at        INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_slots_therapist ON therapy_slots(therapist_id);
+
+-- Request-based therapy flow: client submits a request, therapist confirms a
+-- date and price, client pays, therapist confirms payment, then the Meet link
+-- is generated and unlocked on the session date.
+CREATE TABLE IF NOT EXISTS therapy_requests (
+  id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+  therapist_id         INTEGER NOT NULL REFERENCES therapists(id) ON DELETE CASCADE,
+  user_id              TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status               TEXT NOT NULL DEFAULT 'pending', -- pending | confirmed | payment_review | paid | completed | declined | cancelled
+  reason               TEXT NOT NULL,
+  goals                TEXT,
+  preferred_times      TEXT,
+  contact_note         TEXT,
+  starts_at            INTEGER,
+  ends_at              INTEGER,
+  price_egp            INTEGER,
+  payment_note         TEXT,
+  payment_reference    TEXT,
+  decline_reason       TEXT,
+  paid_at              INTEGER,
+  payment_confirmed_at INTEGER,
+  meet_uri_enc         TEXT,
+  google_event_id      TEXT,
+  meet_ended           INTEGER NOT NULL DEFAULT 0,
+  created_at           INTEGER NOT NULL,
+  updated_at           INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_therapy_requests_therapist
+  ON therapy_requests(therapist_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_therapy_requests_user
+  ON therapy_requests(user_id, created_at DESC);
 
 -- ── Feedback & teacher room requests ─────────────────────────────────
 CREATE TABLE IF NOT EXISTS feedback (
@@ -174,6 +230,7 @@ CREATE TABLE IF NOT EXISTS feedback (
   user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   type         TEXT NOT NULL DEFAULT 'general',  -- 'general' | 'room_request'
   target_type  TEXT DEFAULT 'platform',          -- 'platform' | 'teacher'
+  target_teacher TEXT,                            -- teacher name for teacher-targeted feedback
   category     TEXT DEFAULT 'Feature',           -- 'Feature' | 'Bug' | 'Course' | 'Question'
   subject      TEXT DEFAULT '',
   message      TEXT,
@@ -193,6 +250,10 @@ CREATE TABLE IF NOT EXISTS feedback (
 );
 CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback(status);
 CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_feedback_user_created ON feedback(user_id, created_at DESC);
+-- One pending teacher-room application per user (also enforced in the API).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_feedback_one_pending_room_request
+  ON feedback(user_id) WHERE type = 'room_request' AND status = 'pending';
 
 -- ── Announcements & Resend broadcasts ────────────────────────────────
 CREATE TABLE IF NOT EXISTS announcements (

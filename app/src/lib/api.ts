@@ -18,14 +18,22 @@ export async function api<T = unknown>(path: string, init: RequestInit = {}): Pr
     let message = `Request failed (${res.status})`
     let banned = false
     let reason: string | null = null
+    let deleteAt: number | null = null
     try {
-      const body = (await res.json()) as { error?: string; banned?: boolean; reason?: string | null; contact?: string }
+      const body = (await res.json()) as {
+        error?: string
+        banned?: boolean
+        reason?: string | null
+        contact?: string
+        deleteAt?: number | null
+      }
       if (body?.error) message = body.error
       if (body?.banned) {
         banned = true
         reason = body.reason ?? null
+        deleteAt = typeof body.deleteAt === 'number' ? body.deleteAt : null
         // Suspended accounts get a full-screen notice with the admin contact.
-        useBanStore.getState().setBan(reason, body.contact)
+        useBanStore.getState().setBan(reason, body.contact, deleteAt)
       }
     } catch {
       /* keep default message */

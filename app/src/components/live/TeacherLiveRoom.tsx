@@ -148,6 +148,7 @@ export default function TeacherLiveRoom() {
             videoCodec: 'vp8',
             dtx: true,
             red: true,
+            screenShareEncoding: { maxBitrate: 2_000_000, maxFramerate: 15 },
           },
           videoCaptureDefaults: {
             resolution: { width: 1280, height: 720, frameRate: 30 },
@@ -430,7 +431,11 @@ function TeacherRoomInner({
       return
     }
     try {
-      await localParticipant.setScreenShareEnabled(!isScreenShareEnabled, { audio: true })
+      await localParticipant.setScreenShareEnabled(
+        !isScreenShareEnabled,
+        { audio: true, resolution: { width: 1920, height: 1080, frameRate: 15 } },
+        { simulcast: false, screenShareEncoding: { maxBitrate: 2_000_000, maxFramerate: 15 } },
+      )
     } catch (error) {
       const name = error instanceof DOMException ? error.name : ''
       if (name === 'NotAllowedError' || name === 'AbortError') {

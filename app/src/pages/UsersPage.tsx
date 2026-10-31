@@ -4,6 +4,7 @@ import { useToastStore } from '../store/toastStore'
 import type { UserRow, Announcement, AdminCourse, AdminTeacher } from '../lib/types'
 import Splash from '../components/Splash'
 import TeacherDrawer from '../components/TeacherDrawer'
+import CourseCreateForm from '../components/CourseCreateForm'
 import {
   Users,
   Send,
@@ -18,10 +19,27 @@ import {
   BookOpen,
   GraduationCap,
   Search,
+  Filter,
+  Ban,
+  ShieldCheck,
+  ShieldAlert,
+  Crown,
+  UserRound,
+  HeartHandshake,
+  Plus,
 } from 'lucide-react'
 import { cn } from '../lib/cn'
 
 type Role = 'student' | 'teacher' | 'therapist'
+type UserFilter =
+  | 'all'
+  | 'banned'
+  | 'authorized'
+  | 'unauthorized'
+  | 'admin'
+  | 'teacher'
+  | 'therapist'
+  | 'student'
 
 export default function UsersPage() {
   const push = useToastStore((s) => s.push)
@@ -32,6 +50,7 @@ export default function UsersPage() {
   const [busy, setBusy] = useState(false)
   const [banFor, setBanFor] = useState<string | null>(null)
   const [banReason, setBanReason] = useState('')
+  const [userFilter, setUserFilter] = useState<UserFilter>('all')
   const [drawerTeacherId, setDrawerTeacherId] = useState<number | null>(null)
 
   // Course assignment state
@@ -41,6 +60,7 @@ export default function UsersPage() {
   const [selectedCourses, setSelectedCourses] = useState<Set<number>>(new Set())
   const [bulkTeacherId, setBulkTeacherId] = useState('')
   const [courseBusy, setCourseBusy] = useState(false)
+  const [showNewCourse, setShowNewCourse] = useState(false)
 
   // Broadcast state
   const [subscribersCount, setSubscribersCount] = useState<number | null>(null)
@@ -220,6 +240,30 @@ export default function UsersPage() {
     }
   }
 
+  const deleteUser = async (email: string) => {
+    const typed = window.prompt(
+      `Permanently delete ${email}?\n\nThis cannot be undone. Teacher/therapist rooms and courses are kept but unlinked.\n\nType the account email to confirm.`,
+    )
+    if (typed === null) return
+    if (typed.trim().toLowerCase() !== email.toLowerCase()) {
+      push('Email did not match — deletion cancelled.', 'err')
+      return
+    }
+    setBusy(true)
+    try {
+      await api('/api/admin/users/' + encodeURIComponent(email) + '/action', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'delete', confirmEmail: email }),
+      })
+      push(`${email} was permanently deleted.`)
+      reload()
+    } catch (e) {
+      push(e instanceof Error ? e.message : 'Failed to delete user', 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   // Handle Send Email Blast
   const handleSendBroadcast = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -260,6 +304,68 @@ export default function UsersPage() {
   }
 
   if (!users) return <Splash />
+
+  const matchesUserFilter = (u: UserRow) => {
+    switch (userFilter) {
+      case 'banned':
+        return Boolean(u.banned)
+      case 'authorized':
+        return Boolean(u.teacherRoom?.authorized)
+      case 'unauthorized':
+        return Boolean(u.teacherRoom && !u.teacherRoom.authorized)
+      case 'admin':
+        return u.isAdmin
+      case 'teacher':
+        return u.role === 'teacher' && !u.isAdmin
+      case 'therapist':
+        return u.role === 'therapist'
+      case 'student':
+        return u.role === 'student' && !u.isAdmin
+      default:
+        return true
+    }
+  }
+  const visibleUsers = users.filter(matchesUserFilter)
+  const filterOptions: Array<{
+    key: UserFilter
+    label: string
+    icon: typeof Users
+    count: number
+  }> = [
+    { key: 'all', label: 'All', icon: Users, count: users.length },
+    { key: 'banned', label: 'Banned', icon: Ban, count: users.filter((u) => u.banned).length },
+    {
+      key: 'authorized',
+      label: 'Authorized',
+      icon: ShieldCheck,
+      count: users.filter((u) => u.teacherRoom?.authorized).length,
+    },
+    {
+      key: 'unauthorized',
+      label: 'Unauthorized',
+      icon: ShieldAlert,
+      count: users.filter((u) => u.teacherRoom && !u.teacherRoom.authorized).length,
+    },
+    { key: 'admin', label: 'Admin', icon: Crown, count: users.filter((u) => u.isAdmin).length },
+    {
+      key: 'teacher',
+      label: 'Teacher',
+      icon: GraduationCap,
+      count: users.filter((u) => u.role === 'teacher' && !u.isAdmin).length,
+    },
+    {
+      key: 'therapist',
+      label: 'Therapist',
+      icon: HeartHandshake,
+      count: users.filter((u) => u.role === 'therapist').length,
+    },
+    {
+      key: 'student',
+      label: 'Student',
+      icon: UserRound,
+      count: users.filter((u) => u.role === 'student' && !u.isAdmin).length,
+    },
+  ]
 
   return (
     <div className="max-w-5xl space-y-6">
@@ -353,9 +459,48 @@ export default function UsersPage() {
             </div>
           </div>
 
+          {/* Status filters */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-ui flex items-center gap-1.5 pr-1 text-[11px] font-bold tracking-wider text-muted uppercase">
+              <Filter size={13} /> Filter
+            </span>
+            {filterOptions.map(({ key, label, icon: Icon, count }) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setUserFilter(key)}
+                title={`Show ${label.toLowerCase()} accounts`}
+                className={cn(
+                  'font-ui inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-semibold transition-colors',
+                  userFilter === key
+                    ? 'border-accent bg-accent/10 text-accent'
+                    : 'border-border bg-surface text-muted hover:border-accent/40 hover:text-text',
+                )}
+              >
+                <Icon size={13} />
+                <span>{label}</span>
+                <span
+                  className={cn(
+                    'rounded px-1 text-[10.5px] tabular-nums',
+                    userFilter === key ? 'bg-accent/15 text-accent' : 'bg-surface-2 text-muted',
+                  )}
+                >
+                  {count}
+                </span>
+              </button>
+            ))}
+          </div>
+
           {/* Users List */}
           <div className="rounded-2xl border border-border bg-surface divide-y divide-border/60 overflow-hidden shadow-xs">
-            {users.map((u) => (
+            {visibleUsers.length === 0 ? (
+              <div className="p-8 text-center">
+                <p className="font-ui text-[13px] text-muted">
+                  No accounts match this filter.
+                </p>
+              </div>
+            ) : (
+              visibleUsers.map((u) => (
               <div key={u.id}>
               <div className="flex flex-wrap items-center gap-3 p-4 hover:bg-surface-2/40 transition-colors">
                 <div className="bg-accent/15 text-accent flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[13px] font-bold overflow-hidden border border-border">
@@ -392,6 +537,9 @@ export default function UsersPage() {
                   <p className="font-ui truncate text-[12px] text-muted">
                     {u.email}
                     {u.teacherRoom ? ` · ${u.teacherRoom.plan ?? 'no plan'}${u.teacherRoom.unlimited ? ' · unlimited' : ''}` : ''}
+                    {u.banned && u.banDeleteAt
+                      ? ` · deletes ${new Date(u.banDeleteAt).toLocaleDateString()}`
+                      : ''}
                   </p>
                 </button>
                 <span
@@ -409,7 +557,14 @@ export default function UsersPage() {
                   {u.isAdmin ? 'Admin' : u.role === 'teacher' ? 'Teacher' : u.role === 'therapist' ? 'Therapist' : 'Student'}
                 </span>
                 {u.banned && (
-                  <span className="font-ui rounded-md border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-[10.5px] font-bold text-red-600 dark:text-red-400">
+                  <span
+                    title={
+                      u.banReason
+                        ? `Reason: ${u.banReason}`
+                        : 'This account is suspended'
+                    }
+                    className="font-ui rounded-md border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-[10.5px] font-bold text-red-600 dark:text-red-400"
+                  >
                     BANNED
                   </span>
                 )}
@@ -436,14 +591,24 @@ export default function UsersPage() {
                       Revoke session
                     </button>
                     {u.banned ? (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => unbanUser(u.email)}
-                        className="font-ui rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-[12px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/20 dark:text-emerald-300 disabled:opacity-50 cursor-pointer"
-                      >
-                        Unban
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => unbanUser(u.email)}
+                          className="font-ui rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-[12px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/20 dark:text-emerald-300 disabled:opacity-50 cursor-pointer"
+                        >
+                          Unban
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => deleteUser(u.email)}
+                          className="font-ui rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-[12px] font-semibold text-red-600 transition-colors hover:bg-red-500/20 dark:text-red-400 disabled:opacity-50 cursor-pointer"
+                        >
+                          Delete permanently
+                        </button>
+                      </>
                     ) : (
                       <button
                         type="button"
@@ -472,6 +637,9 @@ export default function UsersPage() {
                   <span className="font-ui text-[11.5px] text-muted">
                     Sends email in the notice: contact@empirica-igcse.com
                   </span>
+                  <p className="font-ui w-full text-[11.5px] font-medium text-red-600/80 dark:text-red-400/80">
+                    The account will be permanently deleted 90 days after the ban unless unbanned.
+                  </p>
                   <button
                     type="button"
                     disabled={busy}
@@ -490,7 +658,8 @@ export default function UsersPage() {
                 </div>
               )}
               </div>
-            ))}
+              ))
+            )}
           </div>
         </div>
       )}
@@ -498,6 +667,40 @@ export default function UsersPage() {
       {/* ── TAB 2: COURSES & TEACHER ASSIGNMENT ─────────────────────────────────── */}
       {activeTab === 'courses' && (
         <div className="space-y-6 animate-fade-in">
+          <div className="rounded-2xl border border-border bg-surface p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <span className="bg-accent/15 text-accent flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
+                  <BookOpen size={20} />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="text-[17px] font-semibold">Create a new course</h2>
+                  <p className="font-ui mt-1 max-w-2xl text-[12.5px] leading-relaxed text-muted">
+                    Build the course exactly like the Teacher Portal — same board, level, subject,
+                    exam session, price, and cover photo. Choose which teacher room owns it.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNewCourse((value) => !value)}
+                className="bg-accent hover:bg-accent-hover font-ui inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-[12.5px] font-semibold text-white disabled:opacity-50 dark:text-bg cursor-pointer"
+              >
+                <Plus size={15} /> {showNewCourse ? 'Close' : 'New course'}
+              </button>
+            </div>
+            {showNewCourse && (
+              <CourseCreateForm
+                teacherOptions={teachers}
+                successMessage="Course created and assigned."
+                onCreated={() => {
+                  setShowNewCourse(false)
+                  void loadCourseData()
+                }}
+              />
+            )}
+          </div>
+
           <div className="rounded-2xl border border-accent/40 bg-accent/5 p-5">
             <div className="flex items-start gap-3">
               <span className="bg-accent/15 text-accent flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
@@ -590,7 +793,8 @@ export default function UsersPage() {
               <BookOpen size={26} className="text-muted mx-auto" />
               <p className="mt-3 text-[15px] font-semibold">No courses yet</p>
               <p className="font-ui mt-1 text-[12.5px] text-muted">
-                Teachers create courses from their Teacher Room. They will appear here for assignment.
+                Use “New course” above, or teachers can create courses from their Teacher Room. Both
+                appear here for assignment.
               </p>
             </div>
           ) : visibleCourses.length === 0 ? (

@@ -15,7 +15,7 @@ rmSync(dist, { recursive: true, force: true })
 mkdirSync(dist, { recursive: true })
 
 // 1. Landing page (static) + security headers
-for (const item of ['index.html', 'css', 'js', 'img']) {
+for (const item of ['index.html', 'css', 'js', 'img', 'terms', 'privacy']) {
   cpSync(join(root, item), join(dist, item), { recursive: true })
 }
 writeFileSync(
@@ -25,6 +25,24 @@ writeFileSync(
   Referrer-Policy: strict-origin-when-cross-origin
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   Permissions-Policy: camera=(self), microphone=(self), display-capture=(self), autoplay=(self), fullscreen=(self), geolocation=()
+
+# Long-lived immutable assets (hashed filenames / static artwork).
+/img/*
+  Cache-Control: public, max-age=31536000, immutable
+/app/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Public styles and scripts can be cached briefly so floods hit the edge.
+/css/*
+  Cache-Control: public, max-age=604800
+/js/*
+  Cache-Control: public, max-age=3600
+
+# HTML entry points must revalidate so deploys are picked up immediately.
+/
+  Cache-Control: public, max-age=0, must-revalidate
+/app/
+  Cache-Control: public, max-age=0, must-revalidate
 `,
 )
 

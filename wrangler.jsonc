@@ -11,6 +11,10 @@
   ],
   "vars": {
     "EMAIL_FROM": "Empirica <onboarding@resend.dev>",
-    "ADMIN_EMAIL": "contact@empirica-igcse.com"
+    "ADMIN_EMAIL": "contact@empirica-igcse.com",
+    // Replace with the custom domain (no protocol), e.g. "empirica.com".
+    "CANONICAL_HOST": "DOMAIN_HERE",
+    // Set to "1" to pause signup/teacher requests/feedback during an attack.
+    "LOCKDOWN": "0"
   }
 }

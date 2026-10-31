@@ -73,7 +73,13 @@ export default function ManageCourses() {
             const pct = c.lessonsTotal > 0 ? Math.round((c.lessonsDone / c.lessonsTotal) * 100) : 0
             const open = openId === c.id
             return (
-              <div key={c.id} className="rounded-card border border-border bg-surface/80 p-5">
+              <div key={c.id} className="rounded-card overflow-hidden border border-border bg-surface/80">
+                {c.bannerUrl && (
+                  <div className="aspect-[16/9] max-h-52 w-full overflow-hidden border-b border-border/50 bg-bg">
+                    <img src={c.bannerUrl} alt={`${c.name} banner`} className="h-full w-full object-cover" />
+                  </div>
+                )}
+                <div className="p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 border-accent/40 bg-accent/15 overflow-hidden shadow-xs">
@@ -86,7 +92,9 @@ export default function ManageCourses() {
                     <div className="min-w-0">
                       <h3 className="text-[18px] font-semibold">{c.name}</h3>
                       <p className="font-ui text-[12.5px] text-muted">
-                        Teacher: <strong className="text-text font-medium">{c.teacherName}</strong> · {c.subject} · {c.level}
+                        Teacher: <strong className="text-text font-medium">{c.teacherName}</strong> · {c.subject}
+                        {c.subjectCode ? ` (${c.subjectCode})` : ''} · {c.level}
+                        {c.board ? ` · ${c.board}` : ''}
                         {c.examSession ? ` · ${c.examSession}` : ''}
                       </p>
                     </div>
@@ -151,6 +159,7 @@ export default function ManageCourses() {
                     )}
                   </div>
                 )}
+                </div>
               </div>
             )
           })}

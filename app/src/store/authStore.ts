@@ -41,6 +41,8 @@ interface AuthState {
     firstName?: string,
     lastName?: string,
     newsletterOptIn?: boolean,
+    confirmPassword?: string,
+    turnstileToken?: string,
   ) => Promise<void>
   login: (email: string, password: string) => Promise<void>
   logout: () => Promise<void>
@@ -54,10 +56,26 @@ export const useAuthStore = create<AuthState>((set) => ({
   user: null,
   status: 'loading',
 
-  signup: async (email, password, firstName, lastName, newsletterOptIn = true) => {
+  signup: async (
+    email,
+    password,
+    firstName,
+    lastName,
+    newsletterOptIn = true,
+    confirmPassword,
+    turnstileToken,
+  ) => {
     const user = await api<AuthUser>('/api/auth/signup', {
       method: 'POST',
-      body: JSON.stringify({ email, password, firstName, lastName, newsletterOptIn }),
+      body: JSON.stringify({
+        email,
+        password,
+        firstName,
+        lastName,
+        newsletterOptIn,
+        confirmPassword,
+        turnstileToken,
+      }),
     })
     set({ user, status: 'authed' })
   },
