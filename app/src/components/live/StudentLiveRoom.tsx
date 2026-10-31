@@ -7,15 +7,17 @@ import {
   useConnectionState,
   useDataChannel,
   useLocalParticipant,
-  useLocalParticipantPermissions,
+  useRemoteParticipants,
   useRoomContext,
   useTracks,
   type TrackReference,
 } from '@livekit/components-react'
-import { DisconnectReason, Track } from 'livekit-client'
+import { DisconnectReason, RoomEvent, Track, type Participant } from 'livekit-client'
 import {
   AlertTriangle,
   AudioLines,
+  CheckCircle2,
+  Clock,
   Hand,
   Lock,
   Maximize,
@@ -29,9 +31,11 @@ import {
   Video,
 } from 'lucide-react'
 import {
-  getLiveToken,
+  getJoinStatus,
   getSpeakerToken,
+  requestJoin,
   setHandRaised as requestHandRaise,
+  type JoinStatusResponse,
   type LiveTokenResponse,
   type SpeakerTokenResponse,
 } from '../../lib/livekitApi'
@@ -40,6 +44,7 @@ import {
   mediaKindToIssueKind,
   type DeviceIssue,
 } from '../../lib/livekitErrors'
+import { isTeacherScreenParticipant } from '../../lib/livekitHelpers'
 import { useSessionTimer } from '../../lib/useSessionTimer'
 import { cn } from '../../lib/cn'
 import ConnectionBadge from './ConnectionBadge'
@@ -48,30 +53,83 @@ import LiveStage from './LiveStage'
 
 export default function StudentLiveRoom() {
   const { roomName = '' } = useParams()
+  const [gate, setGate] = useState<JoinStatusResponse | null>(null)
+  const [gateError, setGateError] = useState<string | null>(null)
+  const [requesting, setRequesting] = useState(false)
   const [session, setSession] = useState<LiveTokenResponse | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
   const [joined, setJoined] = useState(false)
   const [deviceIssue, setDeviceIssue] = useState<DeviceIssue | null>(null)
   const [connectionError, setConnectionError] = useState<string | null>(null)
   const [leaveReason, setLeaveReason] = useState<number | null>(null)
   const navigate = useNavigate()
 
-  const loadToken = useCallback(async () => {
-    setLoadError(null)
+  const requestAccess = useCallback(async () => {
     if (!roomName) {
-      setLoadError('This class link is missing a room name.')
+      setGateError('This class link is missing a room name.')
       return
     }
+    setRequesting(true)
+    setGateError(null)
     try {
-      setSession(await getLiveToken({ roomName, role: 'student' }))
+      setGate(await requestJoin(roomName))
     } catch (error) {
-      setLoadError(error instanceof Error ? error.message : 'Could not join this class.')
+      setGateError(error instanceof Error ? error.message : 'Could not ask to join this class.')
+    } finally {
+      setRequesting(false)
     }
   }, [roomName])
 
   useEffect(() => {
-    void loadToken()
-  }, [loadToken])
+    void requestAccess()
+  }, [requestAccess])
+
+  // Poll the waiting room while the student is not connected. Once approved
+  // and the teacher is present, the server returns a short-lived join token.
+  useEffect(() => {
+    if (!roomName || joined) return
+    let cancelled = false
+    const poll = async () => {
+      try {
+        const next = await getJoinStatus(roomName)
+        if (!cancelled) setGate(next)
+      } catch {
+        /* keep the last known state; the next poll will retry */
+      }
+    }
+    void poll()
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void poll()
+    }, 3000)
+    return () => {
+      cancelled = true
+      window.clearInterval(interval)
+    }
+  }, [joined, roomName])
+
+  const enterClassroom = () => {
+    if (
+      !gate ||
+      gate.status !== 'approved' ||
+      !gate.token ||
+      !gate.wsUrl ||
+      !gate.identity ||
+      !gate.teacherIdentity ||
+      !gate.teacherName
+    )
+      return
+    setSession({
+      token: gate.token,
+      wsUrl: gate.wsUrl,
+      roomName: gate.roomName,
+      identity: gate.identity,
+      role: 'student',
+      teacherIdentity: gate.teacherIdentity,
+      teacherName: gate.teacherName,
+      speakerRoomName: gate.speakerRoomName,
+      expiresIn: gate.expiresIn ?? 7200,
+    })
+    setJoined(true)
+  }
 
   if (leaveReason !== null) {
     const ended = leaveReason === DisconnectReason.ROOM_DELETED
@@ -96,31 +154,39 @@ export default function StudentLiveRoom() {
     )
   }
 
-  if (loadError) {
+  if (gateError) {
     return (
       <FullScreenCard
         icon={<Lock size={26} />}
         title="Can’t join this class"
-        body={loadError}
-        primary={{ label: 'Try again', onClick: () => void loadToken() }}
+        body={gateError}
+        primary={{ label: 'Try again', onClick: () => void requestAccess() }}
         secondary={{ label: 'Back to dashboard', onClick: () => navigate('/dashboard') }}
       />
     )
   }
 
-  if (!session) {
+  if (!gate) {
     return (
       <div className="flex min-h-[100dvh] items-center justify-center bg-[#0b0908] p-6 text-white">
         <div className="flex flex-col items-center gap-3">
           <span className="h-9 w-9 animate-spin rounded-full border-2 border-white/20 border-t-white/80" />
-          <p className="font-ui text-[13px] text-white/55">Joining the classroom…</p>
+          <p className="font-ui text-[13px] text-white/55">Checking with your teacher…</p>
         </div>
       </div>
     )
   }
 
-  if (!joined) {
-    return <StudentPrejoin session={session} onJoin={() => setJoined(true)} onBack={() => navigate('/dashboard')} />
+  if (!session) {
+    return (
+      <StudentWaitingGate
+        gate={gate}
+        requesting={requesting}
+        onRequest={() => void requestAccess()}
+        onEnter={enterClassroom}
+        onBack={() => navigate('/dashboard')}
+      />
+    )
   }
 
   return (
@@ -139,7 +205,7 @@ export default function StudentLiveRoom() {
         setDeviceIssue(describeMediaDeviceFailure(failure, mediaKindToIssueKind(kind)))
       }
       onError={(error) => setConnectionError(error.message)}
-      onDisconnected={(reason) => setLeaveReason((reason as DisconnectReason | undefined) ?? -1)}
+      onDisconnected={(reason) => setLeaveReason(reason ?? -1)}
       className="min-h-[100dvh]"
     >
       <RoomAudioRenderer />
@@ -153,53 +219,130 @@ export default function StudentLiveRoom() {
   )
 }
 
-function StudentPrejoin({
-  session,
-  onJoin,
+function StudentWaitingGate({
+  gate,
+  requesting,
+  onRequest,
+  onEnter,
   onBack,
 }: {
-  session: LiveTokenResponse
-  onJoin: () => void
+  gate: JoinStatusResponse
+  requesting: boolean
+  onRequest: () => void
+  onEnter: () => void
   onBack: () => void
 }) {
+  const teacherName = gate.teacherName || 'your teacher'
+  const approved = gate.status === 'approved'
+  const canEnter = approved && Boolean(gate.token) && gate.teacherPresent
+  const canRequest = gate.status === 'none' || gate.status === 'expired' || gate.status === 'declined'
+
+  const title =
+    gate.status === 'pending'
+      ? `Waiting for ${teacherName}`
+      : approved
+        ? canEnter
+          ? 'You’re approved'
+          : 'Waiting for the teacher'
+        : gate.status === 'declined'
+          ? 'Request declined'
+          : gate.status === 'expired'
+            ? 'Request expired'
+            : 'Ask to join this class'
+
+  const body =
+    gate.status === 'pending'
+      ? 'Your request has been sent. The teacher must accept you before you can enter the classroom.'
+      : approved
+        ? canEnter
+          ? 'Your teacher accepted you. Enter the classroom when you’re ready.'
+          : `${teacherName} accepted you, but hasn’t joined the classroom yet. This page will update automatically when they do.`
+        : gate.status === 'declined'
+          ? `${teacherName} declined this request. You can ask again if you think this was a mistake.`
+          : gate.status === 'expired'
+            ? 'Your request expired before the teacher could respond. Ask to join again.'
+            : 'Send a request to your teacher. You’ll wait here until they accept you.'
+
+  const icon =
+    gate.status === 'pending' ? (
+      <Clock size={24} />
+    ) : approved ? (
+      <CheckCircle2 size={24} />
+    ) : gate.status === 'declined' ? (
+      <Lock size={24} />
+    ) : (
+      <Radio size={24} />
+    )
+
   return (
     <div className="relative flex min-h-[100dvh] items-center justify-center overflow-hidden bg-[#0b0908] p-5 text-white">
       <div className="pointer-events-none absolute -top-40 left-1/2 h-[520px] w-[520px] -translate-x-1/2 rounded-full bg-[#8a6242]/20 blur-3xl" />
       <div className="relative w-full max-w-sm rounded-2xl border border-white/10 bg-white/[0.04] p-6 shadow-2xl backdrop-blur">
         <div className="flex flex-col items-center text-center">
           <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/10 bg-[#8a6242]/20 text-[#e3b98f]">
-            <Video size={24} />
+            {icon}
           </span>
           <p className="font-ui mt-4 text-[11px] font-bold tracking-[0.12em] text-white/35 uppercase">
             Live class
           </p>
-          <h1 className="mt-1 text-[24px] font-semibold">{session.teacherName}</h1>
-          <p className="font-ui mt-1 text-[12px] text-white/40">You’re joining as a student</p>
+          <h1 className="mt-1 text-[23px] leading-tight font-semibold">{title}</h1>
+          <p className="font-ui mt-2 text-[12.5px] leading-relaxed text-white/45">{body}</p>
         </div>
 
-        <div className="mt-5 flex items-start gap-2.5 rounded-xl border border-emerald-400/20 bg-emerald-400/5 p-3.5">
-          <ShieldCheck size={16} className="mt-0.5 shrink-0 text-emerald-300" />
-          <p className="font-ui text-[11.5px] leading-relaxed text-emerald-100/70">
-            Your teacher can see your name. Other students cannot see you, your name, or how many people are
-            in the class.
+        <div
+          className={cn(
+            'font-ui mt-5 flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-[11.5px] font-semibold',
+            gate.teacherPresent
+              ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-200'
+              : 'border-amber-400/25 bg-amber-400/10 text-amber-100',
+          )}
+        >
+          <span
+            className={cn(
+              'h-1.5 w-1.5 rounded-full',
+              gate.teacherPresent ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse',
+            )}
+          />
+          {gate.teacherPresent ? 'Teacher is in the classroom' : 'Teacher hasn’t joined yet'}
+        </div>
+
+        {gate.status === 'pending' && (
+          <div className="font-ui mt-4 flex items-center justify-center gap-2 text-[11.5px] text-white/40">
+            <span className="h-3.5 w-3.5 animate-spin rounded-full border border-white/20 border-t-white/70" />
+            Waiting for teacher approval…
+          </div>
+        )}
+
+        {approved && (
+          <button
+            type="button"
+            onClick={onEnter}
+            disabled={!canEnter}
+            className="font-ui mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#d4a27a] py-3 text-[13.5px] font-bold text-[#1b120c] transition-colors hover:bg-[#e3b98f] disabled:cursor-wait disabled:opacity-50"
+          >
+            <Video size={16} /> {canEnter ? 'Enter classroom' : 'Waiting for teacher to join…'}
+          </button>
+        )}
+
+        {canRequest && (
+          <button
+            type="button"
+            onClick={onRequest}
+            disabled={requesting}
+            className="font-ui mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#d4a27a] py-3 text-[13.5px] font-bold text-[#1b120c] transition-colors hover:bg-[#e3b98f] disabled:opacity-60"
+          >
+            <Radio size={16} /> {requesting ? 'Sending request…' : 'Ask to join'}
+          </button>
+        )}
+
+        <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-white/10 bg-black/20 p-3.5">
+          <ShieldCheck size={15} className="mt-0.5 shrink-0 text-emerald-300" />
+          <p className="font-ui text-[11px] leading-relaxed text-white/40">
+            Your teacher can see your name. Other students cannot see you, your name, or how many
+            people are in the class.
           </p>
         </div>
 
-        <div className="mt-3 space-y-1.5 rounded-xl border border-white/10 bg-black/20 p-3.5">
-          <p className="font-ui text-[10.5px] text-white/30">Room</p>
-          <p className="font-mono text-[10.5px] break-all text-white/60">{session.roomName}</p>
-        </div>
-
-        <button
-          type="button"
-          onClick={onJoin}
-          className="font-ui mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#d4a27a] py-3 text-[13.5px] font-bold text-[#1b120c] transition-colors hover:bg-[#e3b98f]"
-        >
-          <Radio size={16} /> Join class
-        </button>
-        <p className="font-ui mt-3 text-center text-[10.5px] leading-relaxed text-white/30">
-          You join muted with your camera off. Raise your hand if your teacher invites you to speak.
-        </p>
         <button
           type="button"
           onClick={onBack}
@@ -225,7 +368,13 @@ function StudentRoomInner({
 }) {
   const room = useRoomContext()
   const connectionState = useConnectionState()
-  const permissions = useLocalParticipantPermissions()
+  const { localParticipant } = useLocalParticipant()
+  const remoteParticipants = useRemoteParticipants({
+    updateOnlyOn: [RoomEvent.ParticipantConnected, RoomEvent.ParticipantDisconnected],
+  })
+  const teacherPresent = remoteParticipants.some(
+    (participant) => participant.identity === session.teacherIdentity,
+  )
   const { canPlayAudio, startAudio } = useAudioPlayback()
   const tracks = useTracks([Track.Source.ScreenShare, Track.Source.Camera], {
     room,
@@ -240,6 +389,7 @@ function StudentRoomInner({
   const [handError, setHandError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [invited, setInvited] = useState(false)
+  const [micAllowedByMetadata, setMicAllowedByMetadata] = useState(false)
   const [speaker, setSpeaker] = useState<SpeakerTokenResponse | null>(null)
   const [speakerWanted, setSpeakerWanted] = useState(false)
   const [speakerMicOn, setSpeakerMicOn] = useState(false)
@@ -249,15 +399,39 @@ function StudentRoomInner({
   const teacherTracks = tracks.filter(
     (track) => track.participant.identity === session.teacherIdentity,
   )
-  const screenTrack = teacherTracks.find((track) => track.source === Track.Source.ScreenShare)
+  // The iPad fallback arrives as a separate RTMP ingress participant.
+  const ingressTrack = tracks.find(
+    (track) =>
+      track.participant.identity !== session.teacherIdentity &&
+      isTeacherScreenParticipant(track.participant),
+  )
+  const screenTrack =
+    teacherTracks.find((track) => track.source === Track.Source.ScreenShare) ?? ingressTrack
   const cameraTrack = teacherTracks.find((track) => track.source === Track.Source.Camera)
   const stageTrack: TrackReference | null = screenTrack ?? cameraTrack ?? null
 
-  const micAllowedByServer =
-    !!permissions?.canPublish &&
-    (permissions.canPublishSources.length === 0 ||
-      permissions.canPublishSources.some((source) => Number(source) === 2))
-  const canSpeak = micAllowedByServer || invited
+  // The main room never grants publish rights. Approval is carried in the
+  // hidden participant's server-updated metadata and a private control packet.
+  useEffect(() => {
+    const readMetadata = (metadata: string | undefined, participant: Participant) => {
+      if (participant.identity !== localParticipant.identity) return
+      try {
+        const parsed = JSON.parse(metadata || localParticipant.metadata || '{}') as {
+          micAllowed?: boolean
+        }
+        setMicAllowedByMetadata(parsed.micAllowed === true)
+      } catch {
+        setMicAllowedByMetadata(false)
+      }
+    }
+    readMetadata(localParticipant.metadata ?? '', localParticipant)
+    room.on(RoomEvent.ParticipantMetadataChanged, readMetadata)
+    return () => {
+      room.off(RoomEvent.ParticipantMetadataChanged, readMetadata)
+    }
+  }, [localParticipant, room])
+
+  const canSpeak = micAllowedByMetadata || invited
 
   // Revoking the grant must tear down the side-room microphone immediately.
   useEffect(() => {
@@ -349,10 +523,17 @@ function StudentRoomInner({
   return (
     <div className="flex h-[100dvh] flex-col bg-[#0b0908] text-white">
       <header className="flex h-14 shrink-0 items-center gap-2.5 border-b border-white/10 px-3 sm:px-5">
-        <span className="flex h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+        <span
+          className={cn(
+            'flex h-2 w-2 shrink-0 rounded-full',
+            teacherPresent ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse',
+          )}
+        />
         <div className="min-w-0">
           <p className="font-ui truncate text-[12.5px] font-semibold">{session.teacherName}</p>
-          <p className="font-ui truncate text-[10.5px] text-white/35">Live class</p>
+          <p className="font-ui truncate text-[10.5px] text-white/35">
+            {teacherPresent ? 'Teacher in class' : 'Waiting for teacher'}
+          </p>
         </div>
         <div className="mx-1 hidden h-5 w-px bg-white/10 sm:block" />
         <span className="font-mono hidden text-[12px] tabular-nums text-white/55 sm:inline">{elapsed}</span>
@@ -369,6 +550,13 @@ function StudentRoomInner({
           </button>
         </div>
       </header>
+
+      {!teacherPresent && (
+        <div className="font-ui flex shrink-0 items-center justify-center gap-2 border-b border-amber-400/15 bg-amber-400/10 px-3 py-2 text-[11.5px] font-semibold text-amber-100">
+          <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+          Your teacher has left the classroom. Waiting for them to return…
+        </div>
+      )}
 
       <main className="flex min-h-0 flex-1 flex-col p-2.5 sm:p-4" ref={stageRef}>
         {(deviceIssue || connectionError || handError) && (
@@ -409,6 +597,7 @@ function StudentRoomInner({
                 : 'You can still hear your teacher. Video or screen share will appear here automatically.'
             }
             fit={screenTrack ? 'contain' : 'cover'}
+            screen={Boolean(screenTrack)}
             className="h-full min-h-[240px]"
           >
             {screenTrack && (

@@ -11,10 +11,11 @@ import {
   useTracks,
   VideoTrack,
 } from '@livekit/components-react'
-import { RoomEvent, Track, type DisconnectReason } from 'livekit-client'
+import { RoomEvent, Track } from 'livekit-client'
 import {
   AlertTriangle,
   Check,
+  Clock,
   Copy,
   Crown,
   Hand,
@@ -26,6 +27,7 @@ import {
   PhoneOff,
   RefreshCw,
   ShieldCheck,
+  Tablet,
   Users,
   Video,
   VideoOff,
@@ -33,14 +35,20 @@ import {
   X,
 } from 'lucide-react'
 import {
+  createScreenIngress,
   endLiveClass,
   getLiveToken,
+  acceptWaitingStudent,
+  declineWaitingStudent,
   listAttendees,
   muteStudent,
   setStudentMicPermission,
+  stopScreenIngress,
   studentClassLink,
   type LiveAttendee,
   type LiveTokenResponse,
+  type ScreenIngress,
+  type WaitingStudent,
 } from '../../lib/livekitApi'
 import {
   describeDeviceError,
@@ -48,6 +56,7 @@ import {
   mediaKindToIssueKind,
   type DeviceIssue,
 } from '../../lib/livekitErrors'
+import { canUseNativeScreenShare, isTeacherScreenParticipant } from '../../lib/livekitHelpers'
 import { useSessionTimer } from '../../lib/useSessionTimer'
 import { useToastStore } from '../../store/toastStore'
 import { cn } from '../../lib/cn'
@@ -331,15 +340,24 @@ function TeacherRoomInner({
   const [endOpen, setEndOpen] = useState(false)
   const [ending, setEnding] = useState(false)
   const [endError, setEndError] = useState<string | null>(null)
+  const [ipadShareOpen, setIpadShareOpen] = useState(false)
+  const [ingress, setIngress] = useState<ScreenIngress | null>(null)
+  const [ingressLoading, setIngressLoading] = useState(false)
+  const [ingressError, setIngressError] = useState<string | null>(null)
+  const [copiedIngressField, setCopiedIngressField] = useState<'url' | 'key' | null>(null)
 
   const localTracks = tracks.filter((track) => track.participant.isLocal)
   const screenTrack = isScreenShareEnabled
     ? localTracks.find((track) => track.source === Track.Source.ScreenShare)
     : undefined
+  const ingressTrack = tracks.find(
+    (track) => !track.participant.isLocal && isTeacherScreenParticipant(track.participant),
+  )
   const cameraTrack = isCameraEnabled
     ? localTracks.find((track) => track.source === Track.Source.Camera)
     : undefined
-  const stageTrack = screenTrack ?? cameraTrack ?? null
+  const stageTrack = screenTrack ?? ingressTrack ?? cameraTrack ?? null
+  const isScreenLive = Boolean(screenTrack || ingressTrack)
 
   const attendees = useTeacherAttendees()
 
@@ -371,9 +389,46 @@ function TeacherRoomInner({
     }
   }
 
+  const openIpadShare = async () => {
+    setIpadShareOpen(true)
+    setIngressError(null)
+    if (ingress) return
+    setIngressLoading(true)
+    try {
+      setIngress(await createScreenIngress())
+    } catch (error) {
+      setIngressError(
+        error instanceof Error
+          ? error.message
+          : 'Could not create the iPad screen-share bridge. Is Ingress enabled on your LiveKit project?',
+      )
+    } finally {
+      setIngressLoading(false)
+    }
+  }
+
+  const stopIpadShare = async () => {
+    setIngressLoading(true)
+    setIngressError(null)
+    try {
+      await stopScreenIngress()
+      setIngress(null)
+      setIpadShareOpen(false)
+      setNotice('iPad screen share stopped.')
+    } catch (error) {
+      setIngressError(error instanceof Error ? error.message : 'Could not stop the iPad screen share.')
+    } finally {
+      setIngressLoading(false)
+    }
+  }
+
   const toggleScreen = async () => {
     setDeviceIssue(null)
     setNotice(null)
+    if (!canUseNativeScreenShare()) {
+      void openIpadShare()
+      return
+    }
     try {
       await localParticipant.setScreenShareEnabled(!isScreenShareEnabled, { audio: true })
     } catch (error) {
@@ -382,7 +437,23 @@ function TeacherRoomInner({
         setNotice('Screen share was canceled. Choose a screen, window, or tab to broadcast.')
         return
       }
+      if (name === 'NotSupportedError' || name === 'DeviceUnsupportedError') {
+        void openIpadShare()
+        return
+      }
       setDeviceIssue(describeDeviceError(error, 'screen'))
+    }
+  }
+
+  const copyIngressValue = async (field: 'url' | 'key') => {
+    if (!ingress) return
+    const value = field === 'url' ? ingress.url : ingress.streamKey
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopiedIngressField(field)
+      window.setTimeout(() => setCopiedIngressField(null), 1800)
+    } catch {
+      setIngressError('Could not copy. Select the text manually and copy it.')
     }
   }
 
@@ -499,10 +570,11 @@ function TeacherRoomInner({
               trackRef={stageTrack}
               title={isCameraEnabled ? 'Camera starting…' : 'You are not on camera'}
               hint="Turn on your camera or share your screen from the toolbar below. Students only see this stage."
-              fit={screenTrack ? 'contain' : 'cover'}
+              fit={isScreenLive ? 'contain' : 'cover'}
+              screen={isScreenLive}
               className="h-full min-h-[240px]"
             >
-              {screenTrack && cameraTrack && (
+              {isScreenLive && cameraTrack && (
                 <div className="absolute right-3 bottom-3 w-28 overflow-hidden rounded-xl border border-white/20 bg-black shadow-xl sm:w-40">
                   <VideoTrack trackRef={cameraTrack} className="aspect-video h-full w-full object-cover" />
                 </div>
@@ -515,9 +587,9 @@ function TeacherRoomInner({
                   <MicOff size={11} /> Mic off
                 </span>
               )}
-              {isScreenShareEnabled && (
+              {isScreenLive && (
                 <span className="font-ui inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-2.5 py-1 text-[10.5px] font-semibold text-white/80 backdrop-blur">
-                  <MonitorUp size={11} /> Screen live
+                  <MonitorUp size={11} /> {ingressTrack ? 'iPad screen live' : 'Screen live'}
                 </span>
               )}
             </div>
@@ -526,12 +598,14 @@ function TeacherRoomInner({
           <TeacherToolbar
             micOn={isMicrophoneEnabled}
             cameraOn={isCameraEnabled}
-            screenOn={isScreenShareEnabled}
+            screenOn={isScreenLive}
             attendeeCount={attendees.data?.attendees.length ?? 0}
+            waitingCount={attendees.waitingCount}
             handCount={attendees.handCount}
             onMic={() => void toggleMic()}
             onCamera={() => void toggleCamera()}
-            onScreen={() => void toggleScreen()}
+            onScreen={() => (ingressTrack ? void stopIpadShare() : void toggleScreen())}
+            onIpadShare={() => void openIpadShare()}
             onAttendees={() => setDrawerOpen((value) => !value)}
             onFullscreen={() => void toggleFullscreen()}
           />
@@ -541,6 +615,7 @@ function TeacherRoomInner({
           open={drawerOpen}
           onClose={() => setDrawerOpen(false)}
           attendees={attendees.data?.attendees ?? []}
+          waiting={attendees.data?.waiting ?? []}
           loading={attendees.loading}
           error={attendees.error}
           busyIdentity={attendees.busyIdentity}
@@ -548,6 +623,8 @@ function TeacherRoomInner({
           onGrant={(attendee) => void attendees.grantMic(attendee)}
           onRevoke={(attendee) => void attendees.revokeMic(attendee)}
           onMute={(attendee) => void attendees.mute(attendee)}
+          onAcceptWaiting={(student) => void attendees.acceptWaiting(student)}
+          onDeclineWaiting={(student) => void attendees.declineWaiting(student)}
         />
       </div>
 
@@ -587,6 +664,134 @@ function TeacherRoomInner({
           </div>
         </div>
       )}
+
+      {ipadShareOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/10 bg-[#17120f] p-5 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#d4a27a]/15 text-[#e3b98f]">
+                <MonitorUp size={19} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-[18px] font-semibold text-white">Share your iPad screen</h2>
+                <p className="font-ui mt-1 text-[11.5px] leading-relaxed text-white/45">
+                  Safari on iPadOS does not provide browser screen capture. Use an RTMP broadcaster
+                  with ReplayKit screen capture and send it into this classroom.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIpadShareOpen(false)}
+                aria-label="Close iPad screen share"
+                className="rounded-lg p-1.5 text-white/35 transition-colors hover:bg-white/5 hover:text-white/70"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            {ingressError && (
+              <div className="font-ui mt-4 flex items-start gap-2 rounded-xl border border-red-400/25 bg-red-400/10 p-3 text-[11.5px] leading-relaxed text-red-100">
+                <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                <span>{ingressError}</span>
+              </div>
+            )}
+
+            {ingressLoading && !ingress ? (
+              <div className="flex flex-col items-center gap-2 py-10">
+                <span className="h-7 w-7 animate-spin rounded-full border-2 border-white/15 border-t-white/70" />
+                <p className="font-ui text-[11.5px] text-white/40">Creating RTMP details…</p>
+              </div>
+            ) : ingress ? (
+              <>
+                <div className="mt-4 space-y-3">
+                  <div>
+                    <p className="font-ui mb-1 text-[10px] font-bold tracking-[0.08em] text-white/35 uppercase">
+                      RTMP server URL
+                    </p>
+                    <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-black/25 p-2.5">
+                      <code className="min-w-0 flex-1 break-all font-mono text-[10.5px] text-white/70">
+                        {ingress.url}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => void copyIngressValue('url')}
+                        aria-label="Copy RTMP URL"
+                        className="shrink-0 rounded-lg p-1.5 text-white/40 transition-colors hover:bg-white/5 hover:text-white/80"
+                      >
+                        {copiedIngressField === 'url' ? <Check size={13} /> : <Copy size={13} />}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <p className="font-ui mb-1 text-[10px] font-bold tracking-[0.08em] text-white/35 uppercase">
+                      Stream key
+                    </p>
+                    <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-black/25 p-2.5">
+                      <code className="min-w-0 flex-1 break-all font-mono text-[10.5px] text-white/70">
+                        {ingress.streamKey}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => void copyIngressValue('key')}
+                        aria-label="Copy stream key"
+                        className="shrink-0 rounded-lg p-1.5 text-white/40 transition-colors hover:bg-white/5 hover:text-white/80"
+                      >
+                        {copiedIngressField === 'key' ? <Check size={13} /> : <Copy size={13} />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  className={cn(
+                    'font-ui mt-3 flex items-center gap-2 rounded-xl border px-3 py-2.5 text-[11px] font-semibold',
+                    ingressTrack
+                      ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-200'
+                      : 'border-amber-400/25 bg-amber-400/10 text-amber-100',
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'h-1.5 w-1.5 rounded-full',
+                      ingressTrack ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse',
+                    )}
+                  />
+                  {ingressTrack ? 'Screen feed is live' : 'Waiting for the broadcaster to start'}
+                </div>
+
+                <ol className="font-ui mt-4 list-decimal space-y-1.5 pl-4 text-[11.5px] leading-relaxed text-white/55">
+                  <li>Install Larix Broadcaster (or another RTMP app with ReplayKit screen capture) on the iPad.</li>
+                  <li>Create an RTMP connection using the URL and stream key above.</li>
+                  <li>Start the broadcast from Control Center, then return to this classroom tab.</li>
+                  <li>Keep this tab open. The screen appears on the teacher stage automatically.</li>
+                </ol>
+                <p className="font-ui mt-3 rounded-lg border border-white/10 bg-black/20 px-3 py-2 text-[10.5px] leading-relaxed text-white/35">
+                  The stream key is a secret. Do not share it. For a browser-only screen share without
+                  installing an app, use a desktop or laptop.
+                </p>
+
+                <div className="mt-4 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void stopIpadShare()}
+                    disabled={ingressLoading}
+                    className="font-ui flex-1 rounded-xl border border-red-400/25 bg-red-400/10 py-2.5 text-[12px] font-semibold text-red-200 transition-colors hover:bg-red-400/15 disabled:opacity-50"
+                  >
+                    {ingressLoading ? 'Stopping…' : 'Stop iPad share'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIpadShareOpen(false)}
+                    className="font-ui flex-1 rounded-xl border border-white/15 py-2.5 text-[12px] font-semibold text-white/70 transition-colors hover:bg-white/5"
+                  >
+                    Close
+                  </button>
+                </div>
+              </>
+            ) : null}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -596,10 +801,12 @@ function TeacherToolbar({
   cameraOn,
   screenOn,
   attendeeCount,
+  waitingCount,
   handCount,
   onMic,
   onCamera,
   onScreen,
+  onIpadShare,
   onAttendees,
   onFullscreen,
 }: {
@@ -607,10 +814,12 @@ function TeacherToolbar({
   cameraOn: boolean
   screenOn: boolean
   attendeeCount: number
+  waitingCount: number
   handCount: number
   onMic: () => void
   onCamera: () => void
   onScreen: () => void
+  onIpadShare: () => void
   onAttendees: () => void
   onFullscreen: () => void
 }) {
@@ -637,12 +846,17 @@ function TeacherToolbar({
         onClick={onScreen}
         accent
       />
+      <ControlButton
+        label="iPad / RTMP screen share"
+        icon={<Tablet size={18} />}
+        onClick={onIpadShare}
+      />
       <span className="mx-1 h-7 w-px bg-white/10" />
       <ControlButton
         label="Show attendees"
         icon={<Users size={18} />}
-        badge={attendeeCount > 0 ? attendeeCount : undefined}
-        pulse={handCount > 0}
+        badge={attendeeCount + waitingCount > 0 ? attendeeCount + waitingCount : undefined}
+        pulse={handCount > 0 || waitingCount > 0}
         onClick={onAttendees}
       />
       <ControlButton label="Fullscreen" icon={<Maximize size={18} />} onClick={onFullscreen} />
@@ -708,6 +922,7 @@ function AttendeesDrawer({
   open,
   onClose,
   attendees,
+  waiting,
   loading,
   error,
   busyIdentity,
@@ -715,10 +930,13 @@ function AttendeesDrawer({
   onGrant,
   onRevoke,
   onMute,
+  onAcceptWaiting,
+  onDeclineWaiting,
 }: {
   open: boolean
   onClose: () => void
   attendees: LiveAttendee[]
+  waiting: WaitingStudent[]
   loading: boolean
   error: string | null
   busyIdentity: string | null
@@ -726,6 +944,8 @@ function AttendeesDrawer({
   onGrant: (attendee: LiveAttendee) => void
   onRevoke: (attendee: LiveAttendee) => void
   onMute: (attendee: LiveAttendee) => void
+  onAcceptWaiting: (student: WaitingStudent) => void
+  onDeclineWaiting: (student: WaitingStudent) => void
 }) {
   if (!open) return null
 
@@ -746,6 +966,11 @@ function AttendeesDrawer({
           <span className="font-ui rounded-full bg-white/10 px-2 py-0.5 text-[10.5px] font-bold text-white/65">
             {attendees.length}
           </span>
+          {waiting.length > 0 && (
+            <span className="font-ui rounded-full bg-amber-400/15 px-2 py-0.5 text-[10.5px] font-bold text-amber-200">
+              {waiting.length} waiting
+            </span>
+          )}
           <button
             type="button"
             onClick={onRefresh}
@@ -778,6 +1003,53 @@ function AttendeesDrawer({
         )}
 
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
+          {waiting.length > 0 && (
+            <div className="mb-2 rounded-xl border border-amber-400/20 bg-amber-400/[0.05] p-2.5">
+              <div className="mb-2 flex items-center gap-1.5 px-0.5">
+                <Clock size={12} className="text-amber-300" />
+                <p className="font-ui text-[10.5px] font-bold tracking-[0.08em] text-amber-200 uppercase">
+                  Waiting room
+                </p>
+              </div>
+              <ul className="space-y-1.5">
+                {waiting.map((student) => (
+                  <li
+                    key={student.identity}
+                    className="flex items-center gap-2 rounded-lg border border-white/10 bg-black/20 p-2"
+                  >
+                    <span className="font-ui flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-white/10 text-[10px] font-bold text-white/70">
+                      {initials(student.name)}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-ui truncate text-[11.5px] font-semibold text-white/85">
+                        {student.name}
+                      </p>
+                      <p className="font-ui text-[9.5px] text-white/35">
+                        asked {new Date(student.requestedAt).toLocaleTimeString()}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busyIdentity === student.identity}
+                      onClick={() => onAcceptWaiting(student)}
+                      className="font-ui rounded-md bg-emerald-400 px-2 py-1 text-[9.5px] font-bold text-emerald-950 transition-colors hover:bg-emerald-300 disabled:opacity-50"
+                    >
+                      Accept
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyIdentity === student.identity}
+                      onClick={() => onDeclineWaiting(student)}
+                      className="font-ui rounded-md border border-white/15 px-2 py-1 text-[9.5px] font-semibold text-white/55 transition-colors hover:bg-white/5 disabled:opacity-50"
+                    >
+                      Decline
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {attendees.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center px-6 text-center">
               <span className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-white/10 bg-white/5 text-white/30">
@@ -923,13 +1195,17 @@ function AttendeeRow({
 
 function useTeacherAttendees() {
   const push = useToastStore((s) => s.push)
-  const [data, setData] = useState<{ roomName: string; attendees: LiveAttendee[]; serverTime: number } | null>(
-    null,
-  )
+  const [data, setData] = useState<{
+    roomName: string
+    attendees: LiveAttendee[]
+    waiting: WaitingStudent[]
+    serverTime: number
+  } | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [busyIdentity, setBusyIdentity] = useState<string | null>(null)
   const raisedRef = useRef<Set<string>>(new Set())
+  const waitingRef = useRef<Set<string>>(new Set())
   const initializedRef = useRef(false)
 
   const refresh = useCallback(
@@ -940,14 +1216,21 @@ function useTeacherAttendees() {
         const raised = new Set(
           response.attendees.filter((attendee) => attendee.handRaised).map((attendee) => attendee.identity),
         )
+        const waiting = new Set((response.waiting ?? []).map((student) => student.identity))
         if (initializedRef.current) {
           for (const attendee of response.attendees) {
             if (attendee.handRaised && !raisedRef.current.has(attendee.identity)) {
               push(`${attendee.name} raised their hand`)
             }
           }
+          for (const student of response.waiting ?? []) {
+            if (!waitingRef.current.has(student.identity)) {
+              push(`${student.name} is waiting to join the class`)
+            }
+          }
         }
         raisedRef.current = raised
+        waitingRef.current = waiting
         initializedRef.current = true
         setData(response)
         setError(null)
@@ -1027,6 +1310,26 @@ function useTeacherAttendees() {
     [runAction],
   )
 
+  const acceptWaiting = useCallback(
+    (student: WaitingStudent) =>
+      runAction(
+        student.identity,
+        () => acceptWaitingStudent(student.identity),
+        `${student.name} was admitted to the class.`,
+      ),
+    [runAction],
+  )
+
+  const declineWaiting = useCallback(
+    (student: WaitingStudent) =>
+      runAction(
+        student.identity,
+        () => declineWaitingStudent(student.identity),
+        `${student.name}'s request was declined.`,
+      ),
+    [runAction],
+  )
+
   return {
     data,
     loading,
@@ -1036,7 +1339,10 @@ function useTeacherAttendees() {
     grantMic,
     revokeMic,
     mute,
+    acceptWaiting,
+    declineWaiting,
     handCount: data?.attendees.filter((attendee) => attendee.handRaised).length ?? 0,
+    waitingCount: data?.waiting.length ?? 0,
   }
 }
 

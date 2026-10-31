@@ -79,10 +79,38 @@ export interface LiveAttendee {
   lastSeen: number
 }
 
+export interface WaitingStudent {
+  identity: string
+  name: string
+  alias: string
+  requestedAt: number
+}
+
 export interface AttendeesResponse {
   roomName: string
   attendees: LiveAttendee[]
+  waiting: WaitingStudent[]
   serverTime: number
+}
+
+export type JoinRequestStatus = 'pending' | 'approved' | 'declined' | 'expired' | 'none'
+
+export interface JoinRequestResponse {
+  status: JoinRequestStatus
+  teacherPresent: boolean
+  roomName: string
+  teacherName?: string
+  requestedAt?: number
+}
+
+export interface JoinStatusResponse extends JoinRequestResponse {
+  token?: string
+  wsUrl?: string
+  identity?: string
+  teacherIdentity?: string
+  teacherName?: string
+  speakerRoomName?: string
+  expiresIn?: number
 }
 
 export function getLiveToken(input: {
@@ -97,6 +125,54 @@ export function getLiveToken(input: {
 
 export function listAttendees(): Promise<AttendeesResponse> {
   return livekitRequest<AttendeesResponse>('/participants', { method: 'GET' })
+}
+
+/** Ask the teacher to admit this student into the live room. */
+export function requestJoin(roomName: string): Promise<JoinRequestResponse> {
+  return livekitRequest<JoinRequestResponse>('/join-request', {
+    method: 'POST',
+    body: JSON.stringify({ roomName }),
+  })
+}
+
+/** Poll the waiting room. An approved request returns a LiveKit token once the teacher is present. */
+export function getJoinStatus(roomName: string): Promise<JoinStatusResponse> {
+  return livekitRequest<JoinStatusResponse>(
+    `/join-status?roomName=${encodeURIComponent(roomName)}`,
+    { method: 'GET' },
+  )
+}
+
+export interface ScreenIngress {
+  ok: boolean
+  ingressId: string
+  url: string
+  streamKey: string
+  participantIdentity: string
+  roomName: string
+}
+
+/** Create/reuse an RTMP ingress for an iPad screen broadcaster. */
+export function createScreenIngress(): Promise<ScreenIngress> {
+  return livekitRequest<ScreenIngress>('/ingress', { method: 'POST' })
+}
+
+export function stopScreenIngress(): Promise<{ ok: boolean }> {
+  return livekitRequest<{ ok: boolean }>('/ingress/stop', { method: 'POST' })
+}
+
+export function acceptWaitingStudent(identity: string): Promise<{ ok: boolean }> {
+  return livekitRequest<{ ok: boolean }>('/waiting/accept', {
+    method: 'POST',
+    body: JSON.stringify({ identity }),
+  })
+}
+
+export function declineWaitingStudent(identity: string): Promise<{ ok: boolean }> {
+  return livekitRequest<{ ok: boolean }>('/waiting/decline', {
+    method: 'POST',
+    body: JSON.stringify({ identity }),
+  })
 }
 
 /** Fetch a short-lived token for the private speaker side room. */

@@ -257,15 +257,16 @@ function attendeeFromParticipant(participant, now, speaking = false) {
   }
 }
 
-async function setMicPermission(roomName, identity, allowed) {
+async function revokeMicPublish(roomName, identity) {
   await roomClient.updateParticipant(roomName, identity, {
-    // Permissions are replaced atomically. `hidden: true` must be present in
-    // every update or the student becomes visible to the rest of the room.
+    // The audience room is subscribe-only at all times. Permissions are
+    // replaced atomically; `hidden: true` must be present in every update or
+    // the student becomes visible to the rest of the room.
     permission: {
       canSubscribe: true,
-      canPublish: allowed,
+      canPublish: false,
       canPublishData: false,
-      canPublishSources: allowed ? [TrackSource.MICROPHONE] : [],
+      canPublishSources: [],
       hidden: true,
     },
   })
@@ -528,7 +529,7 @@ app.post('/api/livekit/participants/mute', requireSession, actionLimiter, async 
 
   const participant = await roomClient.getParticipant(teacher.roomName, identity)
   const mutedTracks = await muteMicTracks(teacher.roomName, participant)
-  await setMicPermission(teacher.roomName, identity, false)
+  await revokeMicPublish(teacher.roomName, identity)
   await removeSpeakerParticipant(teacher.teacherId, identity)
   await updateMetadata(teacher.roomName, identity, participant.metadata, {
     micAllowed: false,
@@ -573,7 +574,8 @@ app.post('/api/livekit/participants/permission', requireSession, actionLimiter, 
     }
   }
 
-  await setMicPermission(teacher.roomName, identity, allowMic)
+  // The audience room stays subscribe-only in both directions of the grant.
+  await revokeMicPublish(teacher.roomName, identity)
   if (!allowMic) {
     await muteMicTracks(teacher.roomName, participant)
     await removeSpeakerParticipant(teacher.teacherId, identity)

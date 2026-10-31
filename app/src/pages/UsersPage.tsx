@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api } from '../lib/api'
 import { useToastStore } from '../store/toastStore'
-import type { UserRow, Announcement } from '../lib/types'
+import type { UserRow, Announcement, AdminCourse, AdminTeacher } from '../lib/types'
 import Splash from '../components/Splash'
 import TeacherDrawer from '../components/TeacherDrawer'
 import {
@@ -15,6 +15,9 @@ import {
   Image as ImageIcon,
   Loader2,
   ExternalLink,
+  BookOpen,
+  GraduationCap,
+  Search,
 } from 'lucide-react'
 import { cn } from '../lib/cn'
 
@@ -22,7 +25,7 @@ type Role = 'student' | 'teacher' | 'therapist'
 
 export default function UsersPage() {
   const push = useToastStore((s) => s.push)
-  const [activeTab, setActiveTab] = useState<'users' | 'broadcast'>('users')
+  const [activeTab, setActiveTab] = useState<'users' | 'courses' | 'broadcast'>('users')
   const [users, setUsers] = useState<UserRow[] | null>(null)
   const [grantEmail, setGrantEmail] = useState('')
   const [grantRole, setGrantRole] = useState<Role>('teacher')
@@ -30,6 +33,14 @@ export default function UsersPage() {
   const [banFor, setBanFor] = useState<string | null>(null)
   const [banReason, setBanReason] = useState('')
   const [drawerTeacherId, setDrawerTeacherId] = useState<number | null>(null)
+
+  // Course assignment state
+  const [courses, setCourses] = useState<AdminCourse[] | null>(null)
+  const [teachers, setTeachers] = useState<AdminTeacher[]>([])
+  const [courseQuery, setCourseQuery] = useState('')
+  const [selectedCourses, setSelectedCourses] = useState<Set<number>>(new Set())
+  const [bulkTeacherId, setBulkTeacherId] = useState('')
+  const [courseBusy, setCourseBusy] = useState(false)
 
   // Broadcast state
   const [subscribersCount, setSubscribersCount] = useState<number | null>(null)
@@ -55,7 +66,88 @@ export default function UsersPage() {
       .catch(() => {})
   }
 
-  useEffect(reload, [])
+  const loadCourseData = () =>
+    Promise.all([
+      api<AdminCourse[]>('/api/admin/courses'),
+      api<AdminTeacher[]>('/api/admin/teachers'),
+    ])
+      .then(([courseRows, teacherRows]) => {
+        setCourses(courseRows)
+        setTeachers(teacherRows)
+      })
+      .catch((e) => {
+        push(e instanceof Error ? e.message : 'Failed to load courses', 'err')
+        setCourses([])
+      })
+
+  useEffect(() => {
+    void reload()
+    void loadCourseData()
+  }, [])
+
+  const assignCourses = async (courseIds: number[], teacherId: number) => {
+    if (courseBusy || courseIds.length === 0 || !teacherId) return
+    setCourseBusy(true)
+    const targetTeacher = teachers.find((teacher) => teacher.id === teacherId)
+    if (targetTeacher) {
+      setCourses((previous) =>
+        previous
+          ? previous.map((course) =>
+              courseIds.includes(course.id)
+                ? { ...course, teacherId, teacherName: targetTeacher.name }
+                : course,
+            )
+          : previous,
+      )
+    }
+    try {
+      const res = await api<{ updated: number; teacherName: string }>('/api/admin/courses/assign', {
+        method: 'POST',
+        body: JSON.stringify({ courseIds, teacherId }),
+      })
+      push(
+        `${res.updated} course${res.updated === 1 ? '' : 's'} assigned to ${res.teacherName}.`,
+      )
+      setSelectedCourses(new Set())
+      await loadCourseData()
+    } catch (e) {
+      push(e instanceof Error ? e.message : 'Failed to assign courses', 'err')
+      await loadCourseData()
+    } finally {
+      setCourseBusy(false)
+    }
+  }
+
+  const courseList = courses ?? []
+  const courseSearch = courseQuery.trim().toLowerCase()
+  const visibleCourses = courseSearch
+    ? courseList.filter((course) =>
+        [course.name, course.subject, course.level, course.teacherName]
+          .join(' ')
+          .toLowerCase()
+          .includes(courseSearch),
+      )
+    : courseList
+  const allVisibleSelected =
+    visibleCourses.length > 0 && visibleCourses.every((course) => selectedCourses.has(course.id))
+
+  const toggleCourse = (id: number) => {
+    setSelectedCourses((previous) => {
+      const next = new Set(previous)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const toggleAllVisible = () => {
+    setSelectedCourses((previous) => {
+      const next = new Set(previous)
+      if (allVisibleSelected) visibleCourses.forEach((course) => next.delete(course.id))
+      else visibleCourses.forEach((course) => next.add(course.id))
+      return next
+    })
+  }
 
   const setRole = async (email: string, role: Role) => {
     setBusy(true)
@@ -176,12 +268,12 @@ export default function UsersPage() {
         <div>
           <h1 className="text-[32px] sm:text-[36px] leading-tight font-semibold">Admin Center</h1>
           <p className="font-ui mt-1 text-[13.5px] text-muted">
-            Manage user accounts, assign portal roles, and blast announcements via Resend.
+            Manage user accounts, assign courses to teachers, and blast announcements via Resend.
           </p>
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex items-center gap-1.5 rounded-xl border border-border bg-surface p-1">
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-surface p-1">
           <button
             type="button"
             onClick={() => setActiveTab('users')}
@@ -194,6 +286,19 @@ export default function UsersPage() {
           >
             <Users size={15} />
             <span>Users & Roles ({users.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('courses')}
+            className={cn(
+              'font-ui flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-[13px] font-semibold transition-all cursor-pointer',
+              activeTab === 'courses'
+                ? 'bg-accent text-white dark:text-bg shadow-xs'
+                : 'text-muted hover:text-text',
+            )}
+          >
+            <BookOpen size={15} />
+            <span>Courses & Teachers{courses ? ` (${courses.length})` : ''}</span>
           </button>
           <button
             type="button"
@@ -387,6 +492,185 @@ export default function UsersPage() {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* ── TAB 2: COURSES & TEACHER ASSIGNMENT ─────────────────────────────────── */}
+      {activeTab === 'courses' && (
+        <div className="space-y-6 animate-fade-in">
+          <div className="rounded-2xl border border-accent/40 bg-accent/5 p-5">
+            <div className="flex items-start gap-3">
+              <span className="bg-accent/15 text-accent flex h-10 w-10 shrink-0 items-center justify-center rounded-xl">
+                <GraduationCap size={20} />
+              </span>
+              <div className="min-w-0">
+                <h2 className="text-[17px] font-semibold">Assign courses to teachers</h2>
+                <p className="font-ui mt-1 max-w-2xl text-[12.5px] leading-relaxed text-muted">
+                  A course belongs to one teacher room. Reassigning moves the course, its lessons,
+                  and its enrolled students to the selected teacher. Existing enrollments stay intact.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-end gap-2">
+              <label className="font-ui min-w-[240px] flex-1 text-[11.5px] font-semibold text-muted">
+                Bulk assign selected courses to
+                <select
+                  value={bulkTeacherId}
+                  onChange={(e) => setBulkTeacherId(e.target.value)}
+                  disabled={courseBusy || selectedCourses.size === 0}
+                  className="border-border bg-bg mt-1 w-full rounded-xl border px-3.5 py-2.5 text-[13px] font-normal text-text outline-none focus:border-accent disabled:opacity-50"
+                >
+                  <option value="">Choose a teacher…</option>
+                  {teachers.map((teacher) => (
+                    <option key={teacher.id} value={teacher.id}>
+                      {teacher.name}
+                      {teacher.email ? ` — ${teacher.email}` : ' (no login linked)'}
+                      {teacher.roomStatus !== 'active' ? ' (suspended)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                disabled={courseBusy || selectedCourses.size === 0 || !bulkTeacherId}
+                onClick={() => void assignCourses([...selectedCourses], Number(bulkTeacherId))}
+                className="bg-accent hover:bg-accent-hover font-ui inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-[12.5px] font-semibold text-white disabled:opacity-50 dark:text-bg"
+              >
+                {courseBusy ? <Loader2 size={14} className="animate-spin" /> : <BookOpen size={14} />}
+                Assign {selectedCourses.size > 0 ? selectedCourses.size : ''} course
+                {selectedCourses.size === 1 ? '' : 's'}
+              </button>
+              {selectedCourses.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedCourses(new Set())}
+                  className="font-ui rounded-xl border border-border px-3.5 py-2.5 text-[12.5px] font-semibold text-muted transition-colors hover:text-text"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative min-w-[240px] flex-1">
+              <Search
+                size={15}
+                className="text-muted pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
+              />
+              <input
+                value={courseQuery}
+                onChange={(e) => setCourseQuery(e.target.value)}
+                placeholder="Search by course, subject, level, or teacher…"
+                className="border-border bg-bg font-ui w-full rounded-xl border py-2.5 pr-3.5 pl-9 text-[13px] outline-none placeholder:text-muted/50 focus:border-accent"
+              />
+            </div>
+            <label className="font-ui flex cursor-pointer items-center gap-2 text-[12px] font-semibold text-muted">
+              <input
+                type="checkbox"
+                checked={allVisibleSelected}
+                onChange={toggleAllVisible}
+                disabled={visibleCourses.length === 0}
+                className="accent-accent h-4 w-4"
+              />
+              Select all visible
+            </label>
+            <span className="font-ui text-[12px] text-muted">
+              {visibleCourses.length} course{visibleCourses.length === 1 ? '' : 's'}
+            </span>
+          </div>
+
+          {courses === null ? (
+            <div className="border-border bg-surface flex items-center justify-center rounded-2xl border p-12">
+              <Loader2 size={22} className="text-accent animate-spin" />
+            </div>
+          ) : courseList.length === 0 ? (
+            <div className="border-border bg-surface rounded-2xl border border-dashed p-12 text-center">
+              <BookOpen size={26} className="text-muted mx-auto" />
+              <p className="mt-3 text-[15px] font-semibold">No courses yet</p>
+              <p className="font-ui mt-1 text-[12.5px] text-muted">
+                Teachers create courses from their Teacher Room. They will appear here for assignment.
+              </p>
+            </div>
+          ) : visibleCourses.length === 0 ? (
+            <div className="border-border bg-surface rounded-2xl border p-10 text-center">
+              <p className="font-ui text-[13px] text-muted">No courses match “{courseQuery}”.</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {visibleCourses.map((course) => {
+                const selected = selectedCourses.has(course.id)
+                return (
+                  <div
+                    key={course.id}
+                    className={cn(
+                      'rounded-2xl border bg-surface p-4 transition-colors',
+                      selected ? 'border-accent bg-accent/[0.04]' : 'border-border',
+                    )}
+                  >
+                    <div className="flex flex-wrap items-start gap-3">
+                      <input
+                        type="checkbox"
+                        checked={selected}
+                        onChange={() => toggleCourse(course.id)}
+                        aria-label={`Select ${course.name}`}
+                        className="accent-accent mt-1 h-4 w-4 shrink-0 cursor-pointer"
+                      />
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-[16px] font-semibold">{course.name}</h3>
+                          <span className="font-ui rounded-md border border-border bg-surface-2 px-1.5 py-0.5 text-[10.5px] font-bold text-muted">
+                            {course.level}
+                          </span>
+                          {course.examSession && (
+                            <span className="font-ui rounded-md border border-border px-1.5 py-0.5 text-[10.5px] font-semibold text-muted">
+                              {course.examSession}
+                            </span>
+                          )}
+                        </div>
+                        <p className="font-ui mt-1 text-[12px] text-muted">
+                          {course.subject} · {course.lessonCount} lesson
+                          {course.lessonCount === 1 ? '' : 's'} · {course.studentCount} student
+                          {course.studentCount === 1 ? '' : 's'}
+                          {course.price ? ` · EGP ${course.price}` : ' · Free'}
+                        </p>
+                      </div>
+
+                      <div className="w-full sm:w-[300px]">
+                        <label className="font-ui block text-[10.5px] font-bold tracking-[0.08em] text-muted uppercase">
+                          Assigned teacher
+                        </label>
+                        <select
+                          value={course.teacherId}
+                          disabled={courseBusy}
+                          onChange={(e) => {
+                            const teacherId = Number(e.target.value)
+                            if (teacherId !== course.teacherId) {
+                              void assignCourses([course.id], teacherId)
+                            }
+                          }}
+                          className="border-border bg-bg font-ui mt-1 w-full rounded-lg border px-2.5 py-2 text-[12.5px] outline-none focus:border-accent disabled:opacity-50"
+                        >
+                          {!teachers.some((teacher) => teacher.id === course.teacherId) && (
+                            <option value={course.teacherId}>{course.teacherName}</option>
+                          )}
+                          {teachers.map((teacher) => (
+                            <option key={teacher.id} value={teacher.id}>
+                              {teacher.name}
+                              {teacher.email ? ` — ${teacher.email}` : ' (no login linked)'}
+                              {teacher.roomStatus !== 'active' ? ' (suspended)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
         </div>
       )}
 

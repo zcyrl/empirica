@@ -2,7 +2,7 @@
 
 ## What was added
 
-- `functions/api/[[route]].ts` — production token + teacher-control endpoints. The token JWTs are signed with WebCrypto inside the Worker, so there is no Node-only dependency in the Cloudflare bundle. Endpoints: `/api/livekit/token`, `/participants`, `/participants/mute`, `/participants/permission`, `/speaker-token`, `/hand-raise`, `/room/end`.
+- `functions/api/[[route]].ts` — production token + teacher-control endpoints. The token JWTs are signed with WebCrypto inside the Worker, so there is no Node-only dependency in the Cloudflare bundle. Endpoints: `/api/livekit/token`, `/join-request`, `/join-status`, `/waiting/accept`, `/waiting/decline`, `/participants`, `/participants/mute`, `/participants/permission`, `/speaker-token`, `/ingress`, `/ingress/stop`, `/hand-raise`, `/room/end`.
 - `app/src/components/live/TeacherLiveRoom.tsx` — teacher studio, broadcast stage, controls, and Attendees drawer.
 - `app/src/components/live/StudentLiveRoom.tsx` — theater view of the teacher only, raise-hand flow, audio-unlock prompt.
 - `app/src/lib/livekitApi.ts` — typed API client.
@@ -143,15 +143,28 @@ The token's identity, teacher room, and role are derived on the server. A client
 - Admin/teacher endpoints (`participants`, `mute`, `permission`, `room/end`) require a teacher session and always use the caller's own room; they never accept a room from the browser.
 - Student tokens cannot call the teacher endpoints and do not contain `roomAdmin`, `roomCreate`, or `roomList`.
 
-## 4. Teacher controls
+## 4. Waiting room & teacher approval
+
+Students do **not** receive a LiveKit token when they open the class link. The flow is:
+
+1. Student calls `POST /api/livekit/join-request`.
+2. The student sees a waiting screen with **“Teacher is in the classroom”** or **“Teacher hasn’t joined yet.”**
+3. The student polls `GET /api/livekit/join-status` every 3 seconds.
+4. The teacher sees the student in the **Waiting room** section of the Attendees drawer and clicks **Accept** or **Decline**.
+5. Only after acceptance — and only while the teacher is actually connected — does `join-status` return a LiveKit token.
+6. `POST /api/livekit/token` also enforces the approved request, so a student cannot bypass the waiting room by calling the token endpoint directly.
+
+Requests live in D1 (`live_join_requests`) and expire after 15 minutes; an approved request lasts 2 hours. Declined requests can be retried. “End class” deletes all requests for the room.
+
+## 5. Teacher controls
 
 - **Mic / camera / screen share**: `localParticipant.setMicrophoneEnabled`, `setCameraEnabled`, `setScreenShareEnabled`. Screen-share cancel (`NotAllowedError`/`AbortError`) is treated as a normal cancel, not a device failure.
 - **Attendees drawer**: polls `/api/livekit/participants` every 3 seconds while the tab is visible, and refreshes immediately when a hand-raise data packet arrives. This avoids a websocket server while staying responsive. “Mic on” is read from the side room, not from the hidden main room.
-- **Allow mic**: checks that no other student is already speaking, then sets the main-room mic grant flag and stores `micAllowed` in metadata. The teacher's hidden side-room listener is already connected, so it can hear the student as soon as they join the side room.
-- **Revoke mic / Mute**: revokes the main-room grant, removes the student from the side room, clears the hand-raise flag, and sends a private control packet to that student only.
+- **Allow mic**: checks that no other student is already speaking, then stores `micAllowed` in the student's metadata. The audience room stays publish-disabled; the metadata update (plus a private control packet) is the approval signal. The teacher's hidden side-room listener is already connected, so it can hear the student as soon as they join the side room.
+- **Revoke mic / Mute**: clears `micAllowed`, keeps the audience room publish-disabled, removes the student from the side room, clears the hand-raise flag, and sends a private control packet to that student only.
 - **End class**: deletes both LiveKit rooms, disconnecting everyone. Students see “Class ended”.
 
-## 5. Student raise hand
+## 6. Student raise hand
 
 - The student calls `POST /api/livekit/hand-raise`.
 - The server stores `handRaised: true` in the participant's metadata (readable only through the server listing) and sends a private data packet to the teacher.
@@ -160,7 +173,7 @@ The token's identity, teacher room, and role are derived on the server. A client
 - “Unmute” fetches a short-lived side-room token and mounts a hidden second `LiveKitRoom` that publishes the microphone only. The click is the browser gesture for mic permission. There is no auto-unmute.
 - If permission is revoked, the side-room connection is torn down immediately, the server removes the student from the side room, and the main-room track (if any) is muted.
 
-## 6. Device permission errors
+## 7. Device permission errors
 
 `app/src/lib/livekitErrors.ts` maps:
 
@@ -173,23 +186,43 @@ The token's identity, teacher room, and role are derived on the server. A client
 
 into a titled banner with an explanation, a browser-settings hint, and a retry action. Screen-share cancellation is not shown as an error.
 
-## 7. Operational notes
+## 8. Operational notes
 
 - Token TTL is 2 hours. LiveKit automatically refreshes connected-client tokens (including after permission changes). If a tab reconnects after a full disconnect, refresh the page to fetch a new token.
 - The Attendees drawer shows server-side connection **state** (`JOINING`, `JOINED`, `ACTIVE`, `DISCONNECTED`), join time, mic/camera state, and whether mic publishing is allowed. It does **not** show RTT/ping or WebRTC quality, because that data lives only in each hidden student's own client. Adding per-student RTT requires an explicit heartbeat; do not make students visible to get it.
 - `VITE_LIVEKIT_API_URL` can point the React client at the standalone Express service. Leave it unset to use the Cloudflare endpoints.
 
-## 8. Manual test checklist
+
+
+## 9. iPad screen sharing (RTMP bridge)
+
+Browser-only screen capture is not possible on iPadOS Safari. `getDisplayMedia()` is either absent or unreliable, and all iOS browsers use WebKit, so Chrome on iPad has the same limitation.
+
+The teacher studio includes an **iPad / RTMP screen share** button. It creates a LiveKit Ingress and returns:
+
+- RTMP server URL, e.g. `rtmps://…rtmp.livekit.cloud/x`
+- stream key
+
+The teacher opens that connection in **Larix Broadcaster** (or another RTMP app that supports ReplayKit screen capture), starts the screen broadcast, and returns to the classroom. The ingress participant publishes a `SCREEN_SHARE` track into the same main room; the teacher stage and students see it automatically. The ingress participant is filtered out of the Attendees list.
+
+This requires LiveKit **Ingress** to be enabled on the project. The API is tested against the Empirica LiveKit project. The stream key is a secret and is only returned to the authenticated teacher.
+
+> Local screen capture remains the preferred path on macOS, Windows, Linux, and Android Chrome. The RTMP bridge is the only practical way to share an iPad screen without building a native ReplayKit app.
+
+## 10. Manual test checklist
 
 1. Teacher opens `/app/live/teacher`, starts camera + mic, sees their own stage.
-2. Student A and Student B open the invite link in separate browsers. Each sees only the teacher, with no count or grid.
-3. In Student A's DevTools → Network → WS frames, no Student B identity/participant update appears.
-4. Teacher opens Attendees: both hidden students are listed with live state.
-5. Student A raises hand → teacher sees the hand badge/toast → teacher grants mic → Student A gets “Unmute to speak”. The teacher must actually hear Student A's mic. Student A's DevTools shows a second side-room connection to `...-speaker`, with only the hidden teacher listener.
-6. While Student A is speaking, try to grant Student B → backend returns 409 (“Another student is already speaking”). Revoke Student A first.
-7. Teacher revokes mic or clicks Mute → Student A's side-room mic stops immediately and Student A is removed from the side room; Student B is unaffected.
-8. Teacher shares screen → both students see the screen share and hear its audio; stopping it restores the camera.
-9. Teacher ends class → both students see “Class ended”.
-10. Deny camera permission and try toggling the camera → actionable error banner with retry, no crash.
-11. Deny microphone permission and click “Unmute to speak” → actionable mic error with retry; the classroom stays connected.
-12. Reload a student's tab after a permission change → they rejoin hidden with `canPublish: false` unless the teacher grants again (a fresh token is issued).
+2. Student A opens the invite link. They see “Waiting for Dr …”, the teacher-presence badge, and no participant count.
+3. Teacher joins and sees Student A in the Attendees drawer → Waiting room. Student A's screen changes to “Teacher is in the classroom” but they still cannot enter.
+4. Teacher clicks Accept → Student A gets “You're approved” → Enter classroom → joins.
+5. Student B opens the link and is also held in the waiting room. Teacher can accept or decline them.
+6. In Student A's DevTools → Network → WS frames, no Student B identity/participant update appears.
+7. Teacher opens Attendees: connected hidden students are listed with live state.
+8. Student A raises hand → teacher sees the hand badge/toast → teacher grants mic → Student A gets “Unmute to speak”. The teacher must actually hear Student A's mic. Student A's main-room token stays subscribe-only (`canPublish: false`), and DevTools shows a second side-room connection to `...-speaker` with only the hidden teacher listener.
+9. While Student A is speaking, try to grant Student B → backend returns 409 (“Another student is already speaking”). Revoke Student A first.
+10. Teacher revokes mic or clicks Mute → Student A's side-room mic stops immediately and Student A is removed from the side room; Student B is unaffected.
+11. Teacher shares screen from a desktop → both students see it and hear its audio.
+12. On iPad, click the tablet button → RTMP URL + stream key appear. Start Larix Broadcaster with those values → the iPad screen appears on the teacher stage and on both student screens.
+13. Teacher ends class → both students see “Class ended”; waiting requests are cleared.
+14. Deny camera permission and try toggling the camera → actionable error banner with retry, no crash.
+15. Deny microphone permission and click “Unmute to speak” → actionable mic error with retry; the classroom stays connected.

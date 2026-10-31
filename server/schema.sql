@@ -120,6 +120,22 @@ CREATE TABLE IF NOT EXISTS homework (
 );
 CREATE INDEX IF NOT EXISTS idx_homework_course ON homework(course_id);
 
+-- Waiting room for live classes. A student cannot receive a LiveKit token until
+-- the teacher accepts their request for that room.
+CREATE TABLE IF NOT EXISTS live_join_requests (
+  room_name    TEXT NOT NULL,
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  identity     TEXT NOT NULL,
+  teacher_id   INTEGER NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
+  status       TEXT NOT NULL DEFAULT 'pending',  -- pending | approved | declined
+  requested_at INTEGER NOT NULL,
+  decided_at   INTEGER,
+  expires_at   INTEGER NOT NULL,
+  PRIMARY KEY (room_name, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_live_join_room_status
+  ON live_join_requests(room_name, status, requested_at);
+
 -- Resume positions for in-progress lessons (completion stays in lesson_progress)
 CREATE TABLE IF NOT EXISTS watch_positions (
   user_id      TEXT NOT NULL,
