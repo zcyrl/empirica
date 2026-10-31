@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "build": "npm run build --prefix app && node scripts/build.mjs",
-    "deploy": "npm run build && npx wrangler pages deploy dist --project-name empirica"
+    "deploy": "npm run build && npx wrangler pages deploy dist --project-name empirica",
+    "livekit:install": "npm install --prefix server/livekit-express",
+    "livekit:api": "npm run dev --prefix server/livekit-express"
   }
 }

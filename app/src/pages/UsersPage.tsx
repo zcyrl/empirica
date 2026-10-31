@@ -3,6 +3,7 @@ import { api } from '../lib/api'
 import { useToastStore } from '../store/toastStore'
 import type { UserRow, Announcement } from '../lib/types'
 import Splash from '../components/Splash'
+import TeacherDrawer from '../components/TeacherDrawer'
 import {
   Users,
   Send,
@@ -28,6 +29,7 @@ export default function UsersPage() {
   const [busy, setBusy] = useState(false)
   const [banFor, setBanFor] = useState<string | null>(null)
   const [banReason, setBanReason] = useState('')
+  const [drawerTeacherId, setDrawerTeacherId] = useState<number | null>(null)
 
   // Broadcast state
   const [subscribersCount, setSubscribersCount] = useState<number | null>(null)
@@ -258,12 +260,35 @@ export default function UsersPage() {
                     (u.firstName || u.email).slice(0, 1).toUpperCase()
                   )}
                 </div>
-                <div className="min-w-0 flex-1">
+                <button
+                  type="button"
+                  onClick={() => u.teacherRoom && setDrawerTeacherId(u.teacherRoom.id)}
+                  className={
+                    'min-w-0 flex-1 text-left ' +
+                    (u.teacherRoom ? 'hover:text-accent cursor-pointer transition-colors' : 'cursor-default')
+                  }
+                  title={u.teacherRoom ? 'Open teacher profile panel' : undefined}
+                >
                   <p className="truncate text-[14px] font-semibold">
                     {u.displayName || [u.firstName, u.lastName].filter(Boolean).join(' ') || u.email.split('@')[0]}
+                    {u.teacherRoom && (
+                      <span
+                        className={
+                          'font-ui ml-2 rounded-md border px-1.5 py-0.5 text-[10px] font-bold ' +
+                          (u.teacherRoom.authorized
+                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                            : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300')
+                        }
+                      >
+                        {u.teacherRoom.authorized ? 'AUTHORIZED' : 'UNAUTHORIZED'}
+                      </span>
+                    )}
                   </p>
-                  <p className="font-ui truncate text-[12px] text-muted">{u.email}</p>
-                </div>
+                  <p className="font-ui truncate text-[12px] text-muted">
+                    {u.email}
+                    {u.teacherRoom ? ` · ${u.teacherRoom.plan ?? 'no plan'}${u.teacherRoom.unlimited ? ' · unlimited' : ''}` : ''}
+                  </p>
+                </button>
                 <span
                   className={
                     'font-ui rounded-md border px-2 py-0.5 text-[11px] font-bold ' +
@@ -364,6 +389,8 @@ export default function UsersPage() {
           </div>
         </div>
       )}
+
+      <TeacherDrawer teacherId={drawerTeacherId} onClose={() => setDrawerTeacherId(null)} onChanged={reload} />
 
       {/* ── TAB 2: EMAIL ANNOUNCEMENTS & RESEND BROADCAST ───────────────────────── */}
       {activeTab === 'broadcast' && (

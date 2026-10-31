@@ -5,6 +5,29 @@ import Splash from '../components/Splash'
 import { cn } from '../lib/cn'
 import { Check, GraduationCap, MessageSquare, X } from 'lucide-react'
 
+function Avatar({ src, name }: { src: string | null; name: string }) {
+  const [failed, setFailed] = useState(false)
+  const url = src?.trim()
+  const initial = (name.trim().slice(0, 1) || '?').toUpperCase()
+
+  if (!url || failed) {
+    return (
+      <div className="bg-accent/10 text-accent flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[15px] font-bold">
+        {initial}
+      </div>
+    )
+  }
+
+  return (
+    <img
+      src={url}
+      alt=""
+      onError={() => setFailed(true)}
+      className="h-11 w-11 shrink-0 rounded-full object-cover"
+    />
+  )
+}
+
 interface FeedbackRow {
   id: number
   type: string
@@ -60,13 +83,10 @@ export default function RequestsPage() {
     <div className="border-border/70 border-b p-5 last:border-b-0">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-center gap-3">
-          {r.avatarUrl ? (
-            <img src={r.avatarUrl} alt="" className="h-11 w-11 rounded-full object-cover" />
-          ) : (
-            <div className="bg-accent/10 text-accent flex h-11 w-11 items-center justify-center rounded-full text-[15px] font-bold">
-              {(r.teacherName || r.userEmail).slice(0, 1).toUpperCase()}
-            </div>
-          )}
+          <Avatar
+            src={r.avatarUrl}
+            name={r.teacherName || r.userName || r.userEmail || ''}
+          />
           <div>
             <p className="text-[15px] font-semibold">{r.teacherName || r.userName || r.userEmail}</p>
             <p className="font-ui text-[12px] text-muted">

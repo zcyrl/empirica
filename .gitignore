@@ -6,3 +6,8 @@ dist/
 node_modules/
 app/node_modules/
 .wrangler
+.dev.vars
+.env
+.env.*
+!.env.example
+app/.env.local

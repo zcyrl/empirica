@@ -1,9 +1,10 @@
 import { FormEvent, useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { api } from '../../lib/api'
 import { useToastStore } from '../../store/toastStore'
 import Splash from '../../components/Splash'
 import { cn } from '../../lib/cn'
-import { Check, Crown, Rocket, Sparkles, Plus } from 'lucide-react'
+import { Check, Crown, Rocket, Sparkles, Plus, Video, Infinity as InfinityIcon } from 'lucide-react'
 
 interface Plan {
   key: 'free' | 'monthly' | 'yearly'
@@ -18,14 +19,17 @@ interface Plan {
 }
 interface RoomState {
   room: { id: number; name: string; status: string }
-  plan:
-    | (Plan & {
-        startedAt: number
-        expiresAt: number | null
-        active: boolean
-        usage: { courses: number; lessons: number; students: number }
-      })
-    | null
+  authorized: boolean
+  unlimited: boolean
+  plan: Plan & {
+    startedAt: number | null
+    expiresAt: number | null
+    active: boolean
+    maxCourses: number | null
+    maxLessons: number | null
+    maxOnlineSessions: number | null
+    usage: { courses: number; lessons: number; students: number; sessions: number }
+  }
 }
 
 const ICONS = { free: Rocket, monthly: Sparkles, yearly: Crown } as const
@@ -64,16 +68,35 @@ export default function TeacherRoom() {
 
   if (!state) return <Splash />
 
-  const active = state.plan?.active
+  const active = state.authorized
 
   return (
     <div>
-      <header className="mb-5">
-        <h1 className="text-[36px] leading-tight font-semibold">Your Room</h1>
-        <p className="font-ui mt-1 text-[13.5px] text-muted">
-          {state.room.name} · a private space only you and your students can see.
-        </p>
+      <header className="mb-5 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-[36px] leading-tight font-semibold">Your Room</h1>
+          <p className="font-ui mt-1 text-[13.5px] text-muted">
+            {state.room.name} · a private space only you and your students can see.
+          </p>
+        </div>
+        {active && (
+          <Link
+            to="/live/teacher"
+            className="bg-accent hover:bg-accent-hover font-ui inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-[12.5px] font-semibold text-white shadow-sm transition-colors dark:text-bg"
+          >
+            <Video size={15} /> Start live class
+          </Link>
+        )}
       </header>
+
+      {active && state.unlimited && (
+        <div className="mb-5 flex items-center gap-2 rounded-xl border border-accent/40 bg-accent/5 px-4 py-2.5">
+          <InfinityIcon size={15} className="text-accent" />
+          <p className="font-ui text-[12.5px] font-medium text-accent">
+            Unlimited plan — an administrator removed the limits on your room.
+          </p>
+        </div>
+      )}
 
       {!active ? (
         <>
@@ -165,16 +188,17 @@ export default function TeacherRoom() {
               </span>
             </div>
             <p className="font-ui mt-2 text-[12.5px] text-muted">
-              Started {new Date(state.plan!.startedAt).toLocaleDateString()} ·{' '}
+              Started {state.plan!.startedAt ? new Date(state.plan!.startedAt).toLocaleDateString() : '—'} ·{' '}
               {state.plan!.expiresAt ? `renews/ends ${new Date(state.plan!.expiresAt).toLocaleDateString()}` : 'no expiry'}
             </p>
 
             <div className="mt-5 space-y-4">
               {(
                 [
-                  ['Courses', state.plan!.usage.courses, state.plan!.maxCourses],
-                  ['Lessons', state.plan!.usage.lessons, state.plan!.maxLessons],
-                  ['Students', state.plan!.usage.students, null],
+                  ['Courses', state.plan.usage.courses, state.plan.maxCourses],
+                  ['Videos', state.plan.usage.lessons, state.plan.maxLessons],
+                  ['Live sessions', state.plan.usage.sessions, state.plan.maxOnlineSessions],
+                  ['Students', state.plan.usage.students, null],
                 ] as [string, number, number | null][]
               ).map(([label, used, max]) => (
                 <div key={label}>
@@ -182,7 +206,7 @@ export default function TeacherRoom() {
                     <span className="font-semibold">{label}</span>
                     <span className="text-muted">
                       {used}
-                      {max !== null ? ` / ${max}` : ''}
+                      {max !== null ? ` / ${max}` : ' · unlimited'}
                     </span>
                   </div>
                   {max !== null && (
