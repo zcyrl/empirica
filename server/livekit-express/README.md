@@ -1,6 +1,8 @@
 # Empirica Live Classroom API (Express + livekit-server-sdk)
 
-This service is the Node/Express implementation of the Live Classroom backend. It is **optional** for this repository: the same endpoints are already implemented in `functions/api/[[route]].ts` for Cloudflare Pages. Use this service if you deploy the API on Node instead.
+This service is the Node/Express implementation of the Live Classroom backend. It is **optional** for this repository: the same core token/control endpoints are already implemented in `functions/api/[[route]].ts` for Cloudflare Pages. Use this service if you deploy the API on Node instead.
+
+> **Feature note:** the production Cloudflare implementation also includes the teacher-approved waiting room (`live_join_requests`) and the iPad RTMP/Ingress bridge. Those stateful features are not part of this standalone reference service yet. The React student flow calls `/join-request` and `/join-status`, so use the Cloudflare endpoints (or add equivalent persistence) when deploying the waiting room.
 
 ## What it guarantees
 
@@ -12,6 +14,7 @@ This service is the Node/Express implementation of the Live Classroom backend. I
 - Students cannot publish data packets, so they cannot broadcast their identity.
 - Teacher attendee management uses the RoomService API, not a client participant list, because hidden participants are invisible to **all** clients (including the host).
 - Revoking microphone permission preserves `hidden: true`, so a student never becomes visible after a teacher action.
+- The audience room remains `canPublish: false` even while a student is approved. Approval is an explicit metadata flag plus a private control message; publishing only happens in the one-speaker side room.
 - Approved speaking happens in a **single-speaker side room**. A hidden student's published mic cannot be heard by the host in the main room (the host has no participant object to attach it to), so the teacher joins a hidden, subscribe-only listener in the side room. Only one student can be there at a time; the backend returns `409` if another student is already speaking. This is what makes the mic grant actually audible while keeping every student invisible to every other student.
 
 ## Run locally
@@ -62,7 +65,7 @@ Set LiveKit credentials as environment variables/secrets. Never put `LIVEKIT_API
 | `POST` | `/api/livekit/token` | signed-in user | Issue a teacher or student token |
 | `GET` | `/api/livekit/participants` | teacher | List hidden students via RoomService |
 | `POST` | `/api/livekit/participants/mute` | teacher | Remote-mute + revoke mic publish |
-| `POST` | `/api/livekit/participants/permission` | teacher | Grant/revoke student mic publish |
+| `POST` | `/api/livekit/participants/permission` | teacher | Grant/revoke student mic approval |
 | `POST` | `/api/livekit/speaker-token` | granted student / teacher | Enter the single-speaker side room |
 | `POST` | `/api/livekit/hand-raise` | student | Raise/lower hand (stored in metadata) |
 | `POST` | `/api/livekit/room/end` | teacher | Delete the room and disconnect everyone |

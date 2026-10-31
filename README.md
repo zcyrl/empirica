@@ -1,96 +1,183 @@
-# Empirica — Learning & Growth Platform (v1.2.0)
+# Empirica
 
-> **Empirica** brings IGCSE and national-curriculum teachers together with private one-to-one online therapy into one calm, focused platform. Pick your teacher, follow clear self-paced courses, submit homework, and know exactly where you stand before exam day.
+Empirica is a learning platform for IGCSE and national-curriculum teachers and students. It combines course delivery, homework, live online classes, and private therapy sessions in one application.
 
----
+**Version:** 1.3.0
 
-## 🌟 What's New in v1.2.0
+**Production:** https://empirica.pages.dev
 
-### 1. Motion-Sleek Unified Auth Window
-- **Frictionless In-Place Switch**: Seamlessly transition between **Sign In** and **Create Account** inside a single centered modal card with dark blurred ambient backdrops. No jarring window redirects or page reloads.
-- **Show/Hide Password**: Integrated visibility toggle eye button.
-- **Opt-in Newsletter & Tips Checkbox**: `[x] Email me new features and tips` natively connected to user preferences.
-- **Magic Link Request**: "Email me a sign-in link instead" option.
-- **Direct Route Aliasing**: `/login` and `/signup` render the unified authentication modal with proper mode presets.
+## What the platform does
 
-### 2. Email Announcements & Feature Blasts via Resend API
-- Integrated **Resend API** for high-deliverability transactional and marketing emails (`REDACTED_RESEND_KEY`).
-- **Admin Broadcast Center**:
-  - Live preview pane for email announcements.
-  - Custom banner image selector with presets.
-  - Descriptive rich announcement copy and call-to-action button links.
-  - Real-time subscriber count indicator showing total opted-in students.
-  - Batch / direct delivery pipeline with delivery logs and audit history.
-- **User Subscription Control**: Students can toggle feature email preferences on sign up or anytime via Profile Settings.
+- Students browse courses, enroll, follow lessons, submit homework, and track progress.
+- Teachers manage courses, lessons, students, live sessions, and their own room plan.
+- Admins manage accounts, roles, teacher room plans, course-to-teacher assignment, feedback, and email announcements.
+- Therapists manage availability and private sessions.
+- Live classes run on LiveKit with role-based controls and a blind classroom model.
 
-### 3. Redesigned Profile Settings
-- **Hero Profile Cover & Avatar**:
-  - Customizable 1080p banner upload with real-time compression and remove button.
-  - Overlapping circular avatar with hover upload overlay and initials fallback.
-  - Identity details: Full Name, Role badge (`Admin`, `Teacher`, `Student`), Display Name, and "Member since" timestamp.
-  - Quick stat counters: Enrolled Courses, Completed Lessons, and Day Streaks.
-- **Structured Settings Cards**:
-  - **Personal Information**: Inline editing for First Name, Last Name, and Display Name.
-  - **Email Address**: Active & Verified status badge with privacy eye mask/unmask toggle (`maskEmail`).
-  - **Password & Security**: Strong password updating with length validation and confirmation matching.
-  - **Data Backup & Portability**: 1-click export of study history as JSON and CSV spreadsheets.
-  - **Permanent Delete**: Self-serve permanent account deletion with password verification.
-  - **Email Preferences**: Instant toggle switch for announcement and feature emails.
+## Live classroom
 
-### 4. Course Owner Profile Picture (PFP) Sync
-- **Course Catalog Banner**: Rounded teacher profile picture displayed on the course introduction banner with instructor name, title, and level badges.
-- **Inside Enrollment View (`Manage Courses`)**: Active enrolled courses display the instructor's rounded pfp synced in real-time with their profile picture.
-- **Dashboard Widget**: Continue Learning cards display the teacher's synced avatar.
+The classroom is built for one teacher broadcasting to many students, with a few deliberate constraints.
 
-### 5. Feedback & Community Direct Developer Pipeline
-- **Dedicated Feedback Portal** matching the Paper Sync workflow:
-  - Direct Developer Pipeline status banner with active pulsing green indicator (`Expect response within 24 hours`).
-  - Target destination selector: Submit feedback to **The Website & Platform** or route directly to **A Specific Teacher**.
-  - Categorization: *Feature Idea*, *Course & Syllabus*, *Bug Report*, *General Question*.
-  - Star rating (1–5 stars) and detailed feedback text.
-  - Community submissions board with category badges, recipient badges, timestamps, upvoting system, and status tags (`Under Review`, `Planned`, `In Progress`, `Completed`).
-  - Clean empty state with glowing message bubble and 1-click submission trigger.
+### Roles
 
-### 6. Theme Toggle Placement
-- Styled theme toggle button with Sun / Moon icon aligned directly next to the brand logo in the top sidebar header, matching the Paper Sync design language.
-- Opening landing page dynamic island updated with theme switcher beside the Empirica logo.
+- **Teacher** — publishes camera, microphone, and screen share; sees attendees; can mute students, approve a student for microphone access, and end the class.
+- **Student** — joins muted with no camera and sees only the teacher. Students are hidden from each other, so there is no participant count or peer grid in the student UI.
 
----
+### Waiting room
 
-## 🛠️ Tech Stack & Architecture
+Students do not receive a LiveKit token when they open the class link.
 
-- **Frontend**:
-  - React 19 (SPA under `/app/`)
-  - Vite 8 + Tailwind CSS 4
-  - Zustand (state management for auth, theme, toasts)
-  - Lucide React icons
-  - Canvas 1080p image processing utilities
-- **Backend**:
-  - Cloudflare Pages Functions (`functions/api/[[route]].ts`)
-  - Cloudflare D1 Database (`empirica` database: `d5478f66-4f65-488a-8998-ea7728bafec3`)
-  - Cloudflare R2 Video Storage (`empirica-videos`)
-  - PBKDF2 with SHA-256 password hashing & device-kick active session tracking
-- **Email Delivery**:
-  - Resend API (`POST https://api.resend.com/emails`)
+1. The student requests access and sees a waiting screen.
+2. The screen shows whether the teacher is currently in the classroom.
+3. The teacher sees the request in the **Waiting room** section of the Attendees drawer.
+4. The teacher accepts or declines.
+5. A token is issued only after acceptance, and only if the teacher is connected.
 
----
+The request is stored in D1 (`live_join_requests`), expires after 15 minutes, and is cleared when the class ends.
 
-## 🚀 Deployment
+### Hidden students and microphone approval
 
-### Cloudflare Pages
-Deploying the static landing page, compiled React SPA, and serverless Pages Functions:
+The main room is subscribe-only for students and all students join with `hidden: true`. This means no student can enumerate another student, see a count, or inspect peer connections.
 
-```bash
-# 1. Build the frontend and assemble dist/
-npm run build
+Because LiveKit cannot deliver a hidden participant's microphone track to the host's client, approved speaking uses a separate single-speaker room:
 
-# 2. Deploy to Cloudflare Pages
-CLOUDFLARE_API_TOKEN="<your_cloudflare_api_token>" npx wrangler pages deploy dist --project-name empirica
+- Only one student is approved for speaking at a time.
+- The student publishes microphone-only audio into the side room.
+- The teacher joins the side room as a hidden, subscribe-only listener.
+- Other students are never in that room.
+
+This keeps the audience blind while making the approved student audible.
+
+### iPad screen sharing
+
+iPadOS Safari does not provide reliable browser screen capture, and all iPad browsers use WebKit. The native screen-share button therefore has an RTMP fallback:
+
+1. The teacher opens **iPad / RTMP screen share** in the classroom.
+2. Empirica creates a LiveKit Ingress and returns an RTMP URL and stream key.
+3. The teacher starts the broadcast from a ReplayKit-capable RTMP app (for example, Larix Broadcaster).
+4. The ingress publishes a `SCREEN_SHARE` track into the main room, visible to the teacher and students.
+
+LiveKit Ingress must be enabled on the project. The stream key is treated as a secret and is only returned to the authenticated teacher.
+
+See [docs/live-classroom.md](docs/live-classroom.md) for the full implementation notes and manual test checklist.
+
+## Tech stack
+
+- React 19, Vite, TypeScript, Tailwind CSS 4
+- Zustand for auth, theme, and toast state
+- Cloudflare Pages Functions for the API
+- Cloudflare D1 for application data
+- Cloudflare R2 for hosted video
+- LiveKit for real-time classrooms
+- Resend for transactional and announcement email
+
+## Repository layout
+
+```text
+app/                         React SPA (served at /app)
+functions/api/[[route]].ts   Cloudflare Pages API
+functions/app/[[path]].ts    SPA fallback
+server/schema.sql            D1 schema
+server/livekit-express/      Optional Node/Express LiveKit API reference
+docs/live-classroom.md       Live classroom architecture and test plan
+scripts/build.mjs            Builds dist/ for Pages
+wrangler.jsonc               Pages project and D1 binding
 ```
 
-Live deployment URL: **[https://empirica.pages.dev](https://empirica.pages.dev)**
+## Local development
 
----
+Requirements: Node.js 20+, npm, and a Cloudflare account if you need the API locally.
 
-## 📄 License
-Empirica platform and educational content are proprietary. All rights reserved.
+Install the frontend dependencies:
+
+```bash
+npm install --prefix app
+```
+
+Create `.dev.vars` in the repository root for the Pages Functions (never commit it):
+
+```bash
+LIVEKIT_URL=wss://your-project.livekit.cloud
+LIVEKIT_API_KEY=APIxxxxxxxxxxxx
+LIVEKIT_API_SECRET=your-livekit-api-secret
+RESEND_API_TOKEN=re_xxxxxxxxxxxx
+```
+
+Build and run the Pages application:
+
+```bash
+npm run build
+npx wrangler pages dev dist --port 8787
+```
+
+In a second terminal, run the SPA:
+
+```bash
+npm run dev --prefix app
+```
+
+The Vite development server proxies `/api` to `127.0.0.1:8787`.
+
+## Environment variables
+
+| Name | Required | Purpose |
+| --- | --- | --- |
+| `LIVEKIT_URL` | Yes, for live classes | LiveKit WebSocket URL |
+| `LIVEKIT_API_KEY` | Yes, for live classes | LiveKit API key |
+| `LIVEKIT_API_SECRET` | Yes, for live classes | LiveKit API secret |
+| `RESEND_API_TOKEN` | For email | Resend API token |
+| `EMAIL_FROM` | No | Sender for outbound email |
+| `ADMIN_EMAIL` | No | Admin contact address |
+| `TOKEN_ENC_KEY` | For encrypted links | Encryption key for stored meeting links |
+
+For production, set these as Cloudflare Pages secrets:
+
+```bash
+npx wrangler pages secret put LIVEKIT_URL --project-name empirica
+npx wrangler pages secret put LIVEKIT_API_KEY --project-name empirica
+npx wrangler pages secret put LIVEKIT_API_SECRET --project-name empirica
+npx wrangler pages secret put RESEND_API_TOKEN --project-name empirica
+```
+
+## Database
+
+The D1 binding is configured in `wrangler.jsonc`.
+
+For a fresh local database, apply `server/schema.sql`:
+
+```bash
+npx wrangler d1 execute empirica --local --file=server/schema.sql
+```
+
+For production:
+
+```bash
+npx wrangler d1 execute empirica --remote --file=server/schema.sql
+```
+
+The `live_join_requests` table is required by the classroom waiting room. Apply the schema change before deploying the waiting-room code.
+
+## Build and deploy
+
+```bash
+npm run build
+npx wrangler pages deploy dist --project-name empirica
+```
+
+`npm run deploy` runs both steps.
+
+## Versioning
+
+Versions follow semantic versioning. The current release is **1.3.0**. See [CHANGELOG.md](CHANGELOG.md) for release notes.
+
+## Security
+
+- Do not commit `.dev.vars`, `.env` files, API tokens, or LiveKit secrets.
+- Use Cloudflare secrets for production credentials.
+- Rotate any credential that has been pasted into chat, a commit, or an issue.
+- Keep the LiveKit API secret on the server; it is never included in the browser bundle.
+- The browser deployment allows camera, microphone, display capture, autoplay, and fullscreen through `Permissions-Policy` in `scripts/build.mjs`.
+
+## License
+
+Empirica and its educational content are proprietary. All rights reserved.

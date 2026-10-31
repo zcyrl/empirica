@@ -208,8 +208,7 @@ async function checkRate(env: Env, key: string, limit: number, windowMs: number)
 
 /* ─────────────────────────── email (Resend) ──────────────────────── */
 
-const getResendToken = (env: Env) =>
-  env.RESEND_API_TOKEN?.trim() || 'REDACTED_RESEND_KEY'
+const getResendToken = (env: Env) => env.RESEND_API_TOKEN?.trim() || ''
 
 async function sendWelcomeEmail(env: Env, to: string, name: string): Promise<void> {
   const token = getResendToken(env)
@@ -1073,6 +1072,10 @@ const liveIdentity = async (role: 'teacher' | 'student', userId: string) => {
 const liveSpeakerListenerIdentity = async (userId: string) =>
   `tl_${(await sha256Hex(`teacher-speaker:${userId}`)).slice(0, 24)}`
 
+/** Separate visible participant that carries an RTMP/ReplayKit screen feed. */
+const liveTeacherScreenIdentity = async (userId: string) =>
+  `tx_${(await sha256Hex(`teacher-screen:${userId}`)).slice(0, 24)}`
+
 /** Minimal teacher-room lookup used by the live endpoints. Keeping this query
  *  narrow means live classes do not depend on unrelated admin/usage columns. */
 interface LiveTeacherRow {
@@ -1106,10 +1109,13 @@ interface LiveKitConfig {
   apiSecret: string
 }
 
+const cleanEnvValue = (value: string | undefined): string =>
+  (value || '').trim().replace(/^["']+|["']+$/g, '').trim()
+
 const liveKitConfig = (env: Env): LiveKitConfig | null => {
-  const url = (env.LIVEKIT_URL || '').trim().replace(/\/+$/, '')
-  const apiKey = (env.LIVEKIT_API_KEY || '').trim()
-  const apiSecret = (env.LIVEKIT_API_SECRET || '').trim()
+  const url = cleanEnvValue(env.LIVEKIT_URL).replace(/\/+$/, '')
+  const apiKey = cleanEnvValue(env.LIVEKIT_API_KEY)
+  const apiSecret = cleanEnvValue(env.LIVEKIT_API_SECRET)
   if (!url || !apiKey || !apiSecret) return null
   return {
     wsUrl: url.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:'),
@@ -1185,17 +1191,18 @@ async function teacherSpeakerToken(env: Env, teacherId: number, user: UserRow): 
 
 /** Call LiveKit's RoomService (Twirp) API from the Worker. The short-lived
  *  server token never reaches the browser. */
-async function livekitRoomApi<T>(
+async function livekitTwirp<T>(
   env: Env,
+  service: string,
   method: string,
   body: Record<string, unknown>,
-  grant: Record<string, unknown> = { roomAdmin: true },
+  grant: Record<string, unknown>,
 ): Promise<T> {
   const cfg = liveKitConfig(env)
   if (!cfg) throw new Error('LiveKit is not configured on this server.')
   const token = await signLiveKitJwt(env, 'empirica-server', grant, { ttlSeconds: 60 })
 
-  const response = await fetch(`${cfg.httpUrl}/twirp/livekit.RoomService/${method}`, {
+  const response = await fetch(`${cfg.httpUrl}/twirp/livekit.${service}/${method}`, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${token}`,
@@ -1219,6 +1226,116 @@ async function livekitRoomApi<T>(
     throw new Error(message)
   }
   return data as T
+}
+
+async function livekitRoomApi<T>(
+  env: Env,
+  method: string,
+  body: Record<string, unknown>,
+  grant: Record<string, unknown> = { roomAdmin: true },
+): Promise<T> {
+  return livekitTwirp<T>(env, 'RoomService', method, body, grant)
+}
+
+interface LiveIngressInfo {
+  ingressId?: string
+  ingress_id?: string
+  url?: string
+  streamKey?: string
+  stream_key?: string
+  participantIdentity?: string
+  participant_identity?: string
+  enabled?: boolean
+}
+
+const ingressIdOf = (ingress: LiveIngressInfo) => ingress.ingressId || ingress.ingress_id || ''
+const ingressIdentityOf = (ingress: LiveIngressInfo) =>
+  ingress.participantIdentity || ingress.participant_identity || ''
+
+async function listRoomIngress(env: Env, roomName: string): Promise<LiveIngressInfo[]> {
+  const data = await livekitTwirp<{ items?: LiveIngressInfo[] }>(
+    env,
+    'Ingress',
+    'ListIngress',
+    { roomName },
+    { ingressAdmin: true },
+  )
+  return data.items || []
+}
+
+/** RTMP/ReplayKit fallback for iPads, where browser getDisplayMedia is absent. */
+async function createTeacherScreenIngress(
+  env: Env,
+  teacherId: number,
+  user: UserRow,
+): Promise<{ ingressId: string; url: string; streamKey: string; participantIdentity: string }> {
+  const roomName = liveRoomName(teacherId)
+  const participantIdentity = await liveTeacherScreenIdentity(user.id)
+  const existing = (await listRoomIngress(env, roomName)).find(
+    (ingress) => ingressIdentityOf(ingress) === participantIdentity,
+  )
+  if (existing && existing.enabled !== false) {
+    const url = existing.url || ''
+    const streamKey = existing.streamKey || existing.stream_key || ''
+    const ingressId = ingressIdOf(existing)
+    if (url && streamKey && ingressId)
+      return { ingressId, url, streamKey, participantIdentity }
+  }
+  if (existing) {
+    const existingId = ingressIdOf(existing)
+    if (existingId)
+      await livekitTwirp(env, 'Ingress', 'DeleteIngress', { ingressId: existingId }, { ingressAdmin: true })
+  }
+
+  const info = await livekitTwirp<LiveIngressInfo>(
+    env,
+    'Ingress',
+    'CreateIngress',
+    {
+      inputType: 'RTMP_INPUT',
+      name: 'Empirica iPad screen',
+      roomName,
+      participantIdentity,
+      participantName: `${displayNameFor(user)} (screen)`,
+      participantMetadata: JSON.stringify({
+        role: 'teacher-screen',
+        teacherIdentity: await liveIdentity('teacher', user.id),
+      }),
+      enableTranscoding: true,
+      enabled: true,
+      video: { source: 'SCREEN_SHARE', name: 'screen' },
+      audio: { source: 'SCREEN_SHARE_AUDIO', name: 'screen-audio' },
+    },
+    { ingressAdmin: true },
+  )
+  const url = info.url || ''
+  const streamKey = info.streamKey || info.stream_key || ''
+  const ingressId = ingressIdOf(info)
+  if (!url || !streamKey || !ingressId)
+    throw new Error('LiveKit did not return an RTMP URL and stream key.')
+  return { ingressId, url, streamKey, participantIdentity }
+}
+
+async function deleteTeacherScreenIngress(env: Env, teacherId: number, userId: string): Promise<void> {
+  const roomName = liveRoomName(teacherId)
+  const participantIdentity = await liveTeacherScreenIdentity(userId)
+  const ingress = (await listRoomIngress(env, roomName)).find(
+    (item) => ingressIdentityOf(item) === participantIdentity,
+  )
+  const ingressId = ingress ? ingressIdOf(ingress) : ''
+  if (ingressId)
+    await livekitTwirp(env, 'Ingress', 'DeleteIngress', { ingressId }, { ingressAdmin: true })
+}
+
+async function deleteAllRoomIngress(env: Env, roomName: string): Promise<void> {
+  const ingress = await listRoomIngress(env, roomName)
+  for (const item of ingress) {
+    const ingressId = ingressIdOf(item)
+    if (ingressId)
+      await livekitTwirp(env, 'Ingress', 'DeleteIngress', { ingressId }, { ingressAdmin: true }).catch(
+        () => undefined,
+      )
+  }
 }
 
 interface LiveKitTrackInfo {
@@ -1368,22 +1485,18 @@ async function updateLiveMetadata(
   await livekitRoomApi(env, 'UpdateParticipant', { room, identity, metadata: next }, { room, roomAdmin: true })
 }
 
-async function setStudentMicPermission(
-  env: Env,
-  room: string,
-  identity: string,
-  allowed: boolean,
-): Promise<void> {
-  // Keep `hidden: true` in every update. LiveKit replaces the permission object
-  // on UpdateParticipant, so omitting it would make the student visible.
+async function revokeStudentMicPublish(env: Env, room: string, identity: string): Promise<void> {
+  // The audience room is subscribe-only at all times. Keep `hidden: true` in
+  // every update: LiveKit replaces the permission object atomically, so
+  // omitting it would make the student visible.
   await livekitRoomApi(env, 'UpdateParticipant', {
     room,
     identity,
     permission: {
       canSubscribe: true,
-      canPublish: allowed,
+      canPublish: false,
       canPublishData: false,
-      canPublishSources: allowed ? ['MICROPHONE'] : [],
+      canPublishSources: [],
       hidden: true,
     },
   }, { room, roomAdmin: true })
@@ -1410,6 +1523,92 @@ async function removeSpeakerParticipant(env: Env, teacherId: number, identity: s
     await livekitRoomApi(env, 'RemoveParticipant', { room, identity }, { room, roomAdmin: true })
   } catch {
     /* participant may not have connected to the side room yet */
+  }
+}
+
+/* ── waiting room ─────────────────────────────────────────────────── */
+
+const LIVE_JOIN_PENDING_TTL = 15 * 60 * 1000
+const LIVE_JOIN_DECLINED_TTL = 5 * 60 * 1000
+const LIVE_JOIN_APPROVED_TTL = LIVEKIT_TOKEN_TTL * 1000
+
+const teacherPresenceCache = new Map<string, { present: boolean; expiresAt: number }>()
+
+/** Authoritative teacher presence for the waiting screen. */
+async function isTeacherInRoom(env: Env, roomName: string, teacherUserId: string): Promise<boolean> {
+  const now = Date.now()
+  const cached = teacherPresenceCache.get(roomName)
+  if (cached && cached.expiresAt > now) return cached.present
+
+  let present = false
+  try {
+    const data = await livekitRoomApi<{ participants?: LiveKitParticipantInfo[] }>(
+      env,
+      'ListParticipants',
+      { room: roomName },
+      { room: roomName, roomAdmin: true },
+    )
+    const identity = await liveIdentity('teacher', teacherUserId)
+    present = (data.participants || []).some((participant) => participant.identity === identity)
+  } catch {
+    present = false
+  }
+  teacherPresenceCache.set(roomName, { present, expiresAt: now + 4000 })
+  return present
+}
+
+interface StudentTokenResponse {
+  token: string
+  wsUrl: string
+  roomName: string
+  identity: string
+  role: 'student'
+  teacherIdentity: string
+  teacherName: string
+  speakerRoomName: string
+  expiresIn: number
+}
+
+async function issueStudentLiveToken(
+  env: Env,
+  user: UserRow,
+  access: StudentRoomAccess,
+): Promise<StudentTokenResponse> {
+  const cfg = liveKitConfig(env)
+  if (!cfg) throw new Error('LiveKit is not configured on this server.')
+  const identity = await liveIdentity('student', user.id)
+  const teacherIdentity = await liveIdentity('teacher', access.teacherUserId)
+  const token = await signLiveKitJwt(
+    env,
+    identity,
+    {
+      room: access.roomName,
+      roomJoin: true,
+      canPublish: false,
+      canSubscribe: true,
+      canPublishData: false,
+      hidden: true,
+    },
+    {
+      name: displayNameFor(user),
+      metadata: JSON.stringify({
+        role: 'student',
+        alias: aliasFor(user.id),
+        handRaised: false,
+      }),
+      ttlSeconds: LIVEKIT_TOKEN_TTL,
+    },
+  )
+  return {
+    token,
+    wsUrl: cfg.wsUrl,
+    roomName: access.roomName,
+    identity,
+    role: 'student',
+    teacherIdentity,
+    teacherName: access.teacherName,
+    speakerRoomName: liveSpeakerRoomName(access.teacherId),
+    expiresIn: LIVEKIT_TOKEN_TTL,
   }
 }
 
@@ -1906,6 +2105,73 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       return json({ error: 'Unknown action.' }, 400)
     }
 
+    // All courses with their current teacher — used by the admin assignment UI.
+    if (path === '/api/admin/courses' && method === 'GET') {
+      const { results } = await env.DB.prepare(
+        `SELECT c.id, c.name, c.subject, c.level, c.exam_session, c.price, c.created_at,
+                t.id AS teacher_id, t.name AS teacher_name,
+                (SELECT COUNT(*) FROM lessons l WHERE l.course_id = c.id) AS lesson_count,
+                (SELECT COUNT(*) FROM enrollments e WHERE e.course_id = c.id) AS student_count
+         FROM courses c JOIN teachers t ON t.id = c.teacher_id
+         ORDER BY c.created_at DESC, c.id DESC`,
+      ).all<Record<string, unknown>>()
+      return json(
+        (results || []).map((r) => ({
+          id: r.id,
+          name: r.name,
+          subject: r.subject,
+          level: r.level,
+          examSession: r.exam_session,
+          price: r.price,
+          teacherId: r.teacher_id,
+          teacherName: r.teacher_name,
+          lessonCount: r.lesson_count,
+          studentCount: r.student_count,
+          createdAt: r.created_at,
+        })),
+      )
+    }
+
+    // Assign one or many courses to a teacher. Courses keep their lessons and
+    // enrollments; only the owning teacher room changes.
+    if (path === '/api/admin/courses/assign' && method === 'POST') {
+      const body = await readJson<{ courseIds?: unknown; teacherId?: unknown }>(request)
+      const teacherId = Number(body.teacherId)
+      const courseIds = Array.isArray(body.courseIds)
+        ? [...new Set(body.courseIds.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))]
+        : []
+      if (!Number.isSafeInteger(teacherId) || teacherId <= 0)
+        return json({ error: 'Choose a valid teacher.' }, 400)
+      if (courseIds.length === 0 || courseIds.length > 200)
+        return json({ error: 'Choose at least one course.' }, 400)
+
+      const teacher = await env.DB.prepare('SELECT id, name FROM teachers WHERE id = ?1')
+        .bind(teacherId)
+        .first<{ id: number; name: string }>()
+      if (!teacher) return json({ error: 'Teacher room not found.' }, 404)
+
+      const placeholders = courseIds.map((_, index) => `?${index + 1}`).join(', ')
+      const { results } = await env.DB.prepare(`SELECT id FROM courses WHERE id IN (${placeholders})`)
+        .bind(...courseIds)
+        .all<{ id: number }>()
+      const found = new Set((results || []).map((row) => row.id))
+      const missing = courseIds.filter((id) => !found.has(id))
+      if (missing.length) return json({ error: `Course not found: ${missing.join(', ')}` }, 404)
+
+      await env.DB.batch(
+        courseIds.map((id) =>
+          env.DB.prepare('UPDATE courses SET teacher_id = ?1 WHERE id = ?2').bind(teacherId, id),
+        ),
+      )
+      return json({
+        ok: true,
+        teacherId,
+        teacherName: teacher.name,
+        updated: courseIds.length,
+        courseIds,
+      })
+    }
+
     // rooms overview: teacher rows + plan + usage
     if (path === '/api/admin/teachers' && method === 'GET') {
       const { results } = await env.DB.prepare(
@@ -2192,9 +2458,201 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   const teacher = user.role === 'teacher' || user.is_admin === 1
 
   /* ---------- live classroom (LiveKit) ---------- */
+  /** Teacher-only diagnostic. Never returns the URL path, key, or secret. */
+  if (path === '/api/livekit/diagnose' && method === 'GET') {
+    if (!teacher) return json({ error: 'Forbidden — teachers only.' }, 403)
+    const cfg = liveKitConfig(env)
+    if (!cfg) {
+      const missing = [
+        !cleanEnvValue(env.LIVEKIT_URL) && 'LIVEKIT_URL',
+        !cleanEnvValue(env.LIVEKIT_API_KEY) && 'LIVEKIT_API_KEY',
+        !cleanEnvValue(env.LIVEKIT_API_SECRET) && 'LIVEKIT_API_SECRET',
+      ].filter(Boolean)
+      return json({ configured: false, missing }, 503)
+    }
+
+    try {
+      const host = new URL(cfg.httpUrl).host
+      const serverToken = await signLiveKitJwt(env, 'empirica-diagnose', { roomList: true }, { ttlSeconds: 60 })
+      const response = await fetch(`${cfg.httpUrl}/twirp/livekit.RoomService/ListRooms`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${serverToken}`,
+          'content-type': 'application/json',
+          accept: 'application/json',
+        },
+        body: '{}',
+      })
+      const detail = (await response.text()).slice(0, 240)
+      return json({
+        configured: true,
+        host,
+        status: response.status,
+        livekit: response.ok ? 'ok' : 'rejected',
+        detail: response.ok ? undefined : detail,
+      })
+    } catch (err) {
+      return json(
+        {
+          configured: true,
+          host: (() => {
+            try {
+              return new URL(cfg.httpUrl).host
+            } catch {
+              return null
+            }
+          })(),
+          livekit: 'unreachable',
+          error: err instanceof Error ? err.message : 'Could not reach LiveKit.',
+        },
+        502,
+      )
+    }
+  }
+
+  /** Student: ask the teacher to let me into the room. No LiveKit token is
+   *  issued here; the student polls /join-status until the teacher accepts. */
+  if (path === '/api/livekit/join-request' && method === 'POST') {
+    if (teacher) return json({ error: 'Teachers do not need to request access.' }, 403)
+    if (user.role !== 'student') return json({ error: 'Forbidden — students only.' }, 403)
+    if (!(await checkRate(env, `livekit-join:${user.id}`, 30, 60_000)))
+      return json({ error: 'Too many join requests. Wait a moment.' }, 429)
+
+    const body = await readJson<{ roomName?: string }>(request)
+    const roomName = clean(body.roomName, 80)
+    const access = await studentRoomAccess(env, user.id, roomName)
+    if (!access) return json({ error: 'You are not enrolled in this class.' }, 403)
+
+    const now = Date.now()
+    const existing = await env.DB.prepare(
+      'SELECT status, expires_at FROM live_join_requests WHERE room_name = ?1 AND user_id = ?2',
+    )
+      .bind(roomName, user.id)
+      .first<{ status: string; expires_at: number }>()
+    const teacherPresent = await isTeacherInRoom(env, roomName, access.teacherUserId)
+
+    if (existing?.status === 'approved' && existing.expires_at > now) {
+      return json({
+        status: 'approved',
+        teacherPresent,
+        roomName,
+        teacherName: access.teacherName,
+        requestedAt: now,
+      })
+    }
+    if (existing?.status === 'pending' && existing.expires_at > now) {
+      return json({
+        status: 'pending',
+        teacherPresent,
+        roomName,
+        teacherName: access.teacherName,
+        requestedAt: now,
+      })
+    }
+
+    const identity = await liveIdentity('student', user.id)
+    await env.DB.prepare(
+      `INSERT INTO live_join_requests
+         (room_name, user_id, identity, teacher_id, status, requested_at, decided_at, expires_at)
+       VALUES (?1, ?2, ?3, ?4, 'pending', ?5, NULL, ?6)
+       ON CONFLICT(room_name, user_id) DO UPDATE SET
+         identity = excluded.identity,
+         teacher_id = excluded.teacher_id,
+         status = 'pending',
+         requested_at = excluded.requested_at,
+         decided_at = NULL,
+         expires_at = excluded.expires_at`,
+    )
+      .bind(roomName, user.id, identity, access.teacherId, now, now + LIVE_JOIN_PENDING_TTL)
+      .run()
+
+    return json({
+      status: 'pending',
+      teacherPresent,
+      roomName,
+      teacherName: access.teacherName,
+      requestedAt: now,
+    })
+  }
+
+  /** Student: poll the waiting room. Approved + teacher present returns a token. */
+  if (path === '/api/livekit/join-status' && method === 'GET') {
+    if (teacher) return json({ error: 'Forbidden — students only.' }, 403)
+    if (user.role !== 'student') return json({ error: 'Forbidden — students only.' }, 403)
+
+    const roomName = clean(url.searchParams.get('roomName'), 80)
+    const access = await studentRoomAccess(env, user.id, roomName)
+    if (!access) return json({ error: 'You are not enrolled in this class.' }, 403)
+
+    const now = Date.now()
+    const row = await env.DB.prepare(
+      'SELECT status, requested_at, expires_at FROM live_join_requests WHERE room_name = ?1 AND user_id = ?2',
+    )
+      .bind(roomName, user.id)
+      .first<{ status: string; requested_at: number; expires_at: number }>()
+    const teacherPresent = await isTeacherInRoom(env, roomName, access.teacherUserId)
+
+    if (!row)
+      return json({
+        status: 'none',
+        teacherPresent,
+        roomName,
+        teacherName: access.teacherName,
+      })
+    if (row.expires_at <= now) {
+      return json({
+        status: 'expired',
+        teacherPresent,
+        roomName,
+        teacherName: access.teacherName,
+      })
+    }
+    if (row.status === 'declined') {
+      return json({
+        status: 'declined',
+        teacherPresent,
+        roomName,
+        teacherName: access.teacherName,
+      })
+    }
+    if (row.status !== 'approved') {
+      return json({
+        status: 'pending',
+        teacherPresent,
+        roomName,
+        teacherName: access.teacherName,
+        requestedAt: row.requested_at,
+      })
+    }
+    if (!teacherPresent) {
+      return json({
+        status: 'approved',
+        teacherPresent: false,
+        roomName,
+        teacherName: access.teacherName,
+      })
+    }
+
+    return json({
+      status: 'approved',
+      teacherPresent: true,
+      ...(await issueStudentLiveToken(env, user, access)),
+    })
+  }
+
   if (path === '/api/livekit/token' && method === 'POST') {
     const cfg = liveKitConfig(env)
-    if (!cfg) return json({ error: 'Live classroom is not configured on this server.' }, 503)
+    if (!cfg) {
+      const missing = [
+        !(env.LIVEKIT_URL || '').trim() && 'LIVEKIT_URL',
+        !(env.LIVEKIT_API_KEY || '').trim() && 'LIVEKIT_API_KEY',
+        !(env.LIVEKIT_API_SECRET || '').trim() && 'LIVEKIT_API_SECRET',
+      ].filter(Boolean)
+      return json(
+        { error: `Live classroom is not configured. Missing: ${missing.join(', ')}.` },
+        503,
+      )
+    }
     if (!(await checkRate(env, `livekit-token:${user.id}`, 30, 60_000)))
       return json({ error: 'Too many token requests. Wait a minute and try again.' }, 429)
 
@@ -2268,44 +2726,21 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       const identity = await liveIdentity('student', user.id)
       if (body.identity && clean(body.identity, 120) !== identity)
         return json({ error: 'Identity must match the signed-in user.' }, 403)
-      const teacherIdentity = await liveIdentity('teacher', access.teacherUserId)
 
-      const token = await signLiveKitJwt(
-        env,
-        identity,
-        {
-          room: roomName,
-          roomJoin: true,
-          canPublish: false,
-          canSubscribe: true,
-          // Students never publish data: hand-raise and teacher controls go
-          // through the authenticated backend, so a student cannot broadcast
-          // a data packet and leak their identity to other students.
-          canPublishData: false,
-          hidden: true,
-        },
-        {
-          name: displayNameFor(user),
-          metadata: JSON.stringify({
-            role: 'student',
-            alias: aliasFor(user.id),
-            handRaised: false,
-          }),
-          ttlSeconds: LIVEKIT_TOKEN_TTL,
-        },
+      // Token issuance is also gated here. A student who calls /token directly
+      // must still have an accepted waiting-room request.
+      const approved = await env.DB.prepare(
+        `SELECT 1 AS ok FROM live_join_requests
+         WHERE room_name = ?1 AND user_id = ?2 AND status = 'approved' AND expires_at > ?3`,
       )
+        .bind(roomName, user.id, Date.now())
+        .first<{ ok: number }>()
+      if (!approved)
+        return json({ error: 'The teacher has not accepted your request yet.' }, 403)
+      if (!(await isTeacherInRoom(env, roomName, access.teacherUserId)))
+        return json({ error: 'The teacher has not joined the classroom yet.' }, 409)
 
-      return json({
-        token,
-        wsUrl: cfg.wsUrl,
-        roomName,
-        identity,
-        role: 'student',
-        teacherIdentity,
-        teacherName: access.teacherName,
-        speakerRoomName: liveSpeakerRoomName(access.teacherId),
-        expiresIn: LIVEKIT_TOKEN_TTL,
-      })
+      return json(await issueStudentLiveToken(env, user, access))
     } catch (err) {
       return json({ error: err instanceof Error ? err.message : 'Could not create a classroom token.' }, 502)
     }
@@ -2320,12 +2755,19 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     if (liveKitConfig(env) === null) return json({ error: 'Live classroom is not configured.' }, 503)
 
     try {
-      const data = await livekitRoomApi<{ participants?: LiveKitParticipantInfo[] }>(
-        env,
-        'ListParticipants',
-        { room: roomName },
-        { room: roomName, roomAdmin: true },
-      )
+      // If the classroom does not exist yet, still return the waiting room.
+      let data: { participants?: LiveKitParticipantInfo[] } = {}
+      try {
+        data = await livekitRoomApi<{ participants?: LiveKitParticipantInfo[] }>(
+          env,
+          'ListParticipants',
+          { room: roomName },
+          { room: roomName, roomAdmin: true },
+        )
+      } catch (error) {
+        const message = error instanceof Error ? error.message.toLowerCase() : ''
+        if (!message.includes('does not exist') && !message.includes('not found')) throw error
+      }
 
       // The side room tells us whether the approved student is actually
       // speaking. A missing room simply means nobody has been approved yet.
@@ -2351,13 +2793,107 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       const teacherIdentity = await liveIdentity('teacher', user.id)
       const now = Date.now()
       const attendees = (data.participants || [])
-        .filter((participant) => participant.identity && participant.identity !== teacherIdentity)
+        .filter(
+          (participant) =>
+            participant.identity &&
+            participant.identity !== teacherIdentity &&
+            !participant.identity.startsWith('tx_') &&
+            !participant.identity.startsWith('tl_'),
+        )
         .map((participant) => livekitAttendee(participant, now, speaking.has(participant.identity || '')))
         .sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0))
-      return json({ roomName, attendees, speakerRoomName: liveSpeakerRoomName(room.id), serverTime: now })
+
+      let waiting: {
+        identity: string
+        name: string
+        alias: string
+        requestedAt: number
+      }[] = []
+      try {
+        const rows = await env.DB.prepare(
+          `SELECT r.identity, r.user_id, r.requested_at,
+                  u.display_name, u.first_name, u.last_name
+           FROM live_join_requests r JOIN users u ON u.id = r.user_id
+           WHERE r.room_name = ?1 AND r.status = 'pending' AND r.expires_at > ?2
+           ORDER BY r.requested_at ASC`,
+        )
+          .bind(roomName, now)
+          .all<{
+            identity: string
+            user_id: string
+            requested_at: number
+            display_name: string | null
+            first_name: string | null
+            last_name: string | null
+          }>()
+        waiting = (rows.results || []).map((row) => ({
+          identity: row.identity,
+          name:
+            row.display_name ||
+            [row.first_name, row.last_name].filter(Boolean).join(' ') ||
+            aliasFor(row.user_id),
+          alias: aliasFor(row.user_id),
+          requestedAt: row.requested_at,
+        }))
+      } catch {
+        /* waiting-room table may not exist on an older deployment */
+      }
+
+      return json({
+        roomName,
+        attendees,
+        waiting,
+        speakerRoomName: liveSpeakerRoomName(room.id),
+        serverTime: now,
+      })
     } catch (err) {
       return json({ error: err instanceof Error ? err.message : 'Could not list attendees.' }, 502)
     }
+  }
+
+  /** Teacher only: approve a waiting student. The student's next poll receives
+   *  a token once the teacher is present in the room. */
+  if (path === '/api/livekit/waiting/accept' && method === 'POST') {
+    if (!teacher) return json({ error: 'Forbidden — teachers only.' }, 403)
+    const room = await liveTeacherRow(env, user.id)
+    if (!room) return json({ error: 'No teacher room linked to this account.' }, 403)
+    const body = await readJson<{ identity?: string }>(request)
+    const identity = clean(body.identity, 80)
+    if (!identity.startsWith('s_')) return json({ error: 'Invalid student identity.' }, 400)
+
+    const now = Date.now()
+    const result = await env.DB.prepare(
+      `UPDATE live_join_requests
+       SET status = 'approved', decided_at = ?1, expires_at = ?2
+       WHERE room_name = ?3 AND identity = ?4 AND status = 'pending' AND expires_at > ?5`,
+    )
+      .bind(now, now + LIVE_JOIN_APPROVED_TTL, liveRoomName(room.id), identity, now)
+      .run()
+    if (!result.meta.changes)
+      return json({ error: 'That request has expired or was already handled.' }, 404)
+    return json({ ok: true, status: 'approved' })
+  }
+
+  /** Teacher only: decline a waiting student. */
+  if (path === '/api/livekit/waiting/decline' && method === 'POST') {
+    if (!teacher) return json({ error: 'Forbidden — teachers only.' }, 403)
+    const room = await liveTeacherRow(env, user.id)
+    if (!room) return json({ error: 'No teacher room linked to this account.' }, 403)
+    const body = await readJson<{ identity?: string }>(request)
+    const identity = clean(body.identity, 80)
+    if (!identity.startsWith('s_')) return json({ error: 'Invalid student identity.' }, 400)
+
+    const now = Date.now()
+    const result = await env.DB.prepare(
+      `UPDATE live_join_requests
+       SET status = 'declined', decided_at = ?1, expires_at = ?2
+       WHERE room_name = ?3 AND identity = ?4 AND status = 'pending' AND expires_at > ?5`,
+    )
+      .bind(now, now + LIVE_JOIN_DECLINED_TTL, liveRoomName(room.id), identity, now)
+      .run()
+    if (!result.meta.changes)
+      return json({ error: 'That request has expired or was already handled.' }, 404)
+    return json({ ok: true, status: 'declined' })
   }
 
   /** Teacher only: remotely mute a student and revoke their mic permission. */
@@ -2387,7 +2923,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           { room: roomName, roomAdmin: true },
         )
       }
-      await setStudentMicPermission(env, roomName, identity, false)
+      await revokeStudentMicPublish(env, roomName, identity)
       await removeSpeakerParticipant(env, room.id, identity)
       await updateLiveMetadata(env, roomName, identity, participant.metadata, {
         micAllowed: false,
@@ -2451,7 +2987,10 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         }
       }
 
-      await setStudentMicPermission(env, roomName, identity, allowMic)
+      // The audience room stays subscribe-only in BOTH directions of the
+      // grant. Approval is signalled via metadata/control packets; it never
+      // gives the student a publishable main-room token.
+      await revokeStudentMicPublish(env, roomName, identity)
       if (!allowMic) {
         for (const track of participant.tracks || []) {
           if (!isMicTrack(track) || track.muted || !track.sid) continue
@@ -2493,7 +3032,14 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     if (!(await checkRate(env, `livekit-speaker:${user.id}`, 30, 60_000)))
       return json({ error: 'Too many speaker token requests. Wait a moment.' }, 429)
     const cfg = liveKitConfig(env)
-    if (!cfg) return json({ error: 'Live classroom is not configured.' }, 503)
+    if (!cfg) {
+      const missing = [
+        !(env.LIVEKIT_URL || '').trim() && 'LIVEKIT_URL',
+        !(env.LIVEKIT_API_KEY || '').trim() && 'LIVEKIT_API_KEY',
+        !(env.LIVEKIT_API_SECRET || '').trim() && 'LIVEKIT_API_SECRET',
+      ].filter(Boolean)
+      return json({ error: `Live classroom is not configured. Missing: ${missing.join(', ')}.` }, 503)
+    }
     const body = await readJson<{ roomName?: string }>(request)
     const roomName = clean(body.roomName, 80)
 
@@ -2556,6 +3102,47 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       })
     } catch (err) {
       return json({ error: err instanceof Error ? err.message : 'Could not join the speaker room.' }, 502)
+    }
+  }
+
+  /** Teacher only: create/reuse an RTMP ingress for iPad screen broadcast. */
+  if (path === '/api/livekit/ingress' && method === 'POST') {
+    if (!teacher) return json({ error: 'Forbidden — teachers only.' }, 403)
+    const room = await liveTeacherRow(env, user.id)
+    if (!room) return json({ error: 'No teacher room linked to this account.' }, 403)
+    if (!liveKitConfig(env)) return json({ error: 'Live classroom is not configured.' }, 503)
+    if (!(await checkRate(env, `livekit-ingress:${user.id}`, 15, 60_000)))
+      return json({ error: 'Too many screen-share requests. Wait a moment.' }, 429)
+
+    try {
+      const ingress = await createTeacherScreenIngress(env, room.id, user)
+      return json({ ok: true, ...ingress, roomName: liveRoomName(room.id) })
+    } catch (err) {
+      return json(
+        {
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Could not create the iPad screen-share ingress. Is Ingress enabled on your LiveKit project?',
+        },
+        502,
+      )
+    }
+  }
+
+  /** Teacher only: stop the iPad screen-share ingress. */
+  if (path === '/api/livekit/ingress/stop' && method === 'POST') {
+    if (!teacher) return json({ error: 'Forbidden — teachers only.' }, 403)
+    const room = await liveTeacherRow(env, user.id)
+    if (!room) return json({ error: 'No teacher room linked to this account.' }, 403)
+    try {
+      await deleteTeacherScreenIngress(env, room.id, user.id)
+      return json({ ok: true })
+    } catch (err) {
+      return json(
+        { error: err instanceof Error ? err.message : 'Could not stop the screen-share ingress.' },
+        502,
+      )
     }
   }
 
@@ -2625,6 +3212,15 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         { room: speakerRoom, roomAdmin: true, roomCreate: true },
       ).catch(() => {
         /* side room may not exist */
+      })
+      await env.DB.prepare('DELETE FROM live_join_requests WHERE room_name = ?1')
+        .bind(roomName)
+        .run()
+        .catch(() => {
+          /* waiting-room table may not exist on an older deployment */
+        })
+      await deleteAllRoomIngress(env, roomName).catch(() => {
+        /* ingress may be disabled on the project */
       })
       return json({ ok: true })
     } catch (err) {

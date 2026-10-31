@@ -8,6 +8,8 @@ interface LiveStageProps {
   title: string
   hint: string
   fit?: 'cover' | 'contain'
+  /** Override for ingress tracks whose LiveKit source may be camera. */
+  screen?: boolean
   mirrored?: boolean
   className?: string
   children?: ReactNode
@@ -19,12 +21,13 @@ export default function LiveStage({
   title,
   hint,
   fit = 'cover',
+  screen,
   mirrored = false,
   className,
   children,
 }: LiveStageProps) {
   const source = trackRef?.source
-  const isScreen = source === 'screen_share'
+  const isScreen = screen ?? source === 'screen_share'
 
   return (
     <div

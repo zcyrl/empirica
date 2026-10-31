@@ -111,6 +111,30 @@ export interface FeedbackItem {
   authorAvatar?: string | null
 }
 
+export interface AdminCourse {
+  id: number
+  name: string
+  subject: string
+  level: string
+  examSession: string | null
+  price: number | null
+  teacherId: number
+  teacherName: string
+  lessonCount: number
+  studentCount: number
+  createdAt: number
+}
+
+export interface AdminTeacher {
+  id: number
+  name: string
+  email: string | null
+  plan: string | null
+  planStartedAt: number | null
+  roomStatus: string
+  usage: { courses: number; lessons: number }
+}
+
 export interface Announcement {
   id: string
   subject: string

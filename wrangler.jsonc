@@ -11,7 +11,6 @@
   ],
   "vars": {
     "EMAIL_FROM": "Empirica <onboarding@resend.dev>",
-    "ADMIN_EMAIL": "contact@empirica-igcse.com",
-    "RESEND_API_TOKEN": "REDACTED_RESEND_KEY"
+    "ADMIN_EMAIL": "contact@empirica-igcse.com"
   }
 }
