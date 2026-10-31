@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { Flame, CheckCircle2, BookMarked, PlayCircle } from 'lucide-react'
+import { CheckCircle2, BookMarked, PlayCircle } from 'lucide-react'
 import StatCard from '../components/StatCard'
 import { useAuthStore } from '../store/authStore'
 import { useOverview } from '../lib/useOverview'
@@ -115,45 +115,32 @@ export default function Dashboard() {
       )}
 
       {/* Recent activity */}
-      <div className="mt-10 grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <div>
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-[22px] font-semibold">Recent activity</h2>
-            <Link to="/history" className="font-ui text-[12.5px] text-accent hover:underline">
-              View full history →
-            </Link>
-          </div>
-          <div className="rounded-card border border-border bg-surface/80 divide-y divide-border/60">
-            {data.recent.length === 0 ? (
-              <p className="font-ui p-5 text-[13px] text-muted">Nothing logged yet — finish your first lesson!</p>
-            ) : (
-              data.recent.slice(0, 5).map((r) => (
-                <div key={r.id} className="flex items-center gap-3 p-5">
-                  <span className="bg-accent-soft text-accent font-ui rounded-full px-2 py-0.5 text-[10.5px] font-bold tracking-wide uppercase">
-                    Lesson
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[14px] font-semibold">{r.title}</p>
-                    <p className="font-ui text-[11.5px] text-muted">{r.courseName}</p>
-                  </div>
-                  <span className="font-ui shrink-0 text-[11.5px] text-muted">
-                    {new Date(r.completedAt).toLocaleDateString()}
-                  </span>
-                </div>
-              ))
-            )}
-          </div>
+      <div className="mt-10">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-[22px] font-semibold">Recent activity</h2>
+          <Link to="/history" className="font-ui text-[12.5px] text-accent hover:underline">
+            View full history →
+          </Link>
         </div>
-
-        <div className="rounded-card border border-border bg-surface/80 p-6">
-          <h2 className="text-[20px] font-semibold">Keep your streak alive</h2>
-          <p className="font-ui mt-2 text-[13.5px] leading-relaxed text-muted">
-            Students who finish at least one lesson a day retain far more by exam day. Finish a lesson
-            today — even a short one — and the flame keeps burning.
-          </p>
-          <p className="font-ui mt-4 flex items-center gap-2 text-[13.5px] font-semibold text-accent">
-            <Flame size={16} /> Current streak: {data.streakDays} day{data.streakDays === 1 ? '' : 's'}
-          </p>
+        <div className="rounded-card border border-border bg-surface/80 divide-y divide-border/60">
+          {data.recent.length === 0 ? (
+            <p className="font-ui p-5 text-[13px] text-muted">Nothing logged yet — finish your first lesson!</p>
+          ) : (
+            data.recent.slice(0, 5).map((r) => (
+              <div key={r.id} className="flex items-center gap-3 p-5">
+                <span className="bg-accent-soft text-accent font-ui rounded-full px-2 py-0.5 text-[10.5px] font-bold tracking-wide uppercase">
+                  Lesson
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[14px] font-semibold">{r.title}</p>
+                  <p className="font-ui text-[11.5px] text-muted">{r.courseName}</p>
+                </div>
+                <span className="font-ui shrink-0 text-[11.5px] text-muted">
+                  {new Date(r.completedAt).toLocaleDateString()}
+                </span>
+              </div>
+            ))
+          )}
         </div>
       </div>
     </div>

@@ -42,6 +42,7 @@ const teacherItems = [
   { to: '/teacher', icon: LayoutDashboard, label: 'Overview' },
   { to: '/teacher/room', icon: Crown, label: 'Room & Plan' },
   { to: '/teacher/lessons', icon: Upload, label: 'Upload Lessons' },
+  { to: '/teacher/live', icon: Video, label: 'Live Sessions' },
   { to: '/teacher/homework', icon: ClipboardPlus, label: 'Assign Homework' },
   { to: '/teacher/students', icon: UsersRound, label: 'My Students' },
   { to: '/feedback', icon: MessageSquareHeart, label: 'Feedback' },

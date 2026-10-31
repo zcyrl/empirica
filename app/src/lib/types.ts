@@ -69,6 +69,15 @@ export interface UserRow {
   isAdmin: boolean
   banned?: boolean
   banReason?: string | null
+  teacherRoom?: {
+    id: number
+    plan: string | null
+    planStartedAt: number | null
+    expiresAt: number | null
+    roomStatus: string
+    authorized: boolean
+    unlimited: boolean
+  } | null
   createdAt: number
   lastActive: number | null
 }

@@ -336,7 +336,7 @@
       if (authModalBtnText) authModalBtnText.textContent = authCurrentMode === "signup" ? "Creating account…" : "Signing in…";
 
       try {
-        var endpoint = authCurrentMode === "signup" ? "/api/auth/register" : "/api/auth/login";
+        var endpoint = authCurrentMode === "signup" ? "/api/auth/signup" : "/api/auth/login";
         var payload = authCurrentMode === "signup"
           ? { email: email, password: password, firstName: firstName, lastName: lastName, newsletterOptIn: newsletter }
           : { email: email, password: password };
@@ -352,11 +352,12 @@
           throw new Error(data.error || "Authentication failed.");
         }
 
-        if (data.token) {
-          set("empirica_token", data.token);
-          set("empirica_user", JSON.stringify(data.user));
-          window.location.href = "/app/dashboard";
-        }
+        // Sessions are cookie-based, so there may be no token in the response.
+        // Cache whatever we can and always continue into the app — otherwise the
+        // visitor stays on the landing page until a manual refresh.
+        if (data.token) set("empirica_token", data.token);
+        if (data.user) set("empirica_user", JSON.stringify(data.user));
+        window.location.replace(C.COURSES_URL || "/app/dashboard");
       } catch (err) {
         if (authModalError) {
           authModalError.textContent = err.message || "An unexpected error occurred.";

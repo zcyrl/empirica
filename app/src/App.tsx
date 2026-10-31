@@ -1,4 +1,4 @@
-import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
+import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import Sidebar from './components/Sidebar'
 import MobileNav from './components/MobileNav'
 import Toast from './components/Toast'
@@ -6,8 +6,7 @@ import BanOverlay from './components/BanOverlay'
 import Splash from './components/Splash'
 import { useAuthStore } from './store/authStore'
 import { useThemeStore } from './store/themeStore'
-import type { ReactNode } from 'react'
-import { useEffect } from 'react'
+import { Suspense, lazy, useEffect, type ReactNode } from 'react'
 
 import LoginPage from './pages/LoginPage'
 import SignupPage from './pages/SignupPage'
@@ -21,6 +20,7 @@ import ProfilePage from './pages/ProfilePage'
 import FeedbackPage from './pages/FeedbackPage'
 import RequestsPage from './pages/RequestsPage'
 import TeacherRoom from './pages/teacher/Room'
+import TeacherLiveSessions from './pages/teacher/LiveSessions'
 import UsersPage from './pages/UsersPage'
 import TeacherOverview from './pages/teacher/Overview'
 import TeacherLessons from './pages/teacher/Lessons'
@@ -32,6 +32,10 @@ import TherapyAvailability from './pages/therapy/Availability'
 import TherapySessions from './pages/therapy/Sessions'
 import LessonPlayer from './pages/LessonPlayer'
 
+// LiveKit is heavy; keep it out of the main bundle until someone opens a class.
+const TeacherLiveRoom = lazy(() => import('./components/live/TeacherLiveRoom'))
+const StudentLiveRoom = lazy(() => import('./components/live/StudentLiveRoom'))
+
 function GuestOnly({ children }: { children: ReactNode }) {
   const status = useAuthStore((s) => s.status)
   if (status === 'loading') return <Splash />
@@ -41,8 +45,12 @@ function GuestOnly({ children }: { children: ReactNode }) {
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const status = useAuthStore((s) => s.status)
+  const location = useLocation()
   if (status === 'loading') return <Splash />
-  if (status === 'guest') return <Navigate to="/login" replace />
+  if (status === 'guest') {
+    const from = encodeURIComponent(location.pathname + location.search)
+    return <Navigate to={`/login?from=${from}`} replace />
+  }
   return children
 }
 
@@ -63,6 +71,14 @@ function TeacherOnly({ children }: { children: ReactNode }) {
   return children
 }
 
+function StudentOnly({ children }: { children: ReactNode }) {
+  const user = useAuthStore((s) => s.user)
+  const status = useAuthStore((s) => s.status)
+  if (status === 'loading') return <Splash />
+  if (!user || user.role !== 'student') return <Navigate to="/dashboard" replace />
+  return children
+}
+
 function TherapistOnly({ children }: { children: ReactNode }) {
   const user = useAuthStore((s) => s.user)
   const status = useAuthStore((s) => s.status)
@@ -80,7 +96,6 @@ function AppLayout() {
       <main className="w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 py-4 pb-24 sm:px-6 md:px-8 md:py-7 md:pb-8">
         <Outlet />
       </main>
-      <Toast />
     </div>
   )
 }
@@ -99,6 +114,7 @@ export default function App() {
   return (
     <>
     <BanOverlay />
+    <Toast />
     <Routes>
       <Route
         element={
@@ -173,6 +189,14 @@ export default function App() {
           }
         />
         <Route
+          path="/teacher/live"
+          element={
+            <TeacherOnly>
+              <TeacherLiveSessions />
+            </TeacherOnly>
+          }
+        />
+        <Route
           path="/teacher/lessons"
           element={
             <TeacherOnly>
@@ -197,6 +221,33 @@ export default function App() {
           }
         />
       </Route>
+
+      {/* Full-screen live classroom routes: no sidebar, no app padding. */}
+      <Route
+        path="/live/teacher"
+        element={
+          <RequireAuth>
+            <TeacherOnly>
+              <Suspense fallback={<Splash />}>
+                <TeacherLiveRoom />
+              </Suspense>
+            </TeacherOnly>
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/live/student/:roomName"
+        element={
+          <RequireAuth>
+            <StudentOnly>
+              <Suspense fallback={<Splash />}>
+                <StudentLiveRoom />
+              </Suspense>
+            </StudentOnly>
+          </RequireAuth>
+        }
+      />
+
       <Route path="/" element={<Navigate to="/dashboard" replace />} />
       <Route
         path="/login"

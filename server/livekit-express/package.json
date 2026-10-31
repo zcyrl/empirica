@@ -1,0 +1,23 @@
+{
+  "name": "empirica-livekit-express",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Empirica Live Classroom API (LiveKit token + teacher controls)",
+  "main": "src/server.mjs",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "dev": "node --watch src/server.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.3",
+    "express": "^5.2.1",
+    "express-rate-limit": "^8.2.1",
+    "helmet": "^8.1.0",
+    "livekit-server-sdk": "^2.15.0"
+  }
+}
