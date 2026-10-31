@@ -26,6 +26,8 @@ export default function UsersPage() {
   const [grantEmail, setGrantEmail] = useState('')
   const [grantRole, setGrantRole] = useState<Role>('teacher')
   const [busy, setBusy] = useState(false)
+  const [banFor, setBanFor] = useState<string | null>(null)
+  const [banReason, setBanReason] = useState('')
 
   // Broadcast state
   const [subscribersCount, setSubscribersCount] = useState<number | null>(null)
@@ -80,6 +82,45 @@ export default function UsersPage() {
       push(`${res.email} signed out everywhere — their device is kicked.`, 'ok')
     } catch (e) {
       push(e instanceof Error ? e.message : 'Failed to revoke session', 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const banUser = async (email: string) => {
+    const reason = (banReason || '').trim()
+    if (!reason) {
+      push('Type a reason — the user will see it when they try to sign in.', 'err')
+      return
+    }
+    setBusy(true)
+    try {
+      await api('/api/admin/users/' + encodeURIComponent(email) + '/action', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'ban', reason }),
+      })
+      push(`${email} banned. Their devices were signed out.`)
+      setBanFor(null)
+      setBanReason('')
+      reload()
+    } catch (e) {
+      push(e instanceof Error ? e.message : 'Failed to ban user', 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const unbanUser = async (email: string) => {
+    setBusy(true)
+    try {
+      await api('/api/admin/users/' + encodeURIComponent(email) + '/action', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'unban' }),
+      })
+      push(`${email} can sign in again.`)
+      reload()
+    } catch (e) {
+      push(e instanceof Error ? e.message : 'Failed to unban user', 'err')
     } finally {
       setBusy(false)
     }
@@ -208,7 +249,8 @@ export default function UsersPage() {
           {/* Users List */}
           <div className="rounded-2xl border border-border bg-surface divide-y divide-border/60 overflow-hidden shadow-xs">
             {users.map((u) => (
-              <div key={u.id} className="flex flex-wrap items-center gap-3 p-4 hover:bg-surface-2/40 transition-colors">
+              <div key={u.id}>
+              <div className="flex flex-wrap items-center gap-3 p-4 hover:bg-surface-2/40 transition-colors">
                 <div className="bg-accent/15 text-accent flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[13px] font-bold overflow-hidden border border-border">
                   {u.avatarUrl ? (
                     <img src={u.avatarUrl} alt={u.email} className="h-full w-full object-cover" />
@@ -236,6 +278,11 @@ export default function UsersPage() {
                 >
                   {u.isAdmin ? 'Admin' : u.role === 'teacher' ? 'Teacher' : u.role === 'therapist' ? 'Therapist' : 'Student'}
                 </span>
+                {u.banned && (
+                  <span className="font-ui rounded-md border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-[10.5px] font-bold text-red-600 dark:text-red-400">
+                    BANNED
+                  </span>
+                )}
                 {!u.isAdmin && (
                   <>
                     <select
@@ -258,8 +305,60 @@ export default function UsersPage() {
                     >
                       Revoke session
                     </button>
+                    {u.banned ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => unbanUser(u.email)}
+                        className="font-ui rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-[12px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/20 dark:text-emerald-300 disabled:opacity-50 cursor-pointer"
+                      >
+                        Unban
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setBanFor(banFor === u.email ? null : u.email)
+                          setBanReason('')
+                        }}
+                        className="font-ui rounded-lg border border-border px-3 py-1.5 text-[12px] font-semibold text-muted transition-colors hover:border-red-500 hover:text-red-500 disabled:opacity-50 cursor-pointer"
+                      >
+                        Ban
+                      </button>
+                    )}
                   </>
                 )}
+              </div>
+              {banFor === u.email && (
+                <div className="border-t border-border flex flex-wrap items-center gap-2 bg-red-500/5 px-4 py-3">
+                  <input
+                    autoFocus
+                    value={banReason}
+                    onChange={(e) => setBanReason(e.target.value)}
+                    placeholder="Reason shown to the user (e.g. Repeated payment abuse)"
+                    className="border-border bg-bg font-ui min-w-[240px] flex-1 rounded-lg border px-3 py-2 text-[13px] outline-none focus:border-red-400"
+                  />
+                  <span className="font-ui text-[11.5px] text-muted">
+                    Sends email in the notice: contact@empirica-igcse.com
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => banUser(u.email)}
+                    className="font-ui rounded-lg bg-red-600 px-3.5 py-2 text-[12.5px] font-semibold text-white hover:bg-red-500 disabled:opacity-60 cursor-pointer"
+                  >
+                    Confirm ban
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBanFor(null)}
+                    className="font-ui rounded-lg border border-border px-3 py-2 text-[12.5px] font-semibold text-muted hover:text-text cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
               </div>
             ))}
           </div>

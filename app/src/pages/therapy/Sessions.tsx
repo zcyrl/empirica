@@ -29,7 +29,7 @@ export default function TherapySessions() {
   useEffect(() => {
     api<SessionRow[]>('/api/therapy/sessions')
       .then(setRows)
-      .catch((e) => push(e instanceof Error ? e.message : 'Failed to load sessions', 'err'))
+      .catch((e) => { push(e instanceof Error ? e.message : 'Failed to load sessions', 'err'); setRows([]) })
   }, [push])
 
   if (!rows) return <Splash />
