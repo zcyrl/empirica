@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   salt          TEXT NOT NULL,
   first_name    TEXT,
+  middle_name   TEXT,
   last_name     TEXT,
   display_name  TEXT,
   avatar_url    TEXT,
@@ -56,6 +57,21 @@ CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start);
 
 CREATE INDEX IF NOT EXISTS idx_users_anonymous_last_active
   ON users(is_anonymous, last_active);
+
+-- Email verification (6-digit code). Code stored as SHA-256; after the code
+-- is confirmed a single-use verification token is issued for signup.
+CREATE TABLE IF NOT EXISTS email_verification_codes (
+  id                 TEXT PRIMARY KEY,
+  email              TEXT NOT NULL,
+  code_hash          TEXT NOT NULL,
+  verification_token TEXT,
+  verified           INTEGER NOT NULL DEFAULT 0,
+  attempts           INTEGER NOT NULL DEFAULT 0,
+  expires_at         INTEGER NOT NULL,
+  created_at         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_email_verify_email_created
+  ON email_verification_codes(email, created_at DESC);
 
 -- Teachers (seeded platform teachers; user_id links a login to a teacher)
 CREATE TABLE IF NOT EXISTS teachers (

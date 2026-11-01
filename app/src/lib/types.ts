@@ -64,6 +64,7 @@ export interface UserRow {
   email: string
   displayName: string | null
   firstName: string | null
+  middleName?: string | null
   lastName: string | null
   avatarUrl?: string | null
   bannerUrl?: string | null

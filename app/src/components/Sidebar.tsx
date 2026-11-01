@@ -101,7 +101,7 @@ export default function Sidebar() {
     navigate('/login')
   }
 
-  const name = user?.displayName || [user?.firstName, user?.lastName].filter(Boolean).join(' ') || user?.email.split('@')[0] || 'Student'
+  const name = user?.displayName || [user?.firstName, user?.middleName, user?.lastName].filter(Boolean).join(' ') || user?.email.split('@')[0] || 'Student'
   const initials = (name.slice(0, 1) || 'E').toUpperCase()
 
   return (

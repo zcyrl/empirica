@@ -7,6 +7,7 @@ export interface AuthUser {
   id?: string
   email: string
   firstName?: string | null
+  middleName?: string | null
   lastName?: string | null
   displayName?: string | null
   avatarUrl?: string | null
@@ -22,6 +23,7 @@ export interface AuthUser {
 
 export interface ProfilePatch {
   firstName?: string
+  middleName?: string
   lastName?: string
   displayName?: string
   avatarUrl?: string | null
@@ -39,10 +41,12 @@ interface AuthState {
     email: string,
     password: string,
     firstName?: string,
+    middleName?: string,
     lastName?: string,
     newsletterOptIn?: boolean,
     confirmPassword?: string,
     turnstileToken?: string,
+    verificationToken?: string,
   ) => Promise<void>
   login: (email: string, password: string) => Promise<void>
   logout: () => Promise<void>
@@ -60,10 +64,12 @@ export const useAuthStore = create<AuthState>((set) => ({
     email,
     password,
     firstName,
+    middleName,
     lastName,
     newsletterOptIn = true,
     confirmPassword,
     turnstileToken,
+    verificationToken,
   ) => {
     const user = await api<AuthUser>('/api/auth/signup', {
       method: 'POST',
@@ -71,10 +77,12 @@ export const useAuthStore = create<AuthState>((set) => ({
         email,
         password,
         firstName,
+        middleName,
         lastName,
         newsletterOptIn,
         confirmPassword,
         turnstileToken,
+        verificationToken,
       }),
     })
     set({ user, status: 'authed' })

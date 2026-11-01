@@ -420,6 +420,58 @@ async function sendMagicLinkEmail(
   }
 }
 
+async function sendVerificationCodeEmail(
+  env: Env,
+  to: string,
+  code: string,
+): Promise<{ success: boolean; error?: string }> {
+  const apiKey = getResendToken(env)
+  const from = env.EMAIL_FROM?.trim() || 'Empirica <onboarding@resend.dev>'
+  if (!apiKey) return { success: false, error: 'No Resend API key configured' }
+
+  const html = `
+<!DOCTYPE html>
+<html>
+<body style="margin:0;padding:24px 16px;background-color:#15110e;font-family:Inter,-apple-system,'Segoe UI',Roboto,sans-serif;color:#f3e9dd;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;margin:0 auto;background-color:#1e1814;border:1px solid #34291f;border-radius:24px;overflow:hidden;">
+    <tr><td style="padding:32px 32px 8px;text-align:center;">
+      <h1 style="margin:0;font-family:Georgia,serif;font-size:24px;font-weight:700;">Empirica</h1>
+      <div style="font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#d4a27a;font-weight:600;margin-top:4px;">Verify your email</div>
+    </td></tr>
+    <tr><td style="padding:16px 32px 28px;text-align:center;">
+      <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#a8957f;">Enter this 6-digit code to verify that this email belongs to you. It expires in <strong>10 minutes</strong>.</p>
+      <div style="font-size:34px;font-weight:800;letter-spacing:10px;color:#f3e9dd;background:#15110e;border:1px dashed #d4a27a;border-radius:14px;padding:14px 8px 14px 18px;margin:8px 0 16px;">${code}</div>
+      <p style="margin:0;font-size:12px;color:#8a7868;">Didn't request this? You can safely ignore this email.</p>
+    </td></tr>
+  </table>
+</body>
+</html>`
+
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        from,
+        to: [to],
+        subject: `Your Empirica verification code: ${code}`,
+        text: `Your Empirica verification code is: ${code}\n\nIt expires in 10 minutes. If you didn't request this, you can safely ignore this email.\n\n— The Empirica Team`,
+        html,
+      }),
+    })
+    if (!res.ok) {
+      const errBody = await res.text()
+      console.error('Resend verification code error:', res.status, errBody)
+      return { success: false, error: errBody }
+    }
+    return { success: true }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Network error'
+    console.error('Resend verification code failed:', err)
+    return { success: false, error: msg }
+  }
+}
+
 async function sendResendBroadcast(
   env: Env,
   recipients: string[],
@@ -544,6 +596,7 @@ interface UserRow {
   password_hash: string
   salt: string
   first_name: string | null
+  middle_name: string | null
   last_name: string | null
   display_name: string | null
   avatar_url: string | null
@@ -658,6 +711,7 @@ const publicUser = (u: UserRow) => ({
   id: u.id,
   email: u.email,
   firstName: u.first_name,
+  middleName: (u as { middle_name?: string | null }).middle_name ?? null,
   lastName: u.last_name,
   displayName: u.display_name,
   avatarUrl: u.avatar_url,
@@ -736,6 +790,7 @@ async function deleteUserPermanently(env: Env, user: { id: string; email: string
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(user.id),
     env.DB.prepare('DELETE FROM password_resets WHERE user_id = ?1').bind(user.id),
     env.DB.prepare('DELETE FROM magic_links WHERE user_id = ?1').bind(user.id),
+    env.DB.prepare('DELETE FROM email_verification_codes WHERE email = ?1').bind(user.email.toLowerCase()),
     env.DB.prepare('DELETE FROM enrollments WHERE user_id = ?1').bind(user.id),
     env.DB.prepare('DELETE FROM lesson_progress WHERE user_id = ?1').bind(user.id),
     env.DB.prepare('DELETE FROM watch_positions WHERE user_id = ?1').bind(user.id),
@@ -766,6 +821,133 @@ async function purgeExpiredBans(env: Env): Promise<number> {
   return (results || []).length
 }
 
+/* ─────────────────── email verification (6-digit code) ────────── */
+
+const VERIFY_CODE_TTL_MS = 10 * 60 * 1000 // 10 minutes
+const VERIFY_TOKEN_TTL_MS = 30 * 60 * 1000 // 30 minutes to finish signup
+const VERIFY_MAX_ATTEMPTS = 5
+
+function randomSixDigitCode(): string {
+  const bytes = new Uint8Array(4)
+  crypto.getRandomValues(bytes)
+  const n = new DataView(bytes.buffer).getUint32(0, false) % 900000
+  return String(100000 + n)
+}
+
+/** Throws on failure; deletes/consumes the token on success. */
+async function consumeVerificationToken(env: Env, email: string, token: string): Promise<void> {
+  const tokenHash = await sha256Hex(token)
+  const row = await env.DB.prepare(
+    `SELECT id FROM email_verification_codes
+     WHERE email = ?1 AND verification_token = ?2 AND verified = 1 AND expires_at > ?3
+     ORDER BY created_at DESC LIMIT 1`,
+  )
+    .bind(email.toLowerCase(), tokenHash, Date.now())
+    .first<{ id: string }>()
+  if (!row) throw new Error('Email verification expired or invalid. Please verify your email again.')
+  await env.DB.prepare('DELETE FROM email_verification_codes WHERE email = ?1').bind(email.toLowerCase()).run()
+}
+
+async function handleSendVerificationCode(request: Request, env: Env): Promise<Response> {
+  if (isLockdown(env)) return lockdownResponse()
+  const ip = clientIp(request)
+  if (
+    !(await checkRate(env, `verify:ip:${ip}`, 10, 60 * 60 * 1000)) ||
+    !(await checkRate(env, `verify:ip:min:${ip}`, 3, 5 * 60 * 1000))
+  ) {
+    return json({ error: 'Too many verification requests. Please try again later.' }, 429)
+  }
+
+  const body = await readJson<{ email?: string }>(request, 4_000)
+  const rawEmail = typeof body.email === 'string' ? body.email.trim() : ''
+  const email = clean(rawEmail, 254).toLowerCase()
+  if (rawEmail.length > 254) return json({ error: 'Email address is too long.' }, 400)
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return json({ error: 'Enter a valid email address.' }, 400)
+  }
+  if (!(await checkRate(env, `verify:em:${email}`, 5, 60 * 60 * 1000))) {
+    return json({ error: 'Too many codes sent to this email. Try again in an hour.' }, 429)
+  }
+
+  const exists = await env.DB.prepare('SELECT id FROM users WHERE email = ?1').bind(email).first()
+  if (exists) return json({ error: 'An account with this email already exists — try logging in.' }, 409)
+
+  const code = randomSixDigitCode()
+  const codeHash = await sha256Hex(code)
+  const now = Date.now()
+
+  // Invalidate older pending codes for this email, then store the new one.
+  await env.DB.prepare('DELETE FROM email_verification_codes WHERE email = ?1').bind(email).run()
+  await env.DB.prepare(
+    `INSERT INTO email_verification_codes (id, email, code_hash, verified, attempts, expires_at, created_at)
+     VALUES (?1, ?2, ?3, 0, 0, ?4, ?5)`,
+  )
+    .bind(crypto.randomUUID(), email, codeHash, now + VERIFY_CODE_TTL_MS, now)
+    .run()
+
+  const result = await sendVerificationCodeEmail(env, email, code)
+  if (!result.success) {
+    console.error('Verification code email failed:', result.error)
+    return json({ error: 'Could not send the verification email. Please try again later.' }, 502)
+  }
+  return json({ ok: true, message: 'A 6-digit verification code has been sent to your email.' })
+}
+
+async function handleVerifyCode(request: Request, env: Env): Promise<Response> {
+  const body = await readJson<{ email?: string; code?: string }>(request, 4_000)
+  const email = clean(body.email, 254).toLowerCase()
+  const code = typeof body.code === 'string' ? body.code.replace(/\D/g, '').slice(0, 6) : ''
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return json({ error: 'Enter a valid email address.' }, 400)
+  }
+  if (!/^\d{6}$/.test(code)) {
+    return json({ error: 'Enter the 6-digit code from your email.' }, 400)
+  }
+
+  const row = await env.DB.prepare(
+    `SELECT * FROM email_verification_codes WHERE email = ?1 ORDER BY created_at DESC LIMIT 1`,
+  )
+    .bind(email)
+    .first<{
+      id: string
+      code_hash: string
+      verified: number
+      verification_token: string | null
+      attempts: number
+      expires_at: number
+    }>()
+  if (!row) return json({ error: 'No verification code was sent to this email. Please send a new code.' }, 400)
+  if (row.verified === 1 && row.verification_token) {
+    return json({ error: 'This email is already verified. Please continue creating your account.' }, 400)
+  }
+  if (Date.now() > row.expires_at) {
+    await env.DB.prepare('DELETE FROM email_verification_codes WHERE id = ?1').bind(row.id).run()
+    return json({ error: 'This code has expired. Please send a new code.' }, 400)
+  }
+  if (row.attempts >= VERIFY_MAX_ATTEMPTS) {
+    await env.DB.prepare('DELETE FROM email_verification_codes WHERE id = ?1').bind(row.id).run()
+    return json({ error: 'Too many wrong attempts. Please send a new code.' }, 429)
+  }
+
+  const hash = await sha256Hex(code)
+  if (!digestEquals(hash, row.code_hash)) {
+    await env.DB.prepare('UPDATE email_verification_codes SET attempts = attempts + 1 WHERE id = ?1')
+      .bind(row.id)
+      .run()
+    const left = VERIFY_MAX_ATTEMPTS - row.attempts - 1
+    return json({ error: `Incorrect code. ${left} attempt${left === 1 ? '' : 's'} left.` }, 400)
+  }
+
+  const token = randomToken()
+  const tokenHash = await sha256Hex(token)
+  await env.DB.prepare(
+    'UPDATE email_verification_codes SET verified = 1, verification_token = ?1, attempts = 0, expires_at = ?2 WHERE id = ?3',
+  )
+    .bind(tokenHash, Date.now() + VERIFY_TOKEN_TTL_MS, row.id)
+    .run()
+  return json({ ok: true, verificationToken: token })
+}
+
 /* ──────────────────────────── auth handlers ──────────────────────── */
 
 async function handleSignup(request: Request, env: Env): Promise<Response> {
@@ -776,9 +958,11 @@ async function handleSignup(request: Request, env: Env): Promise<Response> {
     password?: string
     confirmPassword?: string
     firstName?: string
+    middleName?: string
     lastName?: string
     newsletterOptIn?: boolean
     turnstileToken?: string
+    verificationToken?: string
     'cf-turnstile-response'?: string
   }>(request, 16_000)
 
@@ -787,8 +971,10 @@ async function handleSignup(request: Request, env: Env): Promise<Response> {
   const password = typeof body.password === 'string' ? body.password : ''
   const confirmPassword = typeof body.confirmPassword === 'string' ? body.confirmPassword : ''
   const firstNameField = textField(body.firstName, 60, 'First name')
+  const middleNameField = textField(body.middleName, 60, 'Middle name')
   const lastNameField = textField(body.lastName, 60, 'Last name')
   const firstName = firstNameField.value
+  const middleName = middleNameField.value
   const lastName = lastNameField.value
   const newsletterOptIn = body.newsletterOptIn !== false ? 1 : 0
   const turnstileToken =
@@ -799,12 +985,25 @@ async function handleSignup(request: Request, env: Env): Promise<Response> {
         : ''
 
   if (firstNameField.error) return json({ error: firstNameField.error }, 400)
+  if (middleNameField.error) return json({ error: middleNameField.error }, 400)
   if (lastNameField.error) return json({ error: lastNameField.error }, 400)
   if (rawEmail.length > 254) return json({ error: 'Email address is too long.' }, 400)
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Enter a valid email address.' }, 400)
   if (password.length < 8) return json({ error: 'Password must be at least 8 characters.' }, 400)
   if (password.length > 200) return json({ error: 'Password must be 200 characters or fewer.' }, 400)
   if (confirmPassword && confirmPassword !== password) return json({ error: 'Passwords do not match.' }, 400)
+
+  // Email ownership proof: the 6-digit code must have been verified first.
+  const verificationToken = typeof body.verificationToken === 'string' ? body.verificationToken.trim() : ''
+  if (!verificationToken) {
+    return json({ error: 'Please verify your email with the 6-digit code first.' }, 400)
+  }
+  try {
+    await consumeVerificationToken(env, email, verificationToken)
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : 'Email verification required.'
+    return json({ error: msg }, 403)
+  }
 
   // CAPTCHA before any account lookup / write.
   const captcha = await verifyTurnstile(request, env, turnstileToken, 'signup')
@@ -827,8 +1026,8 @@ async function handleSignup(request: Request, env: Env): Promise<Response> {
   const isAdmin = email === getAdminEmail(env) ? 1 : 0
 
   await env.DB.prepare(
-    `INSERT INTO users (id, email, password_hash, salt, first_name, last_name, display_name, role, is_admin, newsletter_opt_in, created_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'student', ?8, ?9, ?10)`,
+    `INSERT INTO users (id, email, password_hash, salt, first_name, middle_name, last_name, display_name, role, is_admin, newsletter_opt_in, email_verified, created_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'student', ?9, ?10, 1, ?11)`,
   )
     .bind(
       id,
@@ -836,8 +1035,9 @@ async function handleSignup(request: Request, env: Env): Promise<Response> {
       passwordHash,
       salt,
       firstName || null,
+      middleName || null,
       lastName || null,
-      firstName ? `${firstName}${lastName ? ' ' + lastName : ''}` : null,
+      firstName ? `${firstName}${middleName ? ' ' + middleName : ''}${lastName ? ' ' + lastName : ''}` : null,
       isAdmin,
       newsletterOptIn,
       Date.now(),
@@ -2055,6 +2255,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
 
   /* ---------- public / auth ---------- */
   if (path === '/api/auth/signup' && method === 'POST') return handleSignup(request, env)
+  if (path === '/api/auth/send-code' && method === 'POST') return handleSendVerificationCode(request, env)
+  if (path === '/api/auth/verify-code' && method === 'POST') return handleVerifyCode(request, env)
   if (path === '/api/auth/login' && method === 'POST') return handleLogin(request, env)
   if (path === '/api/auth/logout' && method === 'POST') return handleLogout(request, env)
   if (path === '/api/auth/forgot-password' && method === 'POST') return handleForgotPassword(request, env)
@@ -2093,6 +2295,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     if (!user) return json({ error: 'Unauthorized' }, 401)
     const body = await readJson<{
       firstName?: string
+      middleName?: string
       lastName?: string
       displayName?: string
       avatarUrl?: string | null
@@ -2100,6 +2303,10 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       newsletterOptIn?: boolean
     }>(request)
     const firstName = body.firstName !== undefined ? clean(body.firstName, 60) : user.first_name
+    const middleName =
+      body.middleName !== undefined
+        ? clean(body.middleName, 60)
+        : ((user as unknown as { middle_name?: string | null }).middle_name ?? null)
     const lastName = body.lastName !== undefined ? clean(body.lastName, 60) : user.last_name
     const displayName = body.displayName !== undefined ? clean(body.displayName, 80) : user.display_name
     const avatarUrl = body.avatarUrl !== undefined ? body.avatarUrl : user.avatar_url
@@ -2108,10 +2315,11 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       body.newsletterOptIn !== undefined ? (body.newsletterOptIn ? 1 : 0) : user.newsletter_opt_in
 
     await env.DB.prepare(
-      'UPDATE users SET first_name = ?1, last_name = ?2, display_name = ?3, avatar_url = ?4, banner_url = ?5, newsletter_opt_in = ?6 WHERE id = ?7',
+      'UPDATE users SET first_name = ?1, middle_name = ?2, last_name = ?3, display_name = ?4, avatar_url = ?5, banner_url = ?6, newsletter_opt_in = ?7 WHERE id = ?8',
     )
       .bind(
         firstName || null,
+        middleName || null,
         lastName || null,
         displayName || null,
         avatarUrl || null,
@@ -2260,7 +2468,11 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       await env.DB.prepare('UPDATE users SET role = ?1 WHERE id = ?2').bind(role, target.id).run()
 
       const name =
-        target.display_name || [target.first_name, target.last_name].filter(Boolean).join(' ') || email.split('@')[0]
+        target.display_name ||
+        [target.first_name, (target as { middle_name?: string | null }).middle_name, target.last_name]
+          .filter(Boolean)
+          .join(' ') ||
+        email.split('@')[0]
 
       // keep the teachers/therapists tables in sync so each portal has an identity
       if (role === 'teacher') {

@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { X, Eye, EyeOff, Loader2, Mail, Check, KeyRound } from 'lucide-react'
+import { X, Eye, EyeOff, Loader2, Mail, Check, ShieldCheck, Send } from 'lucide-react'
 import { useAuthStore } from '../store/authStore'
 import { useToastStore } from '../store/toastStore'
 import { cn } from '../lib/cn'
@@ -30,6 +30,7 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [firstName, setFirstName] = useState('')
+  const [middleName, setMiddleName] = useState('')
   const [lastName, setLastName] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [emailFeatures, setEmailFeatures] = useState(true)
@@ -38,9 +39,87 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
   const [turnstileToken, setTurnstileToken] = useState('')
   const [turnstileKey, setTurnstileKey] = useState(0)
   const [magicLinkSent, setMagicLinkSent] = useState(false)
-  const [magicSandboxLink, setMagicSandboxLink] = useState('')
   const [forgotSent, setForgotSent] = useState(false)
-  const [forgotSandboxLink, setForgotSandboxLink] = useState('')
+
+  // Email verification (signup only): 6-digit code proves ownership.
+  const [code, setCode] = useState('')
+  const [codeSent, setCodeSent] = useState(false)
+  const [emailVerified, setEmailVerified] = useState(false)
+  const [verificationToken, setVerificationToken] = useState('')
+  const [codeBusy, setCodeBusy] = useState(false)
+  const [verifyBusy, setVerifyBusy] = useState(false)
+  const [resendCooldown, setResendCooldown] = useState(0)
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return
+    const t = setTimeout(() => setResendCooldown((s) => Math.max(0, s - 1)), 1000)
+    return () => clearTimeout(t)
+  }, [resendCooldown])
+
+  const handleEmailChange = (value: string) => {
+    setEmail(value)
+    // Changing the email invalidates any pending verification.
+    if (emailVerified || verificationToken || codeSent) {
+      setEmailVerified(false)
+      setVerificationToken('')
+      setCodeSent(false)
+      setCode('')
+    }
+  }
+
+  const handleSendCode = async () => {
+    setError('')
+    const trimmed = email.trim()
+    if (!trimmed || !trimmed.includes('@')) {
+      setError('Please enter a valid email address first.')
+      return
+    }
+    setCodeBusy(true)
+    try {
+      const res = await fetch('/api/auth/send-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: trimmed }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Failed to send verification code.')
+      setCodeSent(true)
+      setResendCooldown(60)
+      push('6-digit verification code sent! Check your inbox (and spam folder).')
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to send verification code.'
+      setError(msg)
+    } finally {
+      setCodeBusy(false)
+    }
+  }
+
+  const handleVerifyCode = async () => {
+    setError('')
+    const digits = code.replace(/\D/g, '').slice(0, 6)
+    if (!/^\d{6}$/.test(digits)) {
+      setError('Enter the 6-digit code from your email.')
+      return
+    }
+    setVerifyBusy(true)
+    try {
+      const res = await fetch('/api/auth/verify-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), code: digits }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Verification failed.')
+      setEmailVerified(true)
+      setVerificationToken(data.verificationToken || '')
+      push('Email verified! You can now create your account.')
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Verification failed.'
+      setError(msg)
+    } finally {
+      setVerifyBusy(false)
+    }
+  }
 
   const handleClose = () => {
     if (onClose) {
@@ -56,8 +135,6 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
     setError('')
     setForgotSent(false)
     setMagicLinkSent(false)
-    setMagicSandboxLink('')
-    setForgotSandboxLink('')
     setTurnstileToken('')
     setTurnstileKey((key) => key + 1)
     setMode(newMode)
@@ -162,17 +239,29 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
       return
     }
 
+    if (mode === 'signup' && (!emailVerified || !verificationToken)) {
+      setError('Please verify your email with the 6-digit code first.')
+      return
+    }
+
     setBusy(true)
     try {
       if (mode === 'signup') {
+        if (!emailVerified || !verificationToken) {
+          setError('Please verify your email with the 6-digit code first.')
+          setBusy(false)
+          return
+        }
         await signup(
           email.trim(),
           password,
           firstName.trim(),
+          middleName.trim(),
           lastName.trim(),
           emailFeatures,
           confirmPassword,
           turnstileToken,
+          verificationToken,
         )
         push('Account created! Welcome to Empirica 🎉')
       } else {
@@ -222,7 +311,7 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
   }
 
   return (
-    <div className="relative w-full max-w-[460px] rounded-3xl border border-border bg-surface p-6 sm:p-8 text-text shadow-2xl backdrop-blur-2xl transition-all duration-300">
+    <div className="relative w-full max-w-[460px] max-h-[92vh] overflow-y-auto rounded-3xl border border-border bg-surface p-6 sm:p-8 text-text shadow-2xl backdrop-blur-2xl transition-all duration-300">
       {/* Top Header Row with Only Close Button (No redundant Back button) */}
       <div className="flex items-center justify-end pb-3">
         <button
@@ -286,32 +375,38 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
       )}
 
       {/* Auth Form with smooth element transitions */}
-      <form onSubmit={handleSubmit} className="space-y-3.5">
-        {/* Name Fields (smooth slide down when creating account) */}
+      <form onSubmit={handleSubmit} className="space-y-3">
+        {/* Name fields — stacked vertically to fit inside the sign-in card */}
         <div
           className={cn(
-            'grid grid-cols-2 gap-2.5 overflow-hidden transition-all duration-300 ease-in-out',
-            mode === 'signup' ? 'max-h-24 opacity-100 mb-1' : 'max-h-0 opacity-0 mb-0 pointer-events-none',
+            'overflow-hidden transition-all duration-300 ease-in-out',
+            mode === 'signup' ? 'max-h-64 opacity-100 mb-1' : 'max-h-0 opacity-0 mb-0 pointer-events-none',
           )}
         >
-          <div>
+          <div className="space-y-2">
             <input
               type="text"
               value={firstName}
               onChange={(e) => setFirstName(e.target.value)}
               placeholder="First name"
               tabIndex={mode === 'signup' ? 0 : -1}
-              className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
+              className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
             />
-          </div>
-          <div>
+            <input
+              type="text"
+              value={middleName}
+              onChange={(e) => setMiddleName(e.target.value)}
+              placeholder="Middle name (optional)"
+              tabIndex={mode === 'signup' ? 0 : -1}
+              className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
+            />
             <input
               type="text"
               value={lastName}
               onChange={(e) => setLastName(e.target.value)}
               placeholder="Last name"
               tabIndex={mode === 'signup' ? 0 : -1}
-              className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
+              className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
             />
           </div>
         </div>
@@ -319,15 +414,65 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
         {/* Email Input (hidden in reset mode) */}
         {mode !== 'reset' && (
           <div>
-            <input
-              type="email"
-              required
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
-              className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
-            />
+            <div className={cn(mode === 'signup' && 'flex gap-2')}>
+              <input
+                type="email"
+                required
+                autoComplete="email"
+                value={email}
+                onChange={(e) => (mode === 'signup' ? handleEmailChange(e.target.value) : setEmail(e.target.value))}
+                placeholder="you@example.com"
+                className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
+              />
+              {mode === 'signup' && (
+                <button
+                  type="button"
+                  onClick={handleSendCode}
+                  disabled={codeBusy || emailVerified || resendCooldown > 0}
+                  className="shrink-0 inline-flex items-center gap-1.5 rounded-2xl border border-accent/40 bg-accent/10 px-3.5 text-[12.5px] font-semibold text-accent hover:bg-accent/20 transition-colors disabled:opacity-50 cursor-pointer"
+                  title="Send 6-digit verification code to this email"
+                >
+                  {codeBusy ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
+                  <span>{emailVerified ? 'Sent' : codeSent && resendCooldown > 0 ? `${resendCooldown}s` : codeSent ? 'Resend' : 'Send code'}</span>
+                </button>
+              )}
+            </div>
+
+            {/* 6-digit verification step (signup only) */}
+            {mode === 'signup' && codeSent && !emailVerified && (
+              <div className="mt-2 rounded-2xl border border-accent/30 bg-accent/5 p-3">
+                <p className="text-[12px] text-muted leading-snug">
+                  Enter the 6-digit code sent to <strong className="text-text">{email}</strong>. Check spam/junk too.
+                </p>
+                <div className="mt-2 flex gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="123456"
+                    maxLength={6}
+                    className="w-full rounded-xl border border-border bg-surface-2 px-4 py-2.5 text-center text-[16px] font-bold tracking-[0.4em] text-text placeholder:text-muted/40 placeholder:tracking-normal placeholder:font-normal outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleVerifyCode}
+                    disabled={verifyBusy || code.replace(/\D/g, '').length !== 6}
+                    className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-bold text-white hover:opacity-90 transition-opacity disabled:opacity-50 cursor-pointer"
+                  >
+                    {verifyBusy ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}
+                    <span>Verify</span>
+                  </button>
+                </div>
+              </div>
+            )}
+            {mode === 'signup' && emailVerified && (
+              <div className="mt-2 flex items-center gap-2 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-[12.5px] text-emerald-400">
+                <ShieldCheck size={15} />
+                <span className="font-medium">Email verified — this address belongs to you.</span>
+              </div>
+            )}
           </div>
         )}
 
