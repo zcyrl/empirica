@@ -520,7 +520,7 @@ export default function UsersPage() {
                   title={u.teacherRoom ? 'Open teacher profile panel' : undefined}
                 >
                   <p className="truncate text-[14px] font-semibold">
-                    {u.displayName || [u.firstName, u.lastName].filter(Boolean).join(' ') || u.email.split('@')[0]}
+                    {u.displayName || [u.firstName, (u as { middleName?: string | null }).middleName, u.lastName].filter(Boolean).join(' ') || u.email.split('@')[0]}
                     {u.teacherRoom && (
                       <span
                         className={

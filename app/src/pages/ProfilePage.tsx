@@ -47,6 +47,7 @@ export default function ProfilePage() {
   // Edit personal info state
   const [isEditingInfo, setIsEditingInfo] = useState(false)
   const [firstName, setFirstName] = useState(user?.firstName || '')
+  const [middleName, setMiddleName] = useState(user?.middleName || '')
   const [lastName, setLastName] = useState(user?.lastName || '')
   const [displayName, setDisplayName] = useState(user?.displayName || '')
   const [savingInfo, setSavingInfo] = useState(false)
@@ -79,6 +80,7 @@ export default function ProfilePage() {
   useEffect(() => {
     if (user) {
       setFirstName(user.firstName || '')
+      setMiddleName(user.middleName || '')
       setLastName(user.lastName || '')
       setDisplayName(user.displayName || '')
       setNewsletterOptIn(user.newsletterOptIn !== false)
@@ -113,7 +115,7 @@ export default function ProfilePage() {
   })()
 
   const fullName =
-    [user?.firstName, user?.lastName].filter(Boolean).join(' ') ||
+    [user?.firstName, user?.middleName, user?.lastName].filter(Boolean).join(' ') ||
     user?.displayName ||
     user?.email?.split('@')[0] ||
     'Student'
@@ -184,6 +186,7 @@ export default function ProfilePage() {
       setSavingInfo(true)
       await updateProfile({
         firstName: firstName.trim() || undefined,
+        middleName: middleName.trim() || undefined,
         lastName: lastName.trim() || undefined,
         displayName: displayName.trim() || undefined,
       })
@@ -522,6 +525,17 @@ export default function ProfilePage() {
                   />
                 </div>
                 <div>
+                  <label className="block text-[11.5px] font-semibold text-muted mb-1">
+                    Middle Name <span className="text-muted/70 font-normal">(optional)</span>
+                  </label>
+                  <input
+                    value={middleName}
+                    onChange={(e) => setMiddleName(e.target.value)}
+                    placeholder="e.g. Ahmed"
+                    className="w-full rounded-lg border border-border bg-bg px-3 py-1.5 text-text outline-none focus:border-accent"
+                  />
+                </div>
+                <div>
                   <label className="block text-[11.5px] font-semibold text-muted mb-1">Last Name</label>
                   <input
                     value={lastName}
@@ -563,6 +577,10 @@ export default function ProfilePage() {
                 <div className="flex items-center justify-between py-1.5 border-b border-border/50">
                   <span className="text-muted">First Name</span>
                   <span className="font-semibold text-text">{user?.firstName || '—'}</span>
+                </div>
+                <div className="flex items-center justify-between py-1.5 border-b border-border/50">
+                  <span className="text-muted">Middle Name</span>
+                  <span className="font-semibold text-text">{user?.middleName || '—'}</span>
                 </div>
                 <div className="flex items-center justify-between py-1.5 border-b border-border/50">
                   <span className="text-muted">Last Name</span>
