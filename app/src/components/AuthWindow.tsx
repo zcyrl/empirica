@@ -438,11 +438,20 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
               )}
             </div>
 
-            {/* 6-digit verification step (signup only) */}
-            {mode === 'signup' && codeSent && !emailVerified && (
+            {/* 6-digit verification step (signup only) — always visible so
+                there is a place to enter the code, even before first send */}
+            {mode === 'signup' && !emailVerified && (
               <div className="mt-2 rounded-2xl border border-accent/30 bg-accent/5 p-3">
                 <p className="text-[12px] text-muted leading-snug">
-                  Enter the 6-digit code sent to <strong className="text-text">{email}</strong>. Check spam/junk too.
+                  {codeSent ? (
+                    <>
+                      Enter the 6-digit code sent to <strong className="text-text">{email}</strong>. Check spam/junk too.
+                    </>
+                  ) : (
+                    <>
+                      Press <strong className="text-text">Send code</strong> to get a 6-digit code at your email, then enter it here.
+                    </>
+                  )}
                 </p>
                 <div className="mt-2 flex gap-2">
                   <input
