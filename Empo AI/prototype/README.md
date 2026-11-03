@@ -38,6 +38,31 @@ MODEL_NAME=deepseek-v4.1-flash
 `.env` is ignored by git. Never commit it. The prototype sends requests only to
 the configured `BASE_URL` / model endpoint.
 
+### Troubleshooting: `No module named 'openai'`
+
+That means you are using the system Python, not the project virtualenv. Activate
+it first:
+
+```fish
+cd '/home/vom/Projects/Empirica/Empo AI/prototype'
+source .venv/bin/activate.fish
+python answer.py "how do i test for hydrogen gas"
+```
+
+Or call the venv Python directly without activating:
+
+```fish
+.venv/bin/python answer.py "how do i test for hydrogen gas"
+```
+
+Do not install the dependencies globally. If `.venv` is missing, recreate it:
+
+```fish
+python3 -m venv .venv
+source .venv/bin/activate.fish
+pip install -r requirements.txt
+```
+
 The input PDF is `data/0620_syllabus.pdf` (Cambridge IGCSE Chemistry 0620,
 2026–2028). It is included so the commands work from a fresh checkout.
 
