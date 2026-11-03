@@ -115,7 +115,11 @@ const SESSION_COOKIE = 'empr_session'
  *  detect "logged in" (the real session cookie is HttpOnly and invisible to JS). */
 const HINT_COOKIE = 'empr_hint'
 const SESSION_TTL = 60 * 60 * 24 * 7 // 7 days, sliding
-const PBKDF2_ITERATIONS = 25_000
+const PBKDF2_LEGACY_ITERATIONS = 25_000
+/** Default for new hashes. 50k SHA-256 keeps logins inside the Workers free-plan
+ *  CPU budget (100k measured ~144ms in Node and risks CPU-exceeded). Versioned
+ *  format allows changing this safely. */
+const PBKDF2_DEFAULT_ITERATIONS = 50_000
 const BAN_RETENTION_DAYS = 90
 const BAN_RETENTION_MS = BAN_RETENTION_DAYS * 24 * 60 * 60 * 1000
 const ANONYMOUS_RETENTION_DAYS = 7
@@ -131,6 +135,10 @@ const SECURITY_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'X-Frame-Options': 'SAMEORIGIN',
+  // API returns JSON only: lock down framing / plugins if a browser renders it.
+  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+  'Cross-Origin-Resource-Policy': 'same-origin',
 }
 
 const json = (
@@ -151,17 +159,46 @@ const json = (
   return new Response(JSON.stringify(data), { status, headers: h })
 }
 
-async function pbkdf2(password: string, saltHex: string): Promise<string> {
+async function pbkdf2(password: string, saltHex: string, iterations = PBKDF2_LEGACY_ITERATIONS): Promise<string> {
   const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, [
     'deriveBits',
   ])
   const salt = hexToBytes(saltHex)
   const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', hash: 'SHA-256', salt, iterations: PBKDF2_ITERATIONS },
+    { name: 'PBKDF2', hash: 'SHA-256', salt, iterations },
     key,
     256,
   )
   return bytesToHex(new Uint8Array(bits))
+}
+
+/** Versioned password hash: `v2$<iterations>$<saltHex>$<hashHex>`.
+ *  Legacy v1 rows store raw hex in `password_hash` with salt in `salt`
+ *  (25k iterations, no version prefix). */
+async function hashPasswordV2(
+  password: string,
+  iterations = PBKDF2_DEFAULT_ITERATIONS,
+): Promise<{ stored: string; salt: string }> {
+  const salt = randomToken()
+  const hash = await pbkdf2(password, salt, iterations)
+  return { stored: `v2$${iterations}$${salt}$${hash}`, salt }
+}
+
+const parsePasswordHash = (stored: string, saltCol: string): { iterations: number; salt: string; hash: string; version: 1 | 2 } => {
+  if (stored.startsWith('v2$')) {
+    const parts = stored.split('$')
+    const iterations = Number(parts[1])
+    if (parts.length === 4 && Number.isFinite(iterations) && iterations > 0 && parts[2] && parts[3]) {
+      return { iterations, salt: parts[2], hash: parts[3], version: 2 }
+    }
+  }
+  return { iterations: PBKDF2_LEGACY_ITERATIONS, salt: saltCol, hash: stored, version: 1 }
+}
+
+async function verifyPassword(password: string, stored: string, saltCol: string): Promise<{ ok: boolean; parsed: ReturnType<typeof parsePasswordHash> }> {
+  const parsed = parsePasswordHash(stored, saltCol)
+  const hash = await pbkdf2(password, parsed.salt, parsed.iterations)
+  return { ok: digestEquals(hash, parsed.hash), parsed }
 }
 
 async function sha256Hex(input: string): Promise<string> {
@@ -206,6 +243,35 @@ function sameOrigin(request: Request): boolean {
 const clean = (s: unknown, max = 120) =>
   typeof s === 'string' ? s.replace(/[<>]/g, '').trim().slice(0, max) : ''
 
+/** Escape text for interpolation into HTML email templates. */
+const escapeHtml = (s: unknown) =>
+  String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+
+/** Allow only http(s) URLs for email links/images; otherwise drop them. */
+const safeHttpUrl = (s: unknown) => {
+  if (typeof s !== 'string') return null
+  const t = s.trim()
+  if (/^https?:\/\/[^\s"'<>]+$/i.test(t)) return t
+  return null
+}
+
+/** Normalize pasted YouTube URLs to the privacy-enhanced nocookie embed host.
+ *  Returns the nocookie URL for YouTube inputs, the cleaned https: URL for
+ *  other videos, or '' when the value is not a usable video link. */
+const normalizeVideoUrl = (s: unknown) => {
+  if (typeof s !== 'string') return ''
+  const t = s.replace(/[<>]/g, '').trim().slice(0, 500)
+  const m = t.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([\w-]{6,20})/)
+  if (m) return `https://www.youtube-nocookie.com/embed/${m[1]}?rel=0&modestbranding=1`
+  if (/^https:\/\/[^\s"'<>]+$/i.test(t)) return t
+  return ''
+}
+
 /** Typed wrapper around the shared body reader. */
 async function readJson<T = Record<string, unknown>>(
   request: Request,
@@ -223,6 +289,7 @@ async function sendWelcomeEmail(env: Env, to: string, name: string): Promise<voi
   const token = getResendToken(env)
   const from = env.EMAIL_FROM?.trim() || 'Empirica <onboarding@resend.dev>'
   if (!token) return
+  const safeName = escapeHtml(name)
   try {
     await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -237,7 +304,7 @@ async function sendWelcomeEmail(env: Env, to: string, name: string): Promise<voi
           `— The Empirica team`,
         html:
           `<div style="font-family:Inter,Segoe UI,sans-serif;max-width:540px;margin:0 auto;padding:28px 20px;color:#2c2119;background:#fdfaf5;border:1px solid #e4d9c9;border-radius:12px;">` +
-          `<h2 style="font-family:Georgia,serif;font-size:20px;margin:0 0 12px;">Welcome to Empirica, ${name} 👋</h2>` +
+          `<h2 style="font-family:Georgia,serif;font-size:20px;margin:0 0 12px;">Welcome to Empirica, ${safeName} 👋</h2>` +
           `<p style="font-size:14.5px;line-height:1.6;color:#6e5b4e;">Pick a teacher, follow clear self-paced courses, and know exactly where you stand before exam day.</p>` +
           `<p style="font-size:14px;line-height:1.6;"><a href="https://empirica.pages.dev/courses" style="background:#8a6242;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-weight:600;display:inline-block;">Browse courses</a></p>` +
           `</div>`,
@@ -279,7 +346,7 @@ async function sendPasswordResetEmail(
     <tr>
       <td style="padding:0 32px 28px;text-align:left;">
         <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#f3e9dd;">
-          Hi ${name},
+          Hi ${escapeHtml(name)},
         </p>
         <p style="margin:0 0 24px;font-size:14px;line-height:1.6;color:#a8957f;">
           We received a request to reset your password for your Empirica account. Click the button below to choose a new password:
@@ -365,7 +432,7 @@ async function sendMagicLinkEmail(
     <tr>
       <td style="padding:0 32px 28px;text-align:left;">
         <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#f3e9dd;">
-          Hi ${name},
+          Hi ${escapeHtml(name)},
         </p>
         <p style="margin:0 0 24px;font-size:14px;line-height:1.6;color:#a8957f;">
           Click the button below to sign in to your Empirica account instantly — no password required:
@@ -472,6 +539,37 @@ async function sendVerificationCodeEmail(
   }
 }
 
+/** Tell the owner (only) that their address is already registered.
+ *  Never revealed to the requester — both cases return the same generic 200. */
+async function sendAccountExistsEmail(env: Env, to: string): Promise<void> {
+  const apiKey = getResendToken(env)
+  const from = env.EMAIL_FROM?.trim() || 'Empirica <onboarding@resend.dev>'
+  if (!apiKey) return
+  const loginUrl = 'https://empirica.pages.dev/app/login'
+  const resetUrl = 'https://empirica.pages.dev/app/login'
+  try {
+    await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        from,
+        to: [to],
+        subject: 'You already have an Empirica account',
+        text: `Hi there,\n\nSomeone tried to create a new Empirica account with this email, but it is already registered.\n\nLog in here: ${loginUrl}\nForgot your password? Request a reset from the login page.\n\nIf this was you, you can safely ignore any verification code talk — just log in.\n\n— The Empirica Team`,
+        html:
+          `<div style="font-family:Inter,sans-serif;max-width:520px;margin:0 auto;padding:28px 20px;color:#2c2119;background:#fdfaf5;border:1px solid #e4d9c9;border-radius:12px;">` +
+          `<h2 style="font-family:Georgia,serif;font-size:20px;margin:0 0 12px;">You already have an account</h2>` +
+          `<p style="font-size:14px;line-height:1.6;">Someone tried to register this email again. Just log in instead — no new account was created.</p>` +
+          `<p style="font-size:14px;"><a href="${loginUrl}" style="background:#8a6242;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-weight:600;display:inline-block;">Log in to Empirica</a></p>` +
+          `<p style="font-size:12px;color:#8a7868;">Forgot your password? Use "Forgot password?" on the <a href="${resetUrl}">login page</a>.</p>` +
+          `</div>`,
+      }),
+    })
+  } catch (e) {
+    console.error('sendAccountExistsEmail failed:', e)
+  }
+}
+
 async function sendResendBroadcast(
   env: Env,
   recipients: string[],
@@ -488,6 +586,12 @@ async function sendResendBroadcast(
   let sent = 0
   let errors = 0
 
+  const safeSubject = escapeHtml(subject)
+  const safeDescription = escapeHtml(description)
+  const safeBanner = safeHttpUrl(bannerUrl)
+  const safeActionUrl = safeHttpUrl(actionUrl)
+  const safeActionText = actionText ? escapeHtml(actionText) : null
+
   const htmlContent = `
 <!DOCTYPE html>
 <html>
@@ -500,10 +604,10 @@ async function sendResendBroadcast(
     <tr>
       <td align="center">
         <table width="100%" cellpadding="0" cellspacing="0" style="max-width:580px;background-color:#1a1714;border:1px solid rgba(255,255,255,0.08);border-radius:18px;overflow:hidden;box-shadow:0 8px 32px rgba(0,0,0,0.4);">
-          ${bannerUrl ? `
+          ${safeBanner ? `
           <tr>
             <td style="padding:0;overflow:hidden;">
-              <img src="${bannerUrl}" alt="Announcement Banner" style="width:100%;max-height:280px;object-fit:cover;display:block;border-bottom:1px solid rgba(255,255,255,0.08);" />
+              <img src="${safeBanner}" alt="Announcement Banner" style="width:100%;max-height:280px;object-fit:cover;display:block;border-bottom:1px solid rgba(255,255,255,0.08);" />
             </td>
           </tr>` : ''}
           <tr>
@@ -515,16 +619,16 @@ async function sendResendBroadcast(
                   <td style="padding-left:8px;"><span style="background:rgba(228,155,92,0.18);color:#e49b5c;font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:12px;text-transform:uppercase;letter-spacing:0.5px;">Announcement</span></td>
                 </tr>
               </table>
-              <h1 style="margin:0 0 16px 0;font-size:22px;line-height:1.35;font-weight:700;color:#ffffff;letter-spacing:-0.3px;">${subject}</h1>
+              <h1 style="margin:0 0 16px 0;font-size:22px;line-height:1.35;font-weight:700;color:#ffffff;letter-spacing:-0.3px;">${safeSubject}</h1>
               <div style="font-size:15px;line-height:1.65;color:#c9c0b5;margin-bottom:28px;white-space:pre-line;">
-                ${description}
+                ${safeDescription}
               </div>
-              ${actionUrl && actionText ? `
+              ${safeActionUrl && safeActionText ? `
               <table cellpadding="0" cellspacing="0" style="margin-bottom:16px;">
                 <tr>
                   <td style="border-radius:10px;background-color:#e49b5c;">
-                    <a href="${actionUrl}" target="_blank" style="display:inline-block;padding:12px 26px;color:#0d0c0a;font-size:14.5px;font-weight:700;text-decoration:none;border-radius:10px;letter-spacing:-0.1px;">
-                      ${actionText} &rarr;
+                    <a href="${safeActionUrl}" target="_blank" style="display:inline-block;padding:12px 26px;color:#0d0c0a;font-size:14.5px;font-weight:700;text-decoration:none;border-radius:10px;letter-spacing:-0.1px;">
+                      ${safeActionText} &rarr;
                     </a>
                   </td>
                 </tr>
@@ -858,19 +962,35 @@ async function handleSendVerificationCode(request: Request, env: Env): Promise<R
     return json({ error: 'Too many verification requests. Please try again later.' }, 429)
   }
 
-  const body = await readJson<{ email?: string }>(request, 4_000)
+  const body = await readJson<{ email?: string; turnstileToken?: string; 'cf-turnstile-response'?: string }>(request, 4_000)
   const rawEmail = typeof body.email === 'string' ? body.email.trim() : ''
   const email = clean(rawEmail, 254).toLowerCase()
   if (rawEmail.length > 254) return json({ error: 'Email address is too long.' }, 400)
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return json({ error: 'Enter a valid email address.' }, 400)
   }
+  // CAPTCHA before any account lookup / email send (same widget as signup).
+  const turnstileToken =
+    typeof body.turnstileToken === 'string'
+      ? body.turnstileToken
+      : typeof body['cf-turnstile-response'] === 'string'
+        ? body['cf-turnstile-response']
+        : ''
+  const captcha = await verifyTurnstile(request, env, turnstileToken, 'signup')
+  if (!captcha.success) return json({ error: captcha.error }, 403)
   if (!(await checkRate(env, `verify:em:${email}`, 5, 60 * 60 * 1000))) {
     return json({ error: 'Too many codes sent to this email. Try again in an hour.' }, 429)
   }
 
+  // Anti-enumeration: identical 200 whether or not the address is registered.
+  // Existing owners get a private "already have an account" email instead.
+  const genericOk = () =>
+    json({ ok: true, message: 'If this email is new, a 6-digit verification code has been sent. Check your inbox (and spam folder).' })
   const exists = await env.DB.prepare('SELECT id FROM users WHERE email = ?1').bind(email).first()
-  if (exists) return json({ error: 'An account with this email already exists — try logging in.' }, 409)
+  if (exists) {
+    void sendAccountExistsEmail(env, email)
+    return genericOk()
+  }
 
   const code = randomSixDigitCode()
   const codeHash = await sha256Hex(code)
@@ -890,7 +1010,7 @@ async function handleSendVerificationCode(request: Request, env: Env): Promise<R
     console.error('Verification code email failed:', result.error)
     return json({ error: 'Could not send the verification email. Please try again later.' }, 502)
   }
-  return json({ ok: true, message: 'A 6-digit verification code has been sent to your email.' })
+  return genericOk()
 }
 
 async function handleVerifyCode(request: Request, env: Env): Promise<Response> {
@@ -1018,11 +1138,16 @@ async function handleSignup(request: Request, env: Env): Promise<Response> {
   }
 
   const exists = await env.DB.prepare('SELECT id FROM users WHERE email = ?1').bind(email).first()
-  if (exists) return json({ error: 'An account with this email already exists — try logging in.' }, 409)
+  // Anti-enumeration: identical 200 whether the address is new or registered.
+  const genericSignupOk = () =>
+    json({ ok: true, message: 'If this email is new, your account has been created. Please log in to continue.' })
+  if (exists) {
+    void sendAccountExistsEmail(env, email)
+    return genericSignupOk()
+  }
 
   const id = crypto.randomUUID()
-  const salt = randomToken()
-  const passwordHash = await pbkdf2(password, salt)
+  const { stored: passwordHash, salt } = await hashPasswordV2(password)
   const isAdmin = email === getAdminEmail(env) ? 1 : 0
 
   await env.DB.prepare(
@@ -1045,9 +1170,9 @@ async function handleSignup(request: Request, env: Env): Promise<Response> {
     .run()
 
   // New accounts created with a teacher email pattern do nothing special; role upgrades are admin-driven.
-  const row = await env.DB.prepare('SELECT * FROM users WHERE id = ?1').bind(id).first<UserRow>()
   void sendWelcomeEmail(env, email, firstName || 'there')
-  return json(publicUser(row!), 200, {}, await createSession(env, row!, request))
+  // No auto-login: requester must log in, so new vs existing are indistinguishable.
+  return genericSignupOk()
 }
 
 async function handleLogin(request: Request, env: Env): Promise<Response> {
@@ -1065,8 +1190,8 @@ async function handleLogin(request: Request, env: Env): Promise<Response> {
   const row = await env.DB.prepare('SELECT * FROM users WHERE email = ?1').bind(email).first<UserRow>()
   if (!row) return json({ error: 'Wrong email or password.' }, 401)
 
-  const hash = await pbkdf2(password, row.salt)
-  if (!digestEquals(hash, row.password_hash)) return json({ error: 'Wrong email or password.' }, 401)
+  const { ok, parsed } = await verifyPassword(password, row.password_hash, row.salt)
+  if (!ok) return json({ error: 'Wrong email or password.' }, 401)
 
   if (row.banned === 1) {
     if (row.banned_at && row.banned_at < Date.now() - BAN_RETENTION_MS) {
@@ -1074,6 +1199,20 @@ async function handleLogin(request: Request, env: Env): Promise<Response> {
       return json({ error: 'Wrong email or password.' }, 401)
     }
     return bannedResponse(env, row)
+  }
+
+  // Transparent upgrade: legacy v1 or any non-default iteration count → v2 default.
+  // Verification accepts any stored iteration count, so 100k preview hashes
+  // are brought back to 50k on next successful login.
+  if (parsed.version === 1 || parsed.iterations !== PBKDF2_DEFAULT_ITERATIONS) {
+    try {
+      const { stored, salt } = await hashPasswordV2(password)
+      await env.DB.prepare('UPDATE users SET password_hash = ?1, salt = ?2 WHERE id = ?3')
+        .bind(stored, salt, row.id)
+        .run()
+    } catch {
+      /* best-effort: login still succeeds on v1 hash */
+    }
   }
 
   return json(publicUser(row), 200, {}, await createSession(env, row, request))
@@ -1119,7 +1258,10 @@ async function handleForgotPassword(request: Request, env: Env): Promise<Respons
     await env.DB.prepare(
       'INSERT INTO password_resets (id, user_id, token, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5)',
     )
-      .bind(id, user.id, token, expiresAt, now)
+      // Never store the raw reset secret: id is already SHA-256(token) and is
+      // all the lookup needs. The token column is kept for schema compat but
+      // holds only the hash.
+      .bind(id, user.id, id, expiresAt, now)
       .run()
 
     const name = user.display_name || user.first_name || 'there'
@@ -1166,8 +1308,7 @@ async function handleResetPassword(request: Request, env: Env): Promise<Response
     return json({ error: 'User account not found.' }, 404)
   }
 
-  const salt = randomToken()
-  const passwordHash = await pbkdf2(password, salt)
+  const { stored: passwordHash, salt } = await hashPasswordV2(password)
 
   await env.DB.prepare('UPDATE users SET password_hash = ?1, salt = ?2 WHERE id = ?3')
     .bind(passwordHash, salt, user.id)
@@ -1212,8 +1353,7 @@ async function handleMagicLinkRequest(request: Request, env: Env): Promise<Respo
     }
     const id = crypto.randomUUID()
     const now = Date.now()
-    const dummySalt = randomToken()
-    const dummyHash = await pbkdf2(randomToken(), dummySalt)
+    const { stored: dummyHash, salt: dummySalt } = await hashPasswordV2(randomToken())
     await env.DB.prepare(
       `INSERT INTO users (id, email, password_hash, salt, first_name, role, created_at, last_active)
        VALUES (?1, ?2, ?3, ?4, ?5, 'student', ?6, ?7)`,
@@ -1232,7 +1372,8 @@ async function handleMagicLinkRequest(request: Request, env: Env): Promise<Respo
   await env.DB.prepare(
     'INSERT INTO magic_links (id, user_id, token, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5)',
   )
-    .bind(id, user.id, token, expiresAt, now)
+    // Same as password resets: id is SHA-256(token); never persist the raw secret.
+    .bind(id, user.id, id, expiresAt, now)
     .run()
 
   const name = user.display_name || user.first_name || 'there'
@@ -2350,14 +2491,23 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     if (!currentPassword || !newPassword) return json({ error: 'Both current and new password are required.' }, 400)
     if (newPassword.length < 8) return json({ error: 'New password must be at least 8 characters long.' }, 400)
 
-    const curHash = await pbkdf2(currentPassword, user.salt)
-    if (!digestEquals(curHash, user.password_hash)) return json({ error: 'Current password is incorrect.' }, 401)
+    const { ok } = await verifyPassword(currentPassword, user.password_hash, user.salt)
+    if (!ok) return json({ error: 'Current password is incorrect.' }, 401)
 
-    const newSalt = randomToken()
-    const newHash = await pbkdf2(newPassword, newSalt)
+    const { stored: newHash, salt: newSalt } = await hashPasswordV2(newPassword)
     await env.DB.prepare('UPDATE users SET password_hash = ?1, salt = ?2 WHERE id = ?3')
       .bind(newHash, newSalt, user.id)
       .run()
+    // Invalidate all other devices, keep the current session that made the change.
+    const currentToken = getCookie(request, SESSION_COOKIE)
+    const currentId = currentToken ? await sha256Hex(currentToken) : null
+    if (currentId) {
+      await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1 AND id != ?2')
+        .bind(user.id, currentId)
+        .run()
+    } else {
+      await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(user.id).run()
+    }
     return json({ ok: true })
   }
 
@@ -2367,8 +2517,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     const body = await readJson<{ password?: string }>(request)
     const password = typeof body.password === 'string' ? body.password : ''
 
-    const hash = await pbkdf2(password, user.salt)
-    if (!digestEquals(hash, user.password_hash)) return json({ error: 'Incorrect password.' }, 401)
+    const { ok } = await verifyPassword(password, user.password_hash, user.salt)
+    if (!ok) return json({ error: 'Incorrect password.' }, 401)
 
     // Delete cascading user data
     await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(user.id).run()
@@ -4369,8 +4519,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       const body = await readJson<{ courseId?: number; title?: string; description?: string; videoUrl?: string }>(request)
       const courseId = Number(body.courseId)
       const title = clean(body.title, 200)
-      const videoUrl = clean(body.videoUrl, 500)
-      if (!courseId || !title || !videoUrl) return json({ error: 'Course, title and video link are required.' }, 400)
+      const videoUrl = normalizeVideoUrl(body.videoUrl)
+      if (!courseId || !title || !videoUrl) return json({ error: 'Course, title and a valid https video link are required.' }, 400)
       if (!state.authorized)
         return json(
           { error: 'Your room is not authorized yet. Choose a plan (or wait for admin approval) before uploading lessons.', unauthorized: true },
@@ -5465,8 +5615,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     }
 
     if (
-      !(await checkRate(env, `feedback:user:${user.id}:hour`, 3, 60 * 60 * 1000)) ||
-      !(await checkRate(env, `feedback:user:${user.id}:day`, 10, 24 * 60 * 60 * 1000))
+      !(await checkRate(env, `feedback:user:${user.id}:hour`, 6, 60 * 60 * 1000)) ||
+      !(await checkRate(env, `feedback:ip:${clientIp(request)}:day`, 6, 24 * 60 * 60 * 1000))
     ) {
       return json({ error: 'You have reached the feedback limit. Please try again later.' }, 429)
     }

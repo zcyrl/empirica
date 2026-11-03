@@ -74,18 +74,25 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
       setError('Please enter a valid email address first.')
       return
     }
+    if (!turnstileToken) {
+      setError('Please complete the CAPTCHA challenge first.')
+      return
+    }
     setCodeBusy(true)
     try {
       const res = await fetch('/api/auth/send-code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: trimmed }),
+        body: JSON.stringify({ email: trimmed, turnstileToken }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Failed to send verification code.')
       setCodeSent(true)
       setResendCooldown(60)
-      push('6-digit verification code sent! Check your inbox (and spam folder).')
+      // Token was consumed by send-code verification; force a fresh widget for signup.
+      setTurnstileToken('')
+      setTurnstileKey((key) => key + 1)
+      push('If this email is new, a 6-digit code was sent! Check your inbox (and spam folder).')
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to send verification code.'
       setError(msg)
@@ -252,7 +259,7 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
           setBusy(false)
           return
         }
-        await signup(
+        const msg = await signup(
           email.trim(),
           password,
           firstName.trim(),
@@ -263,13 +270,23 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
           turnstileToken,
           verificationToken,
         )
-        push('Account created! Welcome to Empirica 🎉')
+        push(msg || 'If this email is new, your account has been created. Please log in.')
+        // Anti-enumeration: signup no longer auto-logs in. Go to login.
+        setTurnstileToken('')
+        setTurnstileKey((key) => key + 1)
+        switchMode('login')
+        return
       } else {
         await login(email.trim(), password)
         push('Welcome back to Empirica!')
       }
 
-      const redirect = searchParams.get('from') || '/dashboard'
+      const rawRedirect = searchParams.get('from') || '/dashboard'
+      // Allow only internal paths to prevent open-redirect phishing.
+      const redirect =
+        rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') && !rawRedirect.includes(':')
+          ? rawRedirect
+          : '/dashboard'
       navigate(redirect)
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Authentication failed.'

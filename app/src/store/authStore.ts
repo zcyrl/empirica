@@ -47,7 +47,7 @@ interface AuthState {
     confirmPassword?: string,
     turnstileToken?: string,
     verificationToken?: string,
-  ) => Promise<void>
+  ) => Promise<string>
   login: (email: string, password: string) => Promise<void>
   logout: () => Promise<void>
   init: () => Promise<void>
@@ -71,7 +71,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     turnstileToken,
     verificationToken,
   ) => {
-    const user = await api<AuthUser>('/api/auth/signup', {
+    const data = await api<{ ok: boolean; message?: string }>('/api/auth/signup', {
       method: 'POST',
       body: JSON.stringify({
         email,
@@ -85,7 +85,8 @@ export const useAuthStore = create<AuthState>((set) => ({
         verificationToken,
       }),
     })
-    set({ user, status: 'authed' })
+    // Anti-enumeration: signup no longer auto-logs in. Caller redirects to login.
+    return data.message || 'Account created. Please log in.'
   },
 
   login: async (email, password) => {
