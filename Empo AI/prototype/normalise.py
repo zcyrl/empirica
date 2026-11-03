@@ -1,0 +1,144 @@
+"""Shared chemistry-text normalisation for indexing and search.
+
+The PDF text layer is mostly good, but it splits some charges and subscripts
+across lines or spaces. This module produces a search-friendly string while the
+chunker keeps the original cleaned text in ``raw_text`` for citations.
+
+Examples:
+    "Cl  –"      -> "Cl-"
+    "NH4\\n+"     -> "NH4+"
+    "CO3\\n2–"    -> "CO3 2-"
+    "Cl\\u20092"  -> "Cl2"
+"""
+
+from __future__ import annotations
+
+import re
+
+# Zero-width characters used by the PDF for subscripts.
+_ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\ufeff"), None)
+
+# Dash variants: en dash, em dash, minus sign -> ASCII hyphen.
+_DASHES = {
+    "\u2013": "-",
+    "\u2014": "-",
+    "\u2212": "-",
+}
+
+# Ions whose charge may be split from the formula. Keep this list explicit:
+# a generic rule would join prose such as "the result - see page 4".
+_IONS = (
+    "CH3COO",
+    "HCO3",
+    "NH4",
+    "SO4",
+    "CO3",
+    "NO3",
+    "OH",
+    "Cl",
+    "Br",
+    "I",
+    "F",
+    "Na",
+    "K",
+    "Ca",
+    "Mg",
+    "Al",
+    "Fe",
+    "Cu",
+    "Zn",
+    "Ag",
+    "Pb",
+    "H",
+    "Li",
+    "Ba",
+    "Cr",
+    "Mn",
+    "Hg",
+    "Sn",
+    "O",
+    "S",
+    "N",
+)
+
+_ION_PATTERN = "|".join(re.escape(ion) for ion in sorted(_IONS, key=len, reverse=True))
+
+# Formula, optional whitespace/newlines, optional charge number, charge sign.
+# The sign must end at a word boundary so "Cl - the next step" is not joined
+# unless it really looks like an ion at the end of a token.
+_CHARGE_RE = re.compile(
+    rf"(?P<ion>\b(?:{_ION_PATTERN}))"
+    rf"(?P<space>\s*)"
+    rf"(?P<charge>[0-9]{{0,2}})"
+    rf"(?P<sign>[+\-])"
+    rf"(?=(?:\s|,|;|\.|:|\)|\]|$))"
+)
+
+# Common molecules split by a space: "Cl 2", "H 2 O", "C O 2".
+_MOLECULE_REPLACEMENTS = [
+    (re.compile(r"\bH\s+2\s+O\b"), "H2O"),
+    (re.compile(r"\bC\s+O\s+2\b"), "CO2"),
+    (re.compile(r"\bS\s+O\s+2\b"), "SO2"),
+    (re.compile(r"\bN\s+H\s+3\b"), "NH3"),
+    (re.compile(r"\bC\s+H\s+4\b"), "CH4"),
+    (re.compile(r"\b(Cl|Br|I|F|O|N|H)\s+([2-4])\b"), r"\1\2"),
+]
+
+_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[+\-][a-z0-9]*)?")
+
+
+def _join_charge(match: re.Match[str]) -> str:
+    ion = match.group("ion")
+    charge = match.group("charge")
+    sign = match.group("sign")
+    # A numeric charge keeps one separating space ("CO3 2-"); a single charge
+    # is attached directly ("Cl-", "NH4+").
+    return f"{ion} {charge}{sign}" if charge else f"{ion}{sign}"
+
+
+def normalise_text(text: str) -> str:
+    """Return a search-friendly version of a chemistry text block."""
+    text = text.translate(_ZERO_WIDTH)
+    # PDF bullet glyphs and other C0 controls are noise for retrieval.
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+    for old, new in _DASHES.items():
+        text = text.replace(old, new)
+
+    # Join line breaks and extra spaces before a charge sign.
+    text = _CHARGE_RE.sub(_join_charge, text)
+
+    for pattern, replacement in _MOLECULE_REPLACEMENTS:
+        text = pattern.sub(replacement, text)
+
+    # Collapse horizontal whitespace, keep line structure, trim line ends.
+    text = "\n".join(
+        re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()
+    )
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def normalise_query(query: str) -> str:
+    """Normalise a query and remove punctuation that BM25 should ignore."""
+    text = normalise_text(query).lower()
+    text = re.sub(r"[^a-z0-9+\-\s]", " ", text)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
+
+
+def tokenize(text: str) -> list[str]:
+    """Tokenise for BM25 while keeping chemical charges attached."""
+    return _TOKEN_RE.findall(text.lower())
+
+
+if __name__ == "__main__":
+    samples = [
+        "chloride, Cl  –, bromide, Br –",
+        "ammonium, NH4\n+",
+        "carbonate, CO3\n2–",
+        "chlorine, Cl\u20092",
+        "H 2 O and C O 2",
+        "sodium, Na+",
+    ]
+    for sample in samples:
+        print(repr(sample), "->", repr(normalise_text(sample)))

@@ -21,10 +21,20 @@ def load_chunks() -> list[dict]:
 
 
 def test_chunks_are_non_empty_and_have_required_fields() -> None:
-    required = {"id", "section", "section_title", "page_start", "page_end", "text"}
+    required = {
+        "id",
+        "section",
+        "section_title",
+        "page_start",
+        "page_end",
+        "text",
+        "raw_text",
+    }
     for chunk in load_chunks():
         assert required <= set(chunk), f"missing fields in {chunk.get('id')}"
         assert chunk["text"].strip(), f"empty chunk {chunk['id']}"
+        assert chunk["raw_text"].strip(), f"empty raw_text on {chunk['id']}"
+        assert "\u200b" not in chunk["text"], f"zero-width space in {chunk['id']}"
         assert chunk["section"], f"missing section on {chunk['id']}"
         assert chunk["section_title"].strip(), f"missing title on {chunk['id']}"
         assert 1 <= chunk["page_start"] <= chunk["page_end"], f"bad pages on {chunk['id']}"
