@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://empirica.example/schemas/ai-entitlement.json",
+  "title": "Empo AI entitlement",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["plan_key", "status", "limits", "starts_at"],
+  "properties": {
+    "id": { "type": "string", "format": "uuid" },
+    "user_id": { "type": "string", "minLength": 1 },
+    "plan_key": {
+      "type": "string",
+      "enum": ["free", "plus", "teacher_bundle"]
+    },
+    "status": {
+      "type": "string",
+      "enum": ["active", "past_due", "canceled", "expired"]
+    },
+    "source": {
+      "type": "string",
+      "enum": ["default", "manual", "payment", "teacher_bundle"]
+    },
+    "teacher_id": { "type": ["integer", "null"] },
+    "starts_at": { "type": "string", "format": "date-time" },
+    "ends_at": { "type": ["string", "null"], "format": "date-time" },
+    "note": { "type": "string", "maxLength": 500 },
+    "limits": { "$ref": "#/$defs/limits" }
+  },
+  "$defs": {
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "messages_per_day",
+        "teacher_workspaces",
+        "sources_per_answer",
+        "history_days",
+        "allow_uploads",
+        "model_tier"
+      ],
+      "properties": {
+        "messages_per_day": { "type": "integer", "minimum": 0, "maximum": 10000 },
+        "teacher_workspaces": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "sources_per_answer": { "type": "integer", "minimum": 1, "maximum": 50 },
+        "history_days": { "type": "integer", "minimum": 0, "maximum": 3650 },
+        "allow_uploads": { "type": "boolean" },
+        "uploads_per_month": { "type": "integer", "minimum": 0, "maximum": 10000 },
+        "max_file_mb": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "practice_per_day": { "type": "integer", "minimum": 0, "maximum": 10000 },
+        "model_tier": { "type": "string", "enum": ["standard", "priority"] }
+      }
+    }
+  }
+}

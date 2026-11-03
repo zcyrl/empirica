@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://empirica.example/schemas/ai-turn.json",
+  "title": "Empo AI turn",
+  "oneOf": [
+    { "$ref": "#/$defs/turnRequest" },
+    { "$ref": "#/$defs/turnResponse" },
+    { "$ref": "#/$defs/streamEvent" }
+  ],
+  "$defs": {
+    "turnRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["client_turn_id", "message", "mode"],
+      "properties": {
+        "client_turn_id": { "type": "string", "format": "uuid" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "mode": { "type": "string", "enum": ["chat", "homework", "check", "practice", "summary"] },
+        "attachment_ids": {
+          "type": "array",
+          "maxItems": 4,
+          "items": { "type": "string", "format": "uuid" }
+        }
+      }
+    },
+    "turnResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["turn_id", "thread_id", "status"],
+      "properties": {
+        "turn_id": { "type": "string", "format": "uuid" },
+        "thread_id": { "type": "string", "format": "uuid" },
+        "status": {
+          "type": "string",
+          "enum": ["queued", "running", "completed", "failed", "cancelled"]
+        },
+        "error_code": { "type": ["string", "null"] },
+        "usage": { "$ref": "#/$defs/usage" }
+      }
+    },
+    "streamEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "seq", "turn_id"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "stage",
+            "content",
+            "sources",
+            "tool_call",
+            "error",
+            "done",
+            "ping"
+          ]
+        },
+        "seq": { "type": "integer", "minimum": 0 },
+        "turn_id": { "type": "string", "format": "uuid" },
+        "stage": { "type": ["string", "null"] },
+        "label": { "type": ["string", "null"] },
+        "delta": { "type": ["string", "null"] },
+        "sources": {
+          "type": "array",
+          "items": { "$ref": "https://empirica.example/schemas/ai-citation.json" }
+        },
+        "error_code": { "type": ["string", "null"] },
+        "message": { "type": ["string", "null"] },
+        "retryable": { "type": ["boolean", "null"] },
+        "status": {
+          "type": ["string", "null"],
+          "enum": ["completed", "failed", "cancelled", null]
+        },
+        "usage": { "$ref": "#/$defs/usage" }
+      }
+    },
+    "usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input_tokens", "output_tokens", "cost_micros"],
+      "properties": {
+        "input_tokens": { "type": "integer", "minimum": 0 },
+        "output_tokens": { "type": "integer", "minimum": 0 },
+        "cached_tokens": { "type": "integer", "minimum": 0 },
+        "cost_micros": { "type": "integer", "minimum": 0 },
+        "estimated": { "type": "boolean" }
+      }
+    }
+  }
+}
