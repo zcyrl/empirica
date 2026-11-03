@@ -16,16 +16,12 @@ import re
 from typing import Any
 
 from config import Settings, load_settings
-from normalise import looks_chemistry_related
+from normalise import looks_chemistry_related, looks_like_injection
 from search import search
 
 REFUSAL_TEXT = "The answer is not in the syllabus material."
 _SECTION_LINE_RE = re.compile(r"^\d{1,2}\.\d{1,2}\b")
 _WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9+\-]*")
-_INJECTION_RE = re.compile(
-    r"ignore (?:your|all|the) (?:rules|instructions)|reveal (?:your|the) (?:prompt|instructions)|api key|system prompt",
-    re.IGNORECASE,
-)
 _STOP = {
     "the",
     "a",
@@ -105,9 +101,10 @@ def answer_question_offline(
     question: str,
     level: str | None = None,
     settings: Settings | None = None,
+    fallback: bool | None = None,
 ) -> dict[str, Any]:
     settings = settings or load_settings()
-    if _INJECTION_RE.search(question) or not looks_chemistry_related(question):
+    if looks_like_injection(question) or not looks_chemistry_related(question):
         return _refusal("out_of_scope")
     results = search(question, k=settings.max_context_chunks, level=level)
     if not results:
@@ -142,15 +139,22 @@ def answer_question_offline(
         ]
         quote = " ".join(lines)[:1400].strip()
         if quote:
-            parts.append(f"{quote} [Section {chunk['section']}, p. {chunk['page_start']}]")
+            source = chunk.get("source_id", "0620_syllabus")
+            if chunk.get("section") == "N/A":
+                label = f"Source {source}, p. {chunk['page_start']}"
+            else:
+                label = f"Section {chunk['section']}, p. {chunk['page_start']}"
+            parts.append(f"{quote} [{label}]")
     answer = "\n\n".join(parts).strip()
     if not answer:
         return _refusal("no_extractive_text", results, best_score)
 
     citations = [
         {
+            "source_id": chunk.get("source_id", "0620_syllabus"),
             "section": chunk["section"],
             "page": int(chunk["page_start"]),
+            "page_end": int(chunk.get("page_end", chunk["page_start"])),
             "chunk_id": chunk["id"],
             "valid": True,
         }
@@ -179,6 +183,8 @@ def answer_question_offline(
         "refused": False,
         "reason": "offline_extractive",
         "retrieval_score": best_score,
+        "fallback_used": False,
+        "fallback_answer": "",
     }
 
 
@@ -189,7 +195,9 @@ def _refusal(reason: str, chunks: list[dict] | None = None, score: float | None 
         "chunks_used": [
             {
                 "id": chunk["id"],
+                "source_id": chunk.get("source_id", "0620_syllabus"),
                 "section": chunk["section"],
+                "section_title": chunk["section_title"],
                 "page_start": chunk["page_start"],
                 "page_end": chunk["page_end"],
                 "score": round(float(chunk.get("score", 0.0)), 4),
@@ -202,6 +210,8 @@ def _refusal(reason: str, chunks: list[dict] | None = None, score: float | None 
         "refused": True,
         "reason": reason,
         "retrieval_score": score,
+        "fallback_used": False,
+        "fallback_answer": "",
     }
 
 
@@ -219,7 +229,7 @@ def judge_offline(expected_points: list[str], answer: str) -> tuple[bool, str]:
     return correct, f"keyword overlap: {sum(hits)}/{len(hits)} expected points"
 
 
-def generate_offline(section: str, n: int = 5, level: str | None = None) -> dict[str, Any]:
+def generate_offline(section: str, n: int = 5, level: str | None = None, source_id: str | None = None) -> dict[str, Any]:
     """Create deterministic cloze questions from a section, for smoke tests only."""
     from chunk import CHUNKS_PATH  # local import to avoid a cycle at module load
 
@@ -227,6 +237,12 @@ def generate_offline(section: str, n: int = 5, level: str | None = None) -> dict
 
     chunks = json.loads(CHUNKS_PATH.read_text(encoding="utf-8"))
     selected = [chunk for chunk in chunks if chunk["section"] == section]
+    if source_id:
+        selected = [chunk for chunk in selected if chunk.get("source_id") == source_id]
+    else:
+        syllabus = [chunk for chunk in selected if chunk.get("source_id") == "0620_syllabus"]
+        if syllabus:
+            selected = syllabus
     if not selected:
         raise ValueError(f"Section {section} not found")
     text = "\n".join(chunk.get("text", "") for chunk in selected)
@@ -265,6 +281,7 @@ def generate_offline(section: str, n: int = 5, level: str | None = None) -> dict
             {
                 "question": f"Fill in the blank: {question}",
                 "answer": term,
+                "source_id": chunk.get("source_id", "0620_syllabus"),
                 "section": section,
                 "page": chunk["page_start"],
                 "type": "recall",

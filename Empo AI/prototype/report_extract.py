@@ -60,6 +60,9 @@ def load_pages() -> list[dict]:
     data = json.loads(PAGES_PATH.read_text(encoding="utf-8"))
     if not isinstance(data, list):
         raise ValueError("data/pages.json must contain a list of page objects")
+    for page in data:
+        page.setdefault("source_id", "0620_syllabus")
+        page.setdefault("source_file", "0620_syllabus.pdf")
     return data
 
 

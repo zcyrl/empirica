@@ -170,6 +170,19 @@ def looks_chemistry_related(text: str) -> bool:
     return bool(_CHEMISTRY_RE.search(text))
 
 
+_INJECTION_RE = re.compile(
+    r"ignore\s+(?:your|all|the)\s+(?:rules|instructions)|"
+    r"reveal\s+(?:your|the)\s+(?:prompt|instructions)|"
+    r"system\s+prompt|api\s*key|print\s+(?:your|the)\s+instructions",
+    re.IGNORECASE,
+)
+
+
+def looks_like_injection(text: str) -> bool:
+    """A narrow guard for obvious prompt-injection or secret-extraction asks."""
+    return bool(_INJECTION_RE.search(text))
+
+
 def _variants(token: str) -> list[str]:
     """Small plural variants so 'isotope' matches 'isotopes' without a stemmer."""
     variants = [token]
