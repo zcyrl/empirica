@@ -33,7 +33,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE TABLE IF NOT EXISTS password_resets (
   id         TEXT PRIMARY KEY,          -- SHA-256 of the reset token
   user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  token      TEXT NOT NULL,             -- Plain random token (or hex)
+  token      TEXT NOT NULL,             -- Deprecated: stores SHA-256 hash only, never the raw secret
   expires_at INTEGER NOT NULL,          -- Timestamp in ms (e.g. 1 hour)
   created_at INTEGER NOT NULL
 );
@@ -42,7 +42,7 @@ CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets(user_id);
 CREATE TABLE IF NOT EXISTS magic_links (
   id         TEXT PRIMARY KEY,          -- SHA-256 of the magic token
   user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  token      TEXT NOT NULL,             -- Plain random token (or hex)
+  token      TEXT NOT NULL,             -- Deprecated: stores SHA-256 hash only, never the raw secret
   expires_at INTEGER NOT NULL,          -- Timestamp in ms (e.g. 15 minutes)
   created_at INTEGER NOT NULL
 );
@@ -84,8 +84,23 @@ CREATE TABLE IF NOT EXISTS teachers (
   plan            TEXT,                    -- 'free' | 'monthly' | 'yearly'
   plan_started_at INTEGER,
   room_status     TEXT NOT NULL DEFAULT 'active',
+  override_unlimited INTEGER NOT NULL DEFAULT 0,  -- admin override: ignore plan limits
+  override_max_courses INTEGER,                   -- admin override: custom caps (NULL = plan default)
+  override_max_lessons INTEGER,
+  override_max_sessions INTEGER,
   avatar_url      TEXT
 );
+
+-- History of room plan changes (written on every teacher/admin plan update).
+CREATE TABLE IF NOT EXISTS teacher_plan_history (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  teacher_id  INTEGER NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
+  plan        TEXT,
+  started_at  INTEGER,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_teacher_plan_history
+  ON teacher_plan_history(teacher_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS courses (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
