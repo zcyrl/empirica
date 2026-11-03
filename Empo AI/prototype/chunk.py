@@ -24,6 +24,8 @@ import re
 import sys
 from pathlib import Path
 
+from normalise import normalise_text
+
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 PAGES_PATH = DATA_DIR / "pages.json"
@@ -58,6 +60,7 @@ END_HEADING_RE = re.compile(
 def clean_page_text(text: str, page_number: int | None = None) -> str:
     """Remove running headers/footers and normalize whitespace, keeping lines."""
     text = text.replace("\u00a0", " ").replace("\u200b", "")
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
     kept: list[str] = []
     for raw_line in text.splitlines():
         line = raw_line.rstrip()
@@ -179,6 +182,46 @@ def _paragraphs(lines: list[tuple[int, str]]) -> list[list[tuple[int, str]]]:
     return paragraphs
 
 
+def tag_levels(raw_text: str) -> tuple[list[str], dict[str, str], str]:
+    """Split a chunk into Core/Supplement segments when the markers are clear.
+
+    The PDF prints "Core" and "Supplement" as column headers. PyMuPDF reads the
+    columns sequentially, so the lines after each marker can be grouped. This
+    is reliable for the linear text we get; it is not a real table parser.
+    """
+    segments: dict[str, list[str]] = {"core": [], "supplement": []}
+    markers: list[str] = []
+    current: str | None = None
+
+    for line in raw_text.splitlines():
+        marker = line.strip().lower()
+        if marker in {"core", "supplement"}:
+            current = marker
+            markers.append(marker)
+            continue
+        if current is not None:
+            segments[current].append(line)
+
+    level_text: dict[str, str] = {}
+    for level, lines in segments.items():
+        text = normalise_text("\n".join(lines)).strip()
+        # A heading-only segment is not usable content; treat it as absent.
+        if len(text) >= 60:
+            level_text[level] = text
+
+    if not markers or not level_text:
+        return [], {}, "unknown"
+
+    # Multiple marker cycles in one chunk mean the columns are interleaved and
+    # cannot be split reliably. A marker with no substantial content is partial.
+    ambiguous = markers.count("core") > 1 or markers.count("supplement") > 1
+    empty_marker = any(marker in markers and marker not in level_text for marker in ("core", "supplement"))
+    status = "partial" if ambiguous or empty_marker else "reliable"
+    levels = [level for level in ("core", "supplement") if level in level_text]
+    return levels, level_text, status
+
+
+
 def split_section(section: dict, max_chars: int) -> list[dict]:
     """Split one section into one or more chunks at paragraph boundaries."""
     paragraphs = _paragraphs(section["lines"])
@@ -222,10 +265,12 @@ def split_section(section: dict, max_chars: int) -> list[dict]:
     chunks: list[dict] = []
     total = len(parts)
     for index, part in enumerate(parts, start=1):
-        text = "\n".join(line for _, line in part).strip()
+        raw_text = "\n".join(line for _, line in part).strip()
         pages = [page for page, line in part if line.strip()]
-        if not text or not pages:
+        if not raw_text or not pages:
             continue
+        text = normalise_text(raw_text)
+        levels, level_text, level_tagging = tag_levels(raw_text)
         chunks.append(
             {
                 "id": section["section"] if total == 1 else f"{section['section']}-{index}",
@@ -234,6 +279,10 @@ def split_section(section: dict, max_chars: int) -> list[dict]:
                 "page_start": min(pages),
                 "page_end": max(pages),
                 "text": text,
+                "raw_text": raw_text,
+                "levels": levels,
+                "level_text": level_text,
+                "level_tagging": level_tagging,
             }
         )
     return chunks
