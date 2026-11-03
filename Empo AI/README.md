@@ -1,17 +1,18 @@
 # Empo AI
 
-**Status:** research and design only. Nothing in this folder is wired into the
-product, deployed, or imported by the app. The code in `app/`, `functions/`,
-and `server/` does not know this folder exists.
+**Status:** research, design, and a standalone prototype. The prototype lives in
+[`prototype/`](prototype/README.md); it is not wired into the product, deployed,
+or imported by `app/`, `functions/`, or `server/`.
 
 Empo AI is the working name for a paid AI study companion inside Empirica.
 Students ask about the material their own teacher published: lessons, course
 resources, homework briefs, and revision notes. Free access is deliberately
 small. Paid access raises the limits and unlocks richer help.
 
-The first job is not to write code. It is to understand a strong open-source
-reference, decide what to reuse, and prove the product shape before spending
-money on models or infrastructure.
+The first job was not to write code. It was to understand a strong
+open-source reference, decide what to reuse, and prove the product shape before
+spending money on models or infrastructure. That produced the dossier and the
+standalone prototype.
 
 ## Why DeepTutor and REA
 
@@ -40,7 +41,8 @@ Empo AI/
 ├── 03-delivery/               ← roadmap, tests, risks, decisions
 ├── reference/                 ← upstream links, file index, licences
 ├── schemas/                   ← draft JSON contracts
-└── prompts/                   ← draft prompt text, not wired anywhere
+├── prompts/                   ← draft prompt text, not wired anywhere
+└── prototype/                 ← runnable PDF-grounding prototype + TUI
 ```
 
 A one-page summary also lives at the repository root in
@@ -102,8 +104,8 @@ are in [`02-architecture/system-architecture.md`](02-architecture/system-archite
 - Every claim about DeepTutor points to an upstream file or commit.
 - Every product decision has a written reason and an open question where the
   answer is still unknown.
-- No upstream code is copied, no product code is written, and no external
-  service is called.
+- The prototype stays standalone under `prototype/`; it is not imported by the
+  live app.
 
 ## Reading order
 
@@ -128,3 +130,12 @@ are in [`02-architecture/system-architecture.md`](02-architecture/system-archite
 - The existing Empirica app and its tests are the source of truth for current
   behaviour. This folder must not change them without a separate, reviewed
   change.
+
+## Prototype
+
+The runnable PDF-grounding prototype lives in [`prototype/`](prototype/README.md).
+It extracts a PDF, chunks it by syllabus section, searches with BM25, answers
+with citations or refusals, generates practice questions, runs a 28-question
+evaluation, and exposes a Textual TUI. It is standalone and not wired into the
+live app. See [`prototype/FINAL_REPORT.md`](prototype/FINAL_REPORT.md) for the
+latest scores and limitations.

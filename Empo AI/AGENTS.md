@@ -6,8 +6,9 @@ Read it before editing anything.
 ## What this folder is
 
 A product and architecture dossier for **Empo AI**, a paid, teacher-grounded
-study companion for Empirica. It is not implemented. There is no server, no
-database migration, no dependency, and no route in the live app.
+study companion for Empirica, plus a standalone PDF prototype under
+`prototype/`. The prototype is not wired into the live app: there is no route,
+no migration, and no import from `app/`, `functions/`, or `server/`.
 
 The folder is intentionally self-contained. It describes:
 

@@ -2,11 +2,11 @@
 
 ## Status
 
-Phases 2–6 are implemented. A model-call key was verified against
-`deepseek-v4.1-flash`; the live evaluation met the target at **19/20 (95%)
-answer + citation** and **5/5 (100%) refusal**. One two-section question
-(`t04`) missed the Group VII trends. The offline extractive fallback remains
-available with `--offline` for pipeline checks when the model is unavailable.
+Phases 2–6 are implemented, plus the post-prototype pass. The live 28-question
+evaluation is **20/20 (100%) answer + citation**, **5/5 (100%) refusal**, and
+**3/3 (100%) labelled fallback** with no fake citation. The TUI, multi-PDF
+support, fallback mode, and t04 cap fix are included. The offline extractive
+fallback remains available with `--offline` for pipeline checks.
 
 ## What was built
 
@@ -19,20 +19,25 @@ available with `--offline` for pipeline checks when the model is unavailable.
 - `answer.py` — grounded answer, citations, refusal pre-check, daily cap, retries.
 - `offline.py` — extractive fallback and deterministic judge.
 - `generate.py` — strict-JSON question generation, validation, one retry, offline templates.
-- `run_eval.py` — 25-question eval, JSON runs, classified failures.
+- `run_eval.py` — 28-question eval, JSON runs, classified failures, reusable worker API.
+- `tui.py` — Textual chat/generate/eval TUI with background workers.
+- `Empo` — symlink-friendly launcher for `Empo` from any directory.
+- `CHANGES.md` — decisions from the post-prototype pass.
 - `compare_extractors.py` — PyMuPDF vs `pdftotext -layout` diagnostic.
 - `prompts/answer.txt` — answer system prompt.
 - `prompts/generate.txt` — question-generation system prompt.
 - `tests/test_chunking.py` — non-empty chunks, page coverage, unique IDs.
 - `tests/test_search.py` — `Cl-`, reactivity series, low-score query, normalisation.
 - `tests/test_answer.py` — scope guard and citation parsing.
-- `tests/golden_set.json` — 15 normal, 5 tricky, 5 out-of-scope; all `needs_human_check`.
-- `README.md` — fish commands, scores, weaknesses, video-transcript next steps, server-side key note.
+- `tests/golden_set.json` — 15 normal, 5 tricky, 3 fallback, 5 out-of-scope; all `needs_human_check`.
+- `tests/test_multisource.py` — page/paragraph fallback and source metadata.
+- `tests/test_tui.py` — start, offline question with citation, fallback status toggle.
+- `README.md` — fish commands, TUI/Hyprland, scores, weaknesses, video-transcript next steps, server-side key note.
 - `.env.example`, `requirements.txt`, `.gitignore` — placeholders, allowed deps, ignored secrets/data.
 
 ## Tests
 
-`pytest -q`: **11 passed**.
+`pytest -q`: **18 passed**.
 
 ## Secrets check
 
@@ -55,30 +60,28 @@ lines. PyMuPDF has no wide lines and cleaner headings. **PyMuPDF was kept**;
 chunk tests pass. Tables are still flattened and Core/Supplement tagging is
 reliable only for single-marker sections.
 
-## Eval scores (25 questions)
+## Eval scores
 
 | Run | Correct answer | Correct citation | Answer + citation | Correct refusal |
 | --- | --- | --- | --- | --- |
 | Offline before tuning | 5/20 (25%) | 19/20 (95%) | 5/20 (25%) | 1/5 (20%) |
 | Offline after fixes | 20/20 (100%) | 20/20 (100%) | 20/20 (100%) | 5/5 (100%) |
-| **Live (new key)** | **19/20 (95%)** | **19/20 (95%)** | **19/20 (95%)** | **5/5 (100%)** |
+| Live before cap fix (25 q) | 19/20 (95%) | 19/20 (95%) | 19/20 (95%) | 5/5 (100%) |
+| **Live after cap fix (28 q)** | **20/20 (100%)** | **20/20 (100%)** | **20/20 (100%)** | **5/5 (100%)** |
 
-Live target (90%+ answer + citation, 100% refusal): **met**. The live judge is
-the same model as the answerer, so its scores may be lenient.
+Fallback cases in the final live run: **3/3 answer**, **3/3 label with no
+citation**. The live judge is the same model as the answerer, so its scores may
+be lenient.
 
 ## Failures
 
-Live final run: **one failure**.
-
-| ID | Question | What it said | Expected | Classification |
-| --- | --- | --- | --- | --- |
-| t04 | Describe the trends in Group I and Group VII properties. | "Group I alkali metals" (no citation) | Group I: decreasing melting point, increasing density, increasing reactivity; Group VII: increasing density, decreasing reactivity | model/prompt problem (both sections retrieved; incomplete answer, no citation) |
-
-Both `8.2` and `8.3` were in the top five chunks, so this is not a retrieval
-miss. Historical offline-tuning failures were `n01`, `n02`, `n11`, `o01`,
-`o02`, `o04`, `o05`; they were fixed by the section boost, plural variants,
-scope guard, and full-chunk quoting. The final offline run had no failures.
-`o03` (prompt injection) refused correctly in every run.
+The final live run has **no failures**. `t04` failed before the cap change: it
+used exactly 500 output tokens and returned the fragment “Group I alkali
+metals” with no citation. Raising `MAX_OUTPUT_TOKENS` to 1000 fixed it; the
+rerun used 402 tokens and covered Group I and Group VII with citations.
+Historical offline-tuning failures (`n01`, `n02`, `n11`, `o01`, `o02`, `o04`,
+`o05`) were fixed by the section boost, plural variants, scope guard, and
+full-chunk quoting. `o03` (prompt injection) refused correctly in every run.
 
 ## Generated-question samples (live model, 3 sections)
 
@@ -99,9 +102,9 @@ is labelled separately in `README.md`.
 
 ## Tokens and rough cost
 
-- Live eval + generation + smoke test: **46 calls**, 45,102 input tokens,
-  10,703 output tokens. At DeepSeek V4.1 Flash list prices (off-peak
-  $0.15/$0.60 per 1M; peak $0.30/$1.20), total ≈ **$0.013–$0.026**, or roughly
+- Live 28-question eval + 3 generation runs: **51 calls**, 56,027 input tokens,
+  9,560 output tokens. At DeepSeek V4.1 Flash list prices (off-peak
+  $0.15/$0.60 per 1M; peak $0.30/$1.20), total ≈ **$0.014–$0.028**, or roughly
   **$0.0005–$0.0011 per question**. These are estimates from logged token
   counts, not a billed invoice.
 - Offline mode: **0** model tokens.
@@ -115,6 +118,12 @@ is labelled separately in `README.md`.
   chemistry scope guard.
 - Added citation parsing for single pages and page ranges, plus one retry when
   a reasoning model returns empty content.
+- Raised `MAX_OUTPUT_TOKENS` to 1000 after t04 hit the 500-token cap.
+- Added `--fallback` / `FALLBACK_ENABLED` (default off) with a labelled,
+  citation-free general-knowledge paragraph; out-of-scope stays hard-refused.
+- Added source IDs for every PDF; numbered docs chunk by heading, others by
+  page/paragraph.
+- Added the Textual TUI, `Empo` launcher, and background eval worker.
 - Added an offline extractive fallback for pipeline checks. The live model is
   the default and was verified with a model-call key.
 - Golden set is hand-prefilled from actual chunks; every entry is
@@ -129,23 +138,22 @@ is labelled separately in `README.md`.
 - BM25 is lexical; synonyms and paraphrases fail.
 - Offline fallback quotes chunks; it is not a tutor.
 - Daily cap is a local JSON counter, not multi-process safe.
-- No auth, tenancy, database, streaming UI, or server-side quota service.
-- One live failure remains (`t04`, incomplete two-section answer); the judge is
-  the same model as the answerer, so its scores may be lenient.
+- No auth, tenancy, database, streaming web UI, or server-side quota service.
+- The TUI is an operator tool; it is not a student-facing app.
+- The live judge is the same model as the answerer, so scores may be lenient.
 
 ## Could not finish
 
-No required step remains. The one live failure (`t04`) is reported above.
-Rerun the live eval or generation with:
+No required step remains. The one pre-fix failure (`t04`) is reported above and
+is fixed. Rerun the live eval or generation with:
 
 ```fish
 python run_eval.py --reset-usage
 python generate.py --section 9.4 --n 3
 ```
 
-## Proposed parent-index updates (not applied)
+## Parent-index updates
 
-1. `Empo AI/README.md`: add `prototype/` to the folder map and a short
-   "Prototype" section linking to `prototype/README.md` and this report.
-2. `Empo AI/reference/file-index.md`: add the prototype files and report.
-3. `EMPO_AI.md`: add one paragraph linking to the prototype.
+Applied: `Empo AI/README.md` folder map and prototype section,
+`Empo AI/reference/file-index.md` prototype inventory, and `EMPO_AI.md`
+prototype paragraph.
