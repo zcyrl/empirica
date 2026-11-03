@@ -1,9 +1,11 @@
 # Empo AI — one-page summary
 
-**Status:** research, design, and a standalone PDF prototype. Not wired into the
-live app, not deployed, and not imported by `app/`, `functions/`, or `server/`.
-The detailed dossier is in [`Empo AI/`](Empo%20AI/README.md); the runnable
-prototype is in [`Empo AI/prototype/`](Empo%20AI/prototype/README.md).
+**Status:** research, design, a standalone PDF prototype, and a standalone UI
+preview app. None of it is wired into the live app, deployed, or imported by
+`app/`, `functions/`, or `server/`. The detailed dossier is in
+[`Empo AI/`](Empo%20AI/README.md); the runnable prototype is in
+[`Empo AI/prototype/`](Empo%20AI/prototype/README.md) and the installable UI
+preview is in [`Empo AI/Frontend/app/`](Empo%20AI/Frontend/app/README.md).
 
 ## What it is
 
@@ -121,13 +123,18 @@ The full decision log:
 
 ## What to do next
 
-Do **not** start with the chat UI. Do this first:
+A standalone UI preview now exists at
+[`Empo AI/Frontend/app/`](Empo%20AI/Frontend/app/README.md), with a saved
+Glass/Material appearance switch and a moving liquid-glass nav lens. It is for
+verifying the product shape; it is not the production UI and the AI is not
+connected. Do this next:
 
 1. Pick the pilot teacher and course.
 2. Ask for the lesson and homework files.
 3. Collect 20 real student questions.
 4. Hand-answer them from the files and build a 50-question golden set.
-5. Only then scaffold the AI service and the thin slice.
+5. Wire the AI service into the preview, then move the verified flows into the
+   Empirica app behind the existing auth, entitlement, and quota controls.
 
 The roadmap:
 [`03-delivery/roadmap.md`](Empo%20AI/03-delivery/roadmap.md).
@@ -155,7 +162,9 @@ Empo AI/
 ├── 03-delivery/               roadmap, tests, risks, decisions
 ├── reference/                 upstream links, file index, licences
 ├── schemas/                   entitlement, turn, citation
-└── prompts/                   draft prompt text
+├── prompts/                   draft prompt text
+├── prototype/                 standalone PDF-grounding prototype + TUI
+└── Frontend/                  design references + standalone Empo UI app
 ```
 
 ## Ground rules
