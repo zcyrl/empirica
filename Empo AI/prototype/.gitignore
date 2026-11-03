@@ -1,0 +1,16 @@
+# Local prototype environment
+.venv/
+.env
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# Generated data. The input PDF may be added manually if you want it tracked.
+data/*
+!data/.gitkeep
+!data/0620_syllabus.pdf
+
+# Local evaluation output
+data/eval_runs/
+data/failures.md
+data/counter.json
