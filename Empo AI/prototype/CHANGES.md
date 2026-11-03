@@ -17,6 +17,9 @@
   stem). Numbered headings are used when present; otherwise page/paragraph
   chunks are used. The syllabus keeps its plain section IDs. Citations carry
   `source_id`.
+- **Subject-agnostic scope:** removed the chemistry-only question guard after a
+  Biology 9700 notes PDF was added. Retrieval plus the injection guard now
+  handle scope; the prompt is no longer chemistry-specific.
 - **TUI:** Textual `tui.py` is a thin layer over `answer`, `generate`,
   `run_eval`, and `search`. The redesigned chat screen has a sidebar, greeting,
   conversation list, chips, status bar, chunks panel, and an Empo pet ASCII

@@ -33,7 +33,7 @@ from config import (
     redact,
 )
 from search import search
-from normalise import looks_chemistry_related, looks_like_injection
+from normalise import looks_like_injection
 
 USAGE_PATH = DATA_DIR / "usage.json"
 REFUSAL_TEXT = "The answer is not in the syllabus material."
@@ -323,7 +323,7 @@ def answer_question(
         raise ValueError("Question must not be empty.")
     if level not in {None, "core", "supplement"}:
         raise ValueError("level must be 'core', 'supplement', or None")
-    if looks_like_injection(question) or not looks_chemistry_related(question):
+    if looks_like_injection(question):
         return refusal("out_of_scope", settings=settings)
 
     results = search(question, k=settings.max_context_chunks, level=level)

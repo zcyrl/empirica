@@ -223,7 +223,7 @@ lenient.
 | `extract.py` | PDF → `data/pages.json` with PyMuPDF. |
 | `report_extract.py` | Page stats, random samples, chemistry/table checks. |
 | `chunk.py` | Heading chunks or page/paragraph chunks → `data/chunks.json`; stores `source_id`, `text`, `raw_text`, pages, Core/Supplement tags. |
-| `normalise.py` | Joins split charges/subscripts, removes zero-width spaces, unifies dashes, tokenises, scope guard. |
+| `normalise.py` | Joins split charges/subscripts, removes zero-width spaces, unifies dashes, tokenises, injection guard. |
 | `search.py` | BM25 search + CLI; section-number boost. |
 | `config.py` | `.env` loading, model client, limits, fallback default, key redaction. |
 | `answer.py` | Grounded answer, citations, refusal pre-check, fallback label, daily cap, retries. |

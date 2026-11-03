@@ -16,7 +16,7 @@ import re
 from typing import Any
 
 from config import Settings, load_settings
-from normalise import looks_chemistry_related, looks_like_injection
+from normalise import looks_like_injection
 from search import search
 
 REFUSAL_TEXT = "The answer is not in the syllabus material."
@@ -104,7 +104,7 @@ def answer_question_offline(
     fallback: bool | None = None,
 ) -> dict[str, Any]:
     settings = settings or load_settings()
-    if looks_like_injection(question) or not looks_chemistry_related(question):
+    if looks_like_injection(question):
         return _refusal("out_of_scope")
     results = search(question, k=settings.max_context_chunks, level=level)
     if not results:

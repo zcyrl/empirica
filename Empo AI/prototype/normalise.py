@@ -86,32 +86,6 @@ _MOLECULE_REPLACEMENTS = [
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+(?:[+\-][a-z0-9]*)?")
 
-# A small chemistry scope guard. It is deliberately broad: it catches the
-# obvious out-of-scope questions (sport, food, current affairs, prompt
-# injection) without pretending to be a complete domain classifier.
-_CHEMISTRY_RE = re.compile(
-    r"\b(?:"
-    r"chem(?:istry|ical)|igcse|0620|syllabus|section|page|"
-    r"atom|atomic|ion|ionic|isotop|molecul|compound|element|mixtur|"
-    r"bond|bonding|covalent|metallic|periodic|group|metal|non-metal|"
-    r"acid|base|alkali|salt|oxide|hydrox|carbon|chlor|sulf|nitr|ammon|"
-    r"electro|anode|cathode|electrolyte|react|catalyst|equilib|reversib|"
-    r"redox|oxid|reduc|exotherm|endotherm|enthalp|activation|energy|"
-    r"mole|molar|concentrat|solution|solub|precipitat|gas|water|hydrogen|"
-    r"oxygen|nitrogen|chlorine|bromine|iodine|sodium|potassium|calcium|"
-    r"magnesium|aluminium|iron|copper|zinc|silver|gold|alkane|alkene|"
-    r"alcohol|carboxylic|polymer|fuel|cracking|organic|hydrocarbon|"
-    r"reactiv|extract|ore|corros|rust|fertil|chromat|titrat|purity|"
-    r"haber|contact process|process|condition|"
-    r"flame|formula|equation|diffus|particle|kinetic|pressure|temperature|"
-    r"volume|density|electron|proton|neutron|nucleus|charge|mass|avogadro|"
-    r"state|melting|boiling|freezing|evaporat|condens|sediment|filtration|"
-    r"distillation|microbe|nitrate|phosphate|pollut|climate|air"
-    r")",
-    re.IGNORECASE,
-)
-
-
 # Common English words add noise to BM25 on a small corpus. Keep task words
 # such as "state", "describe", "test", "compare" because they carry intent.
 STOPWORDS = frozenset(
@@ -163,11 +137,6 @@ def normalise_query(query: str) -> str:
     text = re.sub(r"[^a-z0-9+\-\s]", " ", text)
     text = re.sub(r"\s+", " ", text)
     return text.strip()
-
-
-def looks_chemistry_related(text: str) -> bool:
-    """True when the text contains a recognisable chemistry/syllabus term."""
-    return bool(_CHEMISTRY_RE.search(text))
 
 
 _INJECTION_RE = re.compile(
