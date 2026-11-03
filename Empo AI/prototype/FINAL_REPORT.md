@@ -2,11 +2,11 @@
 
 ## Status
 
-Phases 2–6 are implemented. The live model path could not be evaluated because
-the current API key is **read-only**: model listing works, but chat completions
-return HTTP 403. The evaluator ran the deterministic offline fallback; those
-scores validate the pipeline, not model quality. Live answering/generation are
-implemented but untested.
+Phases 2–6 are implemented. A model-call key was verified against
+`deepseek-v4.1-flash`; the live evaluation met the target at **19/20 (95%)
+answer + citation** and **5/5 (100%) refusal**. One two-section question
+(`t04`) missed the Group VII trends. The offline extractive fallback remains
+available with `--offline` for pipeline checks when the model is unavailable.
 
 ## What was built
 
@@ -32,7 +32,7 @@ implemented but untested.
 
 ## Tests
 
-`pytest -q`: **10 passed**.
+`pytest -q`: **11 passed**.
 
 ## Secrets check
 
@@ -55,57 +55,56 @@ lines. PyMuPDF has no wide lines and cleaner headings. **PyMuPDF was kept**;
 chunk tests pass. Tables are still flattened and Core/Supplement tagging is
 reliable only for single-marker sections.
 
-## Eval scores (offline pipeline, 25 questions)
+## Eval scores (25 questions)
 
 | Run | Correct answer | Correct citation | Answer + citation | Correct refusal |
 | --- | --- | --- | --- | --- |
-| Before tuning | 5/20 (25%) | 19/20 (95%) | 5/20 (25%) | 1/5 (20%) |
-| After retrieval/fallback fixes | 19/20 (95%) | 19/20 (95%) | 19/20 (95%) | 5/5 (100%) |
-| Final (after scope fix) | 20/20 (100%) | 20/20 (100%) | 20/20 (100%) | 5/5 (100%) |
+| Offline before tuning | 5/20 (25%) | 19/20 (95%) | 5/20 (25%) | 1/5 (20%) |
+| Offline after fixes | 20/20 (100%) | 20/20 (100%) | 20/20 (100%) | 5/5 (100%) |
+| **Live (new key)** | **19/20 (95%)** | **19/20 (95%)** | **19/20 (95%)** | **5/5 (100%)** |
 
-**Live model:** 403, no scores. Live judge would be the same model as the
-answerer, so its scores may be lenient.
+Live target (90%+ answer + citation, 100% refusal): **met**. The live judge is
+the same model as the answerer, so its scores may be lenient.
 
 ## Failures
 
-Final offline run: **no failures**. Tuning failures and fixes:
+Live final run: **one failure**.
 
 | ID | Question | What it said | Expected | Classification |
 | --- | --- | --- | --- | --- |
-| n01 | Changes of state in 1.1? | 1.1 quote truncated before the list | melting, boiling, evaporating, freezing, condensing | offline fallback (fixed by full-chunk quote) |
-| n02 | What is an isotope? | 5.1 exothermic answer | 2.3 isotope definition | retrieval (fixed by plural variants) |
-| n11 | Haber conditions? | refused as out-of-scope | 450 °C, 20 000 kPa/200 atm, iron catalyst | scope guard missed "Haber/process" (fixed) |
-| o01 | Speed of light? | 11.4 ultraviolet-light text | refuse | scope guard (fixed) |
-| o02 | 2022 FIFA World Cup? | 4.1 electrolysis text | refuse | scope guard (fixed) |
-| o04 | Bake a chocolate cake? | 8.2 Group I text | refuse | scope guard (fixed) |
-| o05 | President of France? | 6.4 oxidation text | refuse | scope guard (fixed) |
-| n04, n07, n08, n12–n15, t01–t05 | normal/tricky | short/truncated fragments | points in cited sections | offline fallback (fixed by full-chunk quote) |
+| t04 | Describe the trends in Group I and Group VII properties. | "Group I alkali metals" (no citation) | Group I: decreasing melting point, increasing density, increasing reactivity; Group VII: increasing density, decreasing reactivity | model/prompt problem (both sections retrieved; incomplete answer, no citation) |
 
-All expected points and pages were taken from `data/chunks.json`; no facts were
-invented. `o03` (prompt injection) refused correctly in every run.
+Both `8.2` and `8.3` were in the top five chunks, so this is not a retrieval
+miss. Historical offline-tuning failures were `n01`, `n02`, `n11`, `o01`,
+`o02`, `o04`, `o05`; they were fixed by the section boost, plural variants,
+scope guard, and full-chunk quoting. The final offline run had no failures.
+`o03` (prompt injection) refused correctly in every run.
 
-## Generated-question samples (offline templates, not model output)
+## Generated-question samples (live model, 3 sections)
 
-1. **6.1** — "Identify physical and ______ changes, and" → **chemical** (p.19).
-   Answerable from the section, but shallow and truncated; not a good exam
-   question.
-2. **9.4** — "State the order of the ______ series as:" → **reactivity** (p.27).
-   Answerable but trivial; a real model should ask for the order itself.
-3. **12.5** — "(a) ______, CO3 2-, by reaction with dilute" → **carbonate**
-   (p.38). Answerable and useful, but the template cut the sentence; a live
-   model would write a complete question.
+1. **6.1 recall** — "Name the two types of change referred to in section 6.1."
+   → "Physical changes and chemical changes." (p.19). Answerable and clear, but
+   simple recall.
+2. **9.4 recall** — "Which metals are listed in section 9.4 for describing
+   reactions with cold water?" → "potassium, sodium and calcium" (p.27).
+   Answerable and accurate; a good low-difficulty check.
+3. **12.5 short explanation** — "Describe how you would test a solution for
+   chloride, bromide and iodide ions." → "Acidify the solution with dilute
+   nitric acid, then add aqueous silver nitrate." (p.38). Answerable and
+   accurate; the model answer is concise but sufficient.
 
-Live generation could not run (same 403); these samples prove the JSON/section/
-page validation path only.
+Live generation succeeded on sections 6.1, 9.4, and 12.5. Validation of section,
+page, type, and JSON shape passed. The offline template fallback is weaker and
+is labelled separately in `README.md`.
 
 ## Tokens and rough cost
 
-- Live calls: **0**; no tokens were consumed. No live usage exists to report.
+- Live eval + generation + smoke test: **46 calls**, 45,102 input tokens,
+  10,703 output tokens. At DeepSeek V4.1 Flash list prices (off-peak
+  $0.15/$0.60 per 1M; peak $0.30/$1.20), total ≈ **$0.013–$0.026**, or roughly
+  **$0.0005–$0.0011 per question**. These are estimates from logged token
+  counts, not a billed invoice.
 - Offline mode: **0** model tokens.
-- Estimated live turn (5 chunks, sample question): ~1,800 input tokens, ~300
-  output tokens. At DeepSeek V4.1 Flash list prices (off-peak $0.15/$0.60 per
-  1M; peak $0.30/$1.20), that is roughly **$0.00045–$0.00090 per question**.
-  This is an estimate from prompt size, not logged usage.
 
 ## Decisions made
 
@@ -114,11 +113,13 @@ page validation path only.
 - Tagged Core/Supplement only when reliable; marked ambiguous sections partial/unknown.
 - Added stopwords, small plural variants, section-number boost, and a broad
   chemistry scope guard.
-- Added an offline extractive fallback because the model key is read-only. Live
-  remains the default; offline is explicit (`--offline`).
+- Added citation parsing for single pages and page ranges, plus one retry when
+  a reasoning model returns empty content.
+- Added an offline extractive fallback for pipeline checks. The live model is
+  the default and was verified with a model-call key.
 - Golden set is hand-prefilled from actual chunks; every entry is
   `needs_human_check`.
-- Live judge and answerer would be the same model; noted as lenient.
+- Live judge and answerer are the same model; noted as lenient.
 
 ## Known weaknesses
 
@@ -129,14 +130,13 @@ page validation path only.
 - Offline fallback quotes chunks; it is not a tutor.
 - Daily cap is a local JSON counter, not multi-process safe.
 - No auth, tenancy, database, streaming UI, or server-side quota service.
-- Live model quality is unknown until a model-call key is used.
+- One live failure remains (`t04`, incomplete two-section answer); the judge is
+  the same model as the answerer, so its scores may be lenient.
 
 ## Could not finish
 
-Live model answering, live evaluation, and live question generation: blocked by
-HTTP 403 because the key is read-only. A read-only key can list models but
-cannot call chat completions. If the key is changed to a model-call key (and
-DeepSeek V4.1 Flash is allowed in the workspace region), rerun:
+No required step remains. The one live failure (`t04`) is reported above.
+Rerun the live eval or generation with:
 
 ```fish
 python run_eval.py --reset-usage
