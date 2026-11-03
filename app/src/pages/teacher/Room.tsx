@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { api } from '../../lib/api'
 import { useToastStore } from '../../store/toastStore'
 import Splash from '../../components/Splash'
@@ -11,7 +10,6 @@ import {
   Rocket,
   Sparkles,
   Plus,
-  Video,
   Infinity as InfinityIcon,
 } from 'lucide-react'
 
@@ -81,21 +79,11 @@ export default function TeacherRoom() {
 
   return (
     <div>
-      <header className="mb-5 flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-[36px] leading-tight font-semibold">Your Room</h1>
-          <p className="font-ui mt-1 text-[13.5px] text-muted">
-            {state.room.name} · a private space only you and your students can see.
-          </p>
-        </div>
-        {active && (
-          <Link
-            to="/live/teacher"
-            className="bg-accent hover:bg-accent-hover font-ui inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-[12.5px] font-semibold text-white shadow-sm transition-colors dark:text-bg"
-          >
-            <Video size={15} /> Start live class
-          </Link>
-        )}
+      <header className="mb-5">
+        <h1 className="text-[36px] leading-tight font-semibold">Your Room</h1>
+        <p className="font-ui mt-1 text-[13.5px] text-muted">
+          {state.room.name} · a private space only you and your students can see.
+        </p>
       </header>
 
       {active && state.unlimited && (
