@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://empirica.example/schemas/ai-citation.json",
+  "title": "Empo AI citation",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "source_id", "title", "locator"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^S[0-9]{1,3}$",
+      "description": "Stable citation ID used in the answer text, e.g. S1."
+    },
+    "source_id": { "type": "string", "format": "uuid" },
+    "chunk_id": { "type": ["string", "null"], "format": "uuid" },
+    "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+    "source_type": {
+      "type": "string",
+      "enum": ["lesson", "homework", "upload", "link", "transcript"]
+    },
+    "locator": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "page": { "type": ["integer", "null"], "minimum": 1 },
+        "section": { "type": ["string", "null"], "maxLength": 200 },
+        "slide": { "type": ["integer", "null"], "minimum": 1 },
+        "timestamp_seconds": { "type": ["integer", "null"], "minimum": 0 },
+        "url": { "type": ["string", "null"], "format": "uri-reference" }
+      }
+    },
+    "quote": {
+      "type": ["string", "null"],
+      "maxLength": 500,
+      "description": "Exact substring of the server-side chunk, not model-generated."
+    },
+    "score": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+    "removed": {
+      "type": "boolean",
+      "default": false,
+      "description": "True when the teacher removed the source after the answer was written."
+    }
+  }
+}

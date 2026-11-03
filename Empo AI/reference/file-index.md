@@ -1,0 +1,86 @@
+# File index
+
+A map of this dossier. Keep it current when files are added or renamed.
+
+## Root
+
+| File | Purpose |
+| --- | --- |
+| `README.md` | Entry point, status, folder map, reading order. |
+| `AGENTS.md` | Rules and read order for future AI agents/developers. |
+| `GLOSSARY.md` | Shared terms. |
+| `../EMPO_AI.md` | One-page summary at the repository root. |
+
+## Product
+
+| File | Purpose |
+| --- | --- |
+| `00-product/vision.md` | Problem, bet, principles, non-goals, success signals. |
+| `00-product/personas.md` | Student, teacher, admin, guardian; jobs and constraints. |
+| `00-product/free-vs-paid.md` | Draft plans, limits, enforcement, anti-abuse, payment path. |
+| `00-product/user-flows.md` | First use, grounded Q&A, homework coach, quota, teacher/admin flows. |
+| `00-product/mvp-and-metrics.md` | Pilot scope, acceptance criteria, metrics, launch gate. |
+
+## Research
+
+| File | Purpose |
+| --- | --- |
+| `01-research/method.md` | Source pass vs runtime pass, evidence labels, why no code fork. |
+| `01-research/deeptutor/00-overview.md` | What DeepTutor is, key numbers, lessons. |
+| `01-research/deeptutor/01-runtime-architecture.md` | Entry points → app service → engine → orchestrator. |
+| `01-research/deeptutor/02-agent-loop-and-capabilities.md` | Loop mechanics and 11 capabilities. |
+| `01-research/deeptutor/03-tools-prompts.md` | 103 tools, toggles, deferred loading, prompt system. |
+| `01-research/deeptutor/04-knowledge-rag.md` | Nine engines, ingestion, retrieval, citations, eval. |
+| `01-research/deeptutor/05-memory.md` | L1/L2/L3, consolidator, graph, privacy. |
+| `01-research/deeptutor/06-sessions-api-clients.md` | SQLite schema, usage ledger, API, WS, CLI, SDK. |
+| `01-research/deeptutor/07-frontend-multiuser-security.md` | Next.js map, roles, grants, sandbox, guard. |
+| `01-research/deeptutor/08-modules-and-reuse-map.md` | Module manifests and the borrow/replace map. |
+| `01-research/deeptutor/09-upstream-file-map.md` | Curated map of the upstream source files. |
+| `01-research/rea/00-overview.md` | What REA is, what it is not, why we use it. |
+| `01-research/rea/01-method.md` | Route, summary-first, evidence, finish. |
+| `01-research/rea/02-empo-workflow.md` | When to use REA for Empo and what to avoid. |
+| `01-research/rea/03-evidence-ledger.md` | Copyable investigation/evidence template. |
+
+## Architecture
+
+| File | Purpose |
+| --- | --- |
+| `02-architecture/system-architecture.md` | Components, data flow, deployment, failure modes. |
+| `02-architecture/empirica-integration.md` | Mapping to existing users/teachers/courses/homework; UI entry points. |
+| `02-architecture/data-model.md` | D1 and Postgres tables, ownership, retention. |
+| `02-architecture/api-contracts.md` | App-facing and internal routes, stream events, errors. |
+| `02-architecture/rag-and-memory.md` | Corpus, ingestion, retrieval, citations, evaluation, pilot memory. |
+| `02-architecture/prompts-safety.md` | Prompt layers, rules, injection, minors, incidents. |
+| `02-architecture/billing-cost-observability.md` | Plans, enforcement, providers, cost model, metrics, alerts. |
+
+## Delivery
+
+| File | Purpose |
+| --- | --- |
+| `03-delivery/roadmap.md` | Phases 0–5, critical path, team, budget, tomorrow's action. |
+| `03-delivery/test-plan.md` | Unit/contract/integration/E2E/AI/security/load/cost tests. |
+| `03-delivery/risks-decisions-open-questions.md` | Ranked risks, decision log, open questions. |
+
+## Reference and contracts
+
+| File | Purpose |
+| --- | --- |
+| `reference/upstream-and-licenses.md` | Pinned upstream commits, key files, licence rules. |
+| `reference/file-index.md` | This file. |
+| `schemas/entitlement.schema.json` | Entitlement/limits contract. |
+| `schemas/turn.schema.json` | Turn request/response and stream event contract. |
+| `schemas/citation.schema.json` | Citation/source card contract. |
+| `prompts/system-tutor.md` | Draft identity/scope/rules prompt. |
+| `prompts/teacher-resource-qa.md` | Draft grounded Q&A prompt. |
+| `prompts/homework-coach.md` | Draft homework policy prompt. |
+| `prompts/safety-refusal.md` | Draft refusal/safety prompt fragments. |
+
+## What is deliberately missing
+
+- No implementation, package manifest, Dockerfile, or migration.
+- No copied upstream code, prompts, screenshots, or datasets.
+- No real student/teacher data.
+- No pricing commitment or legal advice.
+- No custom-domain setup.
+
+If a file is added, update this index and `README.md`.
