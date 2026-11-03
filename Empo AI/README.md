@@ -1,8 +1,9 @@
 # Empo AI
 
-**Status:** research, design, and a standalone prototype. The prototype lives in
-[`prototype/`](prototype/README.md); it is not wired into the product, deployed,
-or imported by `app/`, `functions/`, or `server/`.
+**Status:** research, design, a standalone PDF prototype, and a standalone
+frontend app. The prototype lives in [`prototype/`](prototype/README.md) and
+the app in [`Frontend/app/`](Frontend/app/README.md). Neither is wired into the
+product, deployed, or imported by `app/`, `functions/`, or `server/`.
 
 Empo AI is the working name for a paid AI study companion inside Empirica.
 Students ask about the material their own teacher published: lessons, course
@@ -42,7 +43,9 @@ Empo AI/
 ├── reference/                 ← upstream links, file index, licences
 ├── schemas/                   ← draft JSON contracts
 ├── prompts/                   ← draft prompt text, not wired anywhere
-└── prototype/                 ← runnable PDF-grounding prototype + TUI
+├── prototype/                 ← runnable PDF-grounding prototype + TUI
+└── Frontend/                  ← design references + standalone Empo app
+    └── app/                   ← installable UI preview (AI not connected)
 ```
 
 A one-page summary also lives at the repository root in
@@ -139,3 +142,15 @@ with citations or refusals, generates practice questions, runs a 28-question
 evaluation, and exposes a Textual TUI. It is standalone and not wired into the
 live app. See [`prototype/FINAL_REPORT.md`](prototype/FINAL_REPORT.md) for the
 latest scores and limitations.
+
+## Frontend app
+
+The designed mobile/desktop HTML has been turned into a standalone,
+launcher-installable Empo app in [`Frontend/app/`](Frontend/app/README.md).
+It covers chat, conversations, sources, Generate, Eval, and settings with
+local persistence and clearly labelled preview answers. Settings includes a
+saved **Glass / Material** appearance switch; Glass is the default frosted and
+liquid treatment, Material is the original opaque UI. It is a UI preview: the
+model, PDF extraction, retrieval, and server-validated citations are connected
+in the next phase. The original design files stay in
+[`Frontend/`](Frontend/README.md) as references.

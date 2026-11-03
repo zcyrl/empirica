@@ -86,7 +86,7 @@ The runnable PDF-grounding prototype is separate from the specification.
 | `prototype/CHANGES.md` | Decisions from the post-prototype pass. |
 | `prototype/extract.py` | Extract all `prototype/data/*.pdf` with source IDs. |
 | `prototype/chunk.py` | Chunk by numbered headings or page/paragraph. |
-| `prototype/normalise.py` | Chemistry normalization, tokenizer, scope guard. |
+| `prototype/normalise.py` | Text normalization, tokenizer, injection guard. |
 | `prototype/search.py` | BM25 search and CLI. |
 | `prototype/config.py` | `.env` settings, model client, limits. |
 | `prototype/answer.py` | Grounded answer, citations, refusal, fallback. |
@@ -100,6 +100,29 @@ The runnable PDF-grounding prototype is separate from the specification.
 | `prototype/prompts/answer.txt` | Answer system prompt. |
 | `prototype/prompts/generate.txt` | Question-generation system prompt. |
 | `prototype/tests/` | Chunking, search, answer, multi-source, and TUI tests. |
+
+## Frontend app
+
+The designed HTML and the standalone app built from it.
+
+| File | Purpose |
+| --- | --- |
+| `Frontend/README.md` | Design references and app entry point. |
+| `Frontend/index.html` | Desktop design reference. |
+| `Frontend/app.html` | Phone/mobile design reference. |
+| `Frontend/app/README.md` | Install, run, features, integration seam, tests. |
+| `Frontend/app/index.html` | Responsive app shell and screens. |
+| `Frontend/app/styles.css` | Design tokens, desktop/mobile layouts, dialogs, Glass/Material themes. |
+| `Frontend/app/js/app.js` | Rendering, events, persistence wiring. |
+| `Frontend/app/js/ai.js` | Preview answer/generate/eval engine; AI integration seam. |
+| `Frontend/app/js/store.js` | App state, migrations, PDF limits, seed demo. |
+| `Frontend/app/js/format.js` | Formatting helpers. |
+| `Frontend/app/js/theme-boot.js` | Applies the saved Glass/Material choice before first paint. |
+| `Frontend/app/main.cjs` | Electron main process. |
+| `Frontend/app/launch.sh` | Launcher wrapper. |
+| `Frontend/app/scripts/install.sh` | Creates the `Empo` launcher entry and icon. |
+| `Frontend/app/assets/` | Pet mark, app icon, bundled font and licence. |
+| `Frontend/app/tests/` | Node tests for state, preview AI, and formatting. |
 
 ## What is deliberately missing
 

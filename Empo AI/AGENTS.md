@@ -7,8 +7,9 @@ Read it before editing anything.
 
 A product and architecture dossier for **Empo AI**, a paid, teacher-grounded
 study companion for Empirica, plus a standalone PDF prototype under
-`prototype/`. The prototype is not wired into the live app: there is no route,
-no migration, and no import from `app/`, `functions/`, or `server/`.
+`prototype/` and an installable UI preview under `Frontend/app/`. Neither is
+wired into the live app: there is no route, no migration, and no import from
+`app/`, `functions/`, or `server/`.
 
 The folder is intentionally self-contained. It describes:
 
@@ -36,8 +37,9 @@ finished than they are.
 
 1. **Spec first.** Do not add implementation code, package manifests, or
    migrations to this folder unless the user explicitly asks for a prototype.
-   If a prototype is requested, put it in a clearly named `prototype/` folder
-   and keep it out of the build.
+   If a prototype is requested, put it in a clearly named `prototype/` or
+   `Frontend/app/` folder and keep it out of the build. The two existing
+   previews are intentional exceptions and stay standalone.
 2. **Original words.** Do not paste large blocks of upstream code, prompts, or
    documentation. Summarise and link. Short quotations need attribution and a
    pointer to the exact upstream file.
