@@ -42,12 +42,15 @@ def test_chunks_are_non_empty_and_have_required_fields() -> None:
 
 def test_no_page_gap_within_subject_content() -> None:
     chunks = load_chunks()
-    covered: set[int] = set()
+    by_source: dict[str, set[int]] = {}
     for chunk in chunks:
-        covered.update(range(chunk["page_start"], chunk["page_end"] + 1))
-    first, last = min(covered), max(covered)
-    missing = sorted(set(range(first, last + 1)) - covered)
-    assert not missing, f"pages inside the chunked range are missing: {missing}"
+        by_source.setdefault(chunk["source_id"], set()).update(
+            range(chunk["page_start"], chunk["page_end"] + 1)
+        )
+    for source, covered in by_source.items():
+        first, last = min(covered), max(covered)
+        missing = sorted(set(range(first, last + 1)) - covered)
+        assert not missing, f"{source} pages inside the chunked range are missing: {missing}"
 
 
 def test_section_numbers_are_unique_per_part() -> None:

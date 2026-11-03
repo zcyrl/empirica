@@ -35,7 +35,7 @@ import generate
 import pdf_manager
 import run_eval
 from config import ConfigError, Settings, load_settings, redact
-from normalise import looks_chemistry_related, looks_like_injection
+from normalise import looks_like_injection
 from offline import answer_question_offline, generate_offline
 
 LEVELS = ["any", "core", "supplement"]
@@ -329,11 +329,10 @@ class ChatScreen(Screen):
             self.refresh_conversations()
         self.set_breadcrumb(self.current_title)
 
-        if looks_like_injection(text) or not looks_chemistry_related(text):
+        if looks_like_injection(text):
             self.thinking(False)
             self.show_error(
-                "That question is outside the chemistry material, or asks for "
-                "instructions/keys. I cannot help with it."
+                "That question asks for instructions or keys. I cannot help with it."
             )
             return
 

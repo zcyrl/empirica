@@ -13,7 +13,7 @@ fallback remains available with `--offline` for pipeline checks.
 - `extract.py` — PyMuPDF extraction to `data/pages.json`.
 - `report_extract.py` — page stats, 5 random pages, chemistry/table checks.
 - `chunk.py` — numbered-section chunks, raw + normalised text, Core/Supplement tags.
-- `normalise.py` — split-charge/subscript joins, zero-width/dash cleanup, tokeniser, scope guard.
+- `normalise.py` — split-charge/subscript joins, zero-width/dash cleanup, tokeniser, injection guard.
 - `search.py` — BM25 search, section-number boost, CLI.
 - `config.py` — `.env` settings, model client, limits, key redaction.
 - `answer.py` — grounded answer, citations, refusal pre-check, daily cap, retries.
@@ -29,7 +29,7 @@ fallback remains available with `--offline` for pipeline checks.
 - `prompts/generate.txt` — question-generation system prompt.
 - `tests/test_chunking.py` — non-empty chunks, page coverage, unique IDs.
 - `tests/test_search.py` — `Cl-`, reactivity series, low-score query, normalisation.
-- `tests/test_answer.py` — scope guard and citation parsing.
+- `tests/test_answer.py` — injection guard and citation parsing.
 - `tests/golden_set.json` — 15 normal, 5 tricky, 3 fallback, 5 out-of-scope; all `needs_human_check`.
 - `tests/test_multisource.py` — page/paragraph fallback and source metadata.
 - `tests/test_tui.py` — start, offline question with citation, fallback status toggle.
@@ -81,8 +81,11 @@ used exactly 500 output tokens and returned the fragment “Group I alkali
 metals” with no citation. Raising `MAX_OUTPUT_TOKENS` to 1000 fixed it; the
 rerun used 402 tokens and covered Group I and Group VII with citations.
 Historical offline-tuning failures (`n01`, `n02`, `n11`, `o01`, `o02`, `o04`,
-`o05`) were fixed by the section boost, plural variants, scope guard, and
-full-chunk quoting. `o03` (prompt injection) refused correctly in every run.
+`o05`) were fixed by the section boost, plural variants, the earlier chemistry
+guard, and full-chunk quoting. That chemistry guard was later removed so
+biology notes can be queried; the final eval still passes with subject-agnostic
+retrieval and the injection guard. `o03` (prompt injection) refused correctly in
+every run.
 
 ## Generated-question samples (live model, 3 sections)
 
@@ -115,8 +118,8 @@ is labelled separately in `README.md`.
 - Kept PyMuPDF; did not switch to `pdftotext -layout`.
 - Normalised index and query text; kept `raw_text` for citations.
 - Tagged Core/Supplement only when reliable; marked ambiguous sections partial/unknown.
-- Added stopwords, small plural variants, section-number boost, and a broad
-  chemistry scope guard.
+- Added stopwords, small plural variants, section-number boost, and an
+  injection guard. Scope is now subject-agnostic so biology notes work too.
 - Added citation parsing for single pages and page ranges, plus one retry when
   a reasoning model returns empty content.
 - Raised `MAX_OUTPUT_TOKENS` to 1000 after t04 hit the 500-token cap.
