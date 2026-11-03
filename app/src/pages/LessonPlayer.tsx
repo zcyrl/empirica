@@ -24,7 +24,7 @@ interface LessonData {
 /** Convert a YouTube URL to a privacy-enhanced embed, or null if not YouTube. */
 const youtubeEmbed = (url: string): string | null => {
   const m = url.match(
-    /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([\w-]{6,20})/,
+    /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/|youtube-nocookie\.com\/embed\/)([\w-]{6,20})/,
   )
   return m ? `https://www.youtube-nocookie.com/embed/${m[1]}?rel=0&modestbranding=1` : null
 }
