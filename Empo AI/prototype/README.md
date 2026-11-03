@@ -11,12 +11,12 @@ search, and an OpenAI-compatible chat endpoint.
 
 - Extraction, chunking, normalisation, search, grounded answering, question
   generation, and a 25-question evaluation harness are implemented.
-- The current API key is **read-only**: the endpoint lists models but returns
-  HTTP 403 for chat completions. Therefore the live model path could not be
-  evaluated. The evaluator can run in `--offline` mode with a deterministic
-  extractive fallback; those scores test the pipeline, not model quality.
-- The code keeps the live model path as the default. If the key is changed to a
-  model-call key, run the live evaluation again.
+- The new model-call key was verified against `deepseek-v4.1-flash`. The live
+  evaluation passed the target: **95% answer + citation (19/20)** and **100%
+  refusal (5/5)**. One live question missed part of a two-section answer.
+- The offline extractive fallback remains available with `--offline` for
+  pipeline checks when the model cannot be called; its scores are not model
+  quality.
 
 ## Setup (fish)
 
@@ -87,7 +87,9 @@ python compare_extractors.py
 
 ## Current scores
 
-**Live model:** blocked by the read-only key (HTTP 403). No live scores.
+**Live model:** 19/20 answer (95%), 19/20 citation (95%), 19/20 answer +
+citation (95%), 5/5 refusal (100%). Target met. The one failure is `t04`
+(Group I + Group VII trends): the answer covered only Group I.
 
 **Offline extractive fallback** (final run, 25 questions):
 
@@ -139,8 +141,8 @@ lenient.
   processes and is only a prototype control.
 - There is no authentication, tenancy, database, or streaming UI. This is a
   CLI prototype.
-- The live model was not evaluated. The 403 is a key-permission issue, not a
-  code path failure.
+- The live evaluation has one failure (`t04`, incomplete two-section answer);
+  the judge is the same model as the answerer, so its scores may be lenient.
 
 ## Server-side key design note
 
