@@ -64,20 +64,28 @@ def judge_live(entry: dict, result: dict, settings: Settings) -> tuple[bool, str
         f"Student answer:\n{result.get('answer', '')}\n\n"
         'Return ONLY JSON: {"correct": true or false, "reason": "one short sentence"}'
     )
-    response = call_model(
-        [
-            {"role": "system", "content": "You grade answers for a chemistry study assistant."},
-            {"role": "user", "content": prompt},
-        ],
-        max_tokens=180,
-        settings=settings,
-    )
-    raw = (response.choices[0].message.content or "").strip()
-    try:
-        data = _json_object(raw)
-    except (ValueError, json.JSONDecodeError):
-        return False, "judge returned invalid JSON"
-    return bool(data.get("correct")), str(data.get("reason") or "").strip()[:240]
+    messages = [
+        {"role": "system", "content": "You grade answers for a chemistry study assistant."},
+        {"role": "user", "content": prompt},
+    ]
+    for attempt in range(2):
+        response = call_model(messages, max_tokens=300, settings=settings)
+        raw = (response.choices[0].message.content or "").strip()
+        try:
+            data = _json_object(raw)
+            return bool(data.get("correct")), str(data.get("reason") or "").strip()[:240]
+        except (ValueError, json.JSONDecodeError):
+            if attempt == 0:
+                messages.extend(
+                    [
+                        {"role": "assistant", "content": raw or "(empty)"},
+                        {
+                            "role": "user",
+                            "content": "Return only the JSON object with correct and reason. No prose.",
+                        },
+                    ]
+                )
+    return False, "judge returned invalid JSON"
 
 
 def expected_sources(entry: dict) -> list[dict]:
@@ -88,6 +96,12 @@ def expected_sources(entry: dict) -> list[dict]:
     return [{"section": section, "pages": [page for page in pages if isinstance(page, int)]}]
 
 
+def cited_pages(citation: dict) -> range:
+    start = int(citation.get("page", 0))
+    end = int(citation.get("page_end", start))
+    return range(start, end + 1)
+
+
 def citation_correct(entry: dict, result: dict) -> bool | None:
     if entry["type"] == "out_of_scope":
         return None
@@ -95,19 +109,17 @@ def citation_correct(entry: dict, result: dict) -> bool | None:
     sources = expected_sources(entry)
     if not citations or not sources:
         return False
-    if entry["type"] == "tricky":
-        return all(
-            any(
-                c["section"] == source["section"] and int(c["page"]) in source["pages"]
-                for c in citations
-            )
-            for source in sources
+
+    def matches(source: dict) -> bool:
+        return any(
+            c["section"] == source["section"]
+            and any(page in source["pages"] for page in cited_pages(c))
+            for c in citations
         )
-    source = sources[0]
-    return any(
-        c["section"] == source["section"] and int(c["page"]) in source["pages"]
-        for c in citations
-    )
+
+    if entry["type"] == "tricky":
+        return all(matches(source) for source in sources)
+    return matches(sources[0])
 
 
 def refused(result: dict) -> bool:

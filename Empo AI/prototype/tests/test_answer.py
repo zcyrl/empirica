@@ -23,7 +23,15 @@ def test_parse_citations_marks_known_and_unknown_sources() -> None:
     answer = "The change is physical [Section 6.1, p. 19]. The order is [Section 9.4, p. 27]. A bad one is [Section 1.1, p. 12]."
     citations = parse_citations(answer, chunks)
     assert citations == [
-        {"section": "6.1", "page": 19, "chunk_id": "6.1", "valid": True},
-        {"section": "9.4", "page": 27, "chunk_id": "9.4", "valid": True},
-        {"section": "1.1", "page": 12, "chunk_id": None, "valid": False},
+        {"section": "6.1", "page": 19, "page_end": 19, "chunk_id": "6.1", "valid": True},
+        {"section": "9.4", "page": 27, "page_end": 27, "chunk_id": "9.4", "valid": True},
+        {"section": "1.1", "page": 12, "page_end": 12, "chunk_id": None, "valid": False},
+    ]
+
+
+def test_parse_citations_accepts_page_ranges() -> None:
+    chunks = [{"id": "12.5", "section": "12.5", "page_start": 38, "page_end": 39}]
+    citations = parse_citations("Hydrogen test [Section 12.5, pp. 38-39].", chunks)
+    assert citations == [
+        {"section": "12.5", "page": 38, "page_end": 39, "chunk_id": "12.5", "valid": True}
     ]

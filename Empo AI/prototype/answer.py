@@ -38,9 +38,14 @@ from normalise import looks_chemistry_related
 USAGE_PATH = DATA_DIR / "usage.json"
 REFUSAL_TEXT = "The answer is not in the syllabus material."
 CAP_TEXT = "Daily message cap reached. Please try again tomorrow."
+EMPTY_ANSWER_NUDGE = (
+    "Your previous answer was empty. Write only the final answer now, in under "
+    "120 words. Do not write reasoning or analysis. Use the citations required "
+    "by the system prompt."
+)
 
 CITATION_RE = re.compile(
-    r"\[Section\s+(\d{1,2}\.\d{1,2}),\s*p\.\s*(\d{1,3})\]",
+    r"\[Section\s+(\d{1,2}\.\d{1,2}),\s*pp?\.\s*(\d{1,3})(?:\s*[-\u2013]\s*(\d{1,3}))?\]",
     re.IGNORECASE,
 )
 
@@ -233,26 +238,33 @@ def format_context(chunks: list[dict], level: str | None) -> str:
 
 def parse_citations(answer: str, chunks: list[dict]) -> list[dict]:
     citations: list[dict] = []
-    seen: set[tuple[str, int]] = set()
+    seen: set[tuple[str, int, int]] = set()
     for match in CITATION_RE.finditer(answer):
         section = match.group(1)
-        page = int(match.group(2))
-        if (section, page) in seen:
+        page_start = int(match.group(2))
+        page_end = int(match.group(3) or page_start)
+        if page_end < page_start:
+            page_start, page_end = page_end, page_start
+        if (section, page_start, page_end) in seen:
             continue
-        seen.add((section, page))
+        seen.add((section, page_start, page_end))
         matched = next(
             (
                 chunk
                 for chunk in chunks
                 if chunk.get("section") == section
-                and int(chunk.get("page_start", 0)) <= page <= int(chunk.get("page_end", 0))
+                and any(
+                    int(chunk.get("page_start", 0)) <= page <= int(chunk.get("page_end", 0))
+                    for page in range(page_start, page_end + 1)
+                )
             ),
             None,
         )
         citations.append(
             {
                 "section": section,
-                "page": page,
+                "page": page_start,
+                "page_end": page_end,
                 "chunk_id": matched.get("id") if matched else None,
                 "valid": matched is not None,
             }
@@ -321,7 +333,28 @@ def answer_question(
     usage_data = getattr(response, "usage", None)
     tokens_in = int(getattr(usage_data, "prompt_tokens", 0) or 0) if usage_data else 0
     tokens_out = int(getattr(usage_data, "completion_tokens", 0) or 0) if usage_data else 0
+
+    # Reasoning models can spend the whole output budget on internal reasoning
+    # and return empty content. Retry once with a direct "answer now" nudge.
+    if not answer:
+        retry_response = call_model(
+            [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_message},
+                {"role": "user", "content": EMPTY_ANSWER_NUDGE},
+            ],
+            max_tokens=settings.max_output_tokens,
+            settings=settings,
+        )
+        answer = (retry_response.choices[0].message.content or "").strip()
+        retry_usage = getattr(retry_response, "usage", None)
+        if retry_usage:
+            tokens_in += int(getattr(retry_usage, "prompt_tokens", 0) or 0)
+            tokens_out += int(getattr(retry_usage, "completion_tokens", 0) or 0)
+
     _increment_usage()
+    if not answer:
+        raise ModelError("The model returned an empty answer after one retry.")
 
     citations = parse_citations(answer, results)
     refused = "not in the syllabus material" in answer.lower()
