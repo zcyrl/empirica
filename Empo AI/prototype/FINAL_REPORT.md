@@ -20,7 +20,8 @@ fallback remains available with `--offline` for pipeline checks.
 - `offline.py` — extractive fallback and deterministic judge.
 - `generate.py` — strict-JSON question generation, validation, one retry, offline templates.
 - `run_eval.py` — 28-question eval, JSON runs, classified failures, reusable worker API.
-- `tui.py` — Textual chat/generate/eval TUI with background workers.
+- `tui.py` — Textual chat/generate/eval TUI with sidebar, Empo pet logo, PDF import modal, and background workers.
+- `pdf_manager.py` — PDF import limits and reindex helper.
 - `Empo` — symlink-friendly launcher for `Empo` from any directory.
 - `CHANGES.md` — decisions from the post-prototype pass.
 - `compare_extractors.py` — PyMuPDF vs `pdftotext -layout` diagnostic.
@@ -37,7 +38,7 @@ fallback remains available with `--offline` for pipeline checks.
 
 ## Tests
 
-`pytest -q`: **18 passed**.
+`pytest -q`: **22 passed**.
 
 ## Secrets check
 

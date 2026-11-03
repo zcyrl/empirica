@@ -94,6 +94,8 @@ The runnable PDF-grounding prototype is separate from the specification.
 | `prototype/generate.py` | Practice-question generation. |
 | `prototype/run_eval.py` | 28-question evaluator with fallback cases. |
 | `prototype/tui.py` | Textual chat/generate/eval TUI. |
+| `prototype/pdf_manager.py` | PDF import limits and reindex helper. |
+| `prototype/assets/empo-logo.svg` | Provided Empo pet logo, used for the TUI mark. |
 | `prototype/Empo` | Launcher for the TUI from any directory. |
 | `prototype/prompts/answer.txt` | Answer system prompt. |
 | `prototype/prompts/generate.txt` | Question-generation system prompt. |

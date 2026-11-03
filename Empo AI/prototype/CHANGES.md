@@ -18,16 +18,19 @@
   chunks are used. The syllabus keeps its plain section IDs. Citations carry
   `source_id`.
 - **TUI:** Textual `tui.py` is a thin layer over `answer`, `generate`,
-  `run_eval`, and `search`. Model calls run in workers; fallback is yellow;
-  the status bar shows model, level, fallback, offline, and usage. `Empo` is a
+  `run_eval`, and `search`. The redesigned chat screen has a sidebar, greeting,
+  conversation list, chips, status bar, chunks panel, and an Empo pet ASCII
+  logo. Model calls run in workers; fallback is yellow. `Empo` is a
   symlink-friendly launcher installed at `~/.local/bin/Empo`.
+- **PDF import:** the TUI's **＋ Add PDF** copies a PDF into `data/` and reruns
+  extract/chunk in a worker. Limits: 25 MB per file, 8 PDFs, 120 MB total.
 - **Prompt:** answers are 1–3 sentences, and expected results/observations are
   included with the method.
 - **Indexes:** applied the three parent-index updates.
 
 ## Verification
 
-- `pytest -q`: 18 passed.
+- `pytest -q`: 22 passed.
 - Live 28-question eval: 20/20 answer+citation, 5/5 refusal, 3/3 fallback
   answer, 3/3 fallback label.
 - Offline eval: normal/tricky/refusal unchanged; fallback cases are skipped
