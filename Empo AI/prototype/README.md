@@ -156,6 +156,9 @@ messages used today. The Generate screen hides model answers until you press
 `Ctrl+T` or select an item. The Eval screen runs in a background worker with a
 progress bar; select a failure to see what was said versus expected.
 
+The TUI uses an ASCII approximation of the provided Empo pet logo; the SVG
+source is at [`assets/empo-logo.svg`](assets/empo-logo.svg).
+
 ## Multiple PDFs
 
 Drop any additional PDFs into `data/`, then run:
@@ -164,6 +167,10 @@ Drop any additional PDFs into `data/`, then run:
 python extract.py
 python chunk.py
 ```
+
+Or use **＋ Add PDF** in the TUI. It copies the file into `data/` and runs the
+same extract/chunk pipeline in a background worker. Limits: **25 MB per file**,
+**8 PDFs**, **120 MB total**. The current count is shown in the sidebar.
 
 Each file gets a `source_id` from its filename stem. The primary syllabus keeps
 its plain section IDs; other files use source-prefixed IDs. A PDF with numbered
@@ -224,6 +231,7 @@ lenient.
 | `generate.py` | Practice-question generation with JSON validation and one retry. |
 | `run_eval.py` | 28-question evaluation, JSON runs, failure log, reusable worker API. |
 | `tui.py` | Textual Chat/Generate/Eval TUI with background workers. |
+| `pdf_manager.py` | PDF import limits (25 MB/file, 8 files, 120 MB total) and reindex. |
 | `Empo` | Launcher that opens the TUI from any directory. |
 | `CHANGES.md` | Decisions from the post-prototype pass. |
 | `compare_extractors.py` | PyMuPDF vs `pdftotext -layout` diagnostic. |

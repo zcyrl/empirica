@@ -98,6 +98,12 @@ def preview(text: str, limit: int = 220) -> str:
     return flat[:limit] + ("..." if len(flat) > limit else "")
 
 
+def reset_index() -> None:
+    """Clear the cached BM25 index after chunks.json is rebuilt."""
+    global _index_cache
+    _index_cache = None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("query", help="search query")

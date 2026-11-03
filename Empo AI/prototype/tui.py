@@ -8,6 +8,7 @@ or the `Empo` wrapper in this folder.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from rich.markup import escape
@@ -15,7 +16,7 @@ from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.screen import Screen
+from textual.screen import ModalScreen, Screen
 from textual.widgets import (
     Button,
     Footer,
@@ -31,12 +32,28 @@ from textual.widgets import (
 
 import answer
 import generate
+import pdf_manager
 import run_eval
 from config import ConfigError, Settings, load_settings, redact
 from normalise import looks_chemistry_related, looks_like_injection
 from offline import answer_question_offline, generate_offline
 
 LEVELS = ["any", "core", "supplement"]
+LOGO = """        ✦
+       ╱╲
+      ╱  ╲
+     ╱    ╲
+    ╭──────╮
+    │ ●  ● │
+    │  ‿   │
+    ╰──────╯"""
+CHIPS = {
+    "chip-explain": "Explain: ",
+    "chip-solve": "Solve step by step: ",
+    "chip-practice": "Give me practice questions on ",
+    "chip-plan": "Make a revision plan for ",
+    "chip-research": "Explain the evidence for ",
+}
 
 
 def offline_settings() -> Settings:
@@ -55,14 +72,39 @@ def offline_settings() -> Settings:
 class EmpoApp(App):
     TITLE = "Empo AI"
     CSS = """
-    Screen { layout: vertical; }
-    #chat-layout { height: 1fr; }
-    #chat-main { width: 3fr; height: 1fr; }
-    #conversation { height: 1fr; border: round $accent; padding: 0 1; }
-    #chunks-panel { width: 2fr; height: 1fr; border: round $primary; padding: 1; overflow-y: auto; }
-    #chat-input { dock: bottom; }
-    #status-bar { height: 1; background: $boost; color: $text; padding: 0 1; }
-    #thinking { height: 1; color: $warning; }
+    Screen { background: $surface; }
+    #shell { height: 1fr; }
+    #sidebar { width: 32; height: 1fr; border-right: solid $panel; padding: 0 1; }
+    #brand { height: 3; content-align: left middle; }
+    #workspace { height: 2; color: $text-muted; }
+    .nav-button { width: 100%; height: 3; content-align: left middle; background: transparent; border: none; color: $text; }
+    .nav-button:hover { background: $boost; }
+    #nav-chat { background: $boost; }
+    #sidebar-title, #conversations-title { height: 1; margin-top: 1; color: $text-muted; text-style: bold; }
+    #conversations { height: 1fr; border: none; background: transparent; }
+    #conversations > ListItem { height: 2; padding: 0 1; }
+    #sources-count { height: 1; color: $text-muted; }
+    #new-conversation, #add-pdf { width: 100%; height: 3; margin-top: 1; }
+    #main { width: 1fr; height: 1fr; }
+    #topbar { height: 3; padding: 0 2; content-align: left middle; border-bottom: solid $panel; }
+    #main-body { height: 1fr; }
+    #chat-area { width: 1fr; height: 1fr; }
+    #welcome { height: 1fr; align: center middle; }
+    #welcome-logo { text-align: center; color: #b9794f; height: 9; }
+    #greeting { text-align: center; text-style: bold; padding-top: 1; }
+    #welcome-sub { text-align: center; color: $text-muted; }
+    #conversation { height: 1fr; border: none; padding: 1 2; display: none; }
+    #composer { height: auto; padding: 1 3; }
+    #input-row { height: 3; }
+    #chat-input { width: 1fr; height: 3; border: round $accent; }
+    #send, #add-pdf-plus { width: 5; height: 3; min-width: 5; padding: 0; }
+    #chip-row { height: 3; align: center middle; }
+    .chip { margin: 0 1; min-width: 10; height: 3; background: transparent; border: round $panel; }
+    .chip:hover { background: $boost; }
+    #ideas { height: 2; text-align: center; color: $text-muted; }
+    #thinking { height: 1; padding: 0 3; color: $warning; }
+    #status-bar { height: 1; background: $boost; padding: 0 2; }
+    #chunks-panel { width: 32; height: 1fr; border-left: solid $panel; padding: 1; display: none; }
     #gen-list { height: 1fr; border: round $accent; }
     #gen-status, #eval-detail { height: auto; max-height: 8; border: round $primary; padding: 0 1; }
     #gen-controls, #eval-controls { height: auto; }
@@ -70,6 +112,9 @@ class EmpoApp(App):
     #eval-failures { height: 1fr; border: round $primary; }
     .question { text-style: bold; }
     .answer { color: $success; }
+    PdfScreen { align: center middle; }
+    #pdf-dialog { width: 76; height: auto; padding: 1 2; border: round $accent; background: $surface; }
+    #pdf-error { height: 1; color: $error; }
     """
     BINDINGS = [
         Binding("ctrl+c", "quit", "Quit", priority=True),
@@ -95,8 +140,10 @@ class EmpoApp(App):
         self.settings_error: str | None = None
         self.messages_used = 0
         self.last_result: dict[str, Any] | None = None
+        self.conversations: list[dict[str, str]] = []
 
     def on_mount(self) -> None:
+        self.theme = "textual-light"
         self.reload_settings()
         self.install_screen(ChatScreen(), name="chat")
         self.install_screen(GenerateScreen(), name="generate")
@@ -131,6 +178,9 @@ class EmpoApp(App):
             return f"Model error: {text}"
         return f"Error: {text}"
 
+    def add_conversation(self, title: str, question: str) -> None:
+        self.conversations.insert(0, {"title": title, "question": question})
+
     def action_show_generate(self) -> None:
         self.switch_screen("generate")
 
@@ -147,32 +197,85 @@ class ChatScreen(Screen):
         Binding("ctrl+f", "toggle_fallback", "Fallback"),
         Binding("ctrl+o", "toggle_offline", "Offline"),
         Binding("ctrl+k", "toggle_chunks", "Chunks"),
-        Binding("ctrl+r", "clear_chat", "Clear"),
+        Binding("ctrl+r", "clear_chat", "New chat"),
     ]
 
     def __init__(self) -> None:
         super().__init__()
         self.last_result: dict[str, Any] | None = None
+        self.current_title: str | None = None
 
     def compose(self) -> ComposeResult:
-        yield Header(show_clock=True)
-        with Horizontal(id="chat-layout"):
-            with Vertical(id="chat-main"):
-                yield RichLog(id="conversation", markup=True, wrap=True, highlight=True)
-                yield Static("Thinking…", id="thinking")
-                yield Input(placeholder="Ask about the material…", id="chat-input")
-            yield Static("Chunks used\n—", id="chunks-panel")
-        yield Static("", id="status-bar")
+        with Horizontal(id="shell"):
+            with Vertical(id="sidebar"):
+                yield Static(
+                    "[bold #b9794f]✦  Empo[/]\n[dim]by Empirica[/]",
+                    id="brand",
+                )
+                yield Static("General workspace  ▾", id="workspace")
+                yield Static("Workspace", id="sidebar-title")
+                yield Button("⌂  Home", id="nav-home", classes="nav-button")
+                yield Button("💬  Chat", id="nav-chat", classes="nav-button")
+                yield Button("✦  Generate", id="nav-generate", classes="nav-button")
+                yield Button("▤  Eval", id="nav-eval", classes="nav-button")
+                yield Static("Conversations", id="conversations-title")
+                yield ListView(id="conversations")
+                yield Static("Sources: 0 PDFs", id="sources-count")
+                yield Button("＋  New conversation", id="new-conversation")
+                yield Button("＋  Add PDF", id="add-pdf")
+            with Vertical(id="main"):
+                yield Static("Chat  /  New chat", id="topbar")
+                with Horizontal(id="main-body"):
+                    with Vertical(id="chat-area"):
+                        with Vertical(id="welcome"):
+                            yield Static(f"[#b9794f]{LOGO}[/]", id="welcome-logo")
+                            yield Static("Good evening.", id="greeting")
+                            yield Static(
+                                "Ask about the material your teacher shared.",
+                                id="welcome-sub",
+                            )
+                        yield RichLog(
+                            id="conversation", markup=True, wrap=True, highlight=True
+                        )
+                        yield Static("Thinking…", id="thinking")
+                        with Vertical(id="composer"):
+                            with Horizontal(id="input-row"):
+                                yield Button("＋", id="add-pdf-plus")
+                                yield Input(
+                                    placeholder="How can I help you today?",
+                                    id="chat-input",
+                                )
+                                yield Button("↑", id="send")
+                            with Horizontal(id="chip-row"):
+                                for key, label in [
+                                    ("chip-explain", "Explain"),
+                                    ("chip-solve", "Solve"),
+                                    ("chip-practice", "Practice"),
+                                    ("chip-plan", "Plan"),
+                                    ("chip-research", "Research"),
+                                ]:
+                                    yield Button(label, id=key, classes="chip")
+                            yield Static(
+                                "Ideas for you   [italic]What is the test for hydrogen?[/]   ↻",
+                                id="ideas",
+                            )
+                        yield Static("", id="status-bar")
+                    yield Static("Chunks used\n—", id="chunks-panel")
         yield Footer()
 
     def on_mount(self) -> None:
         self.query_one("#thinking").display = False
+        hour = datetime.now().hour
+        greeting = "Good morning." if hour < 12 else "Good afternoon." if hour < 18 else "Good evening."
+        self.query_one("#greeting", Static).update(greeting)
         self.query_one("#conversation", RichLog).write(
             "[bold]Empo AI[/]\nAsk about the loaded PDF material. "
             "Use the footer keys to switch level, fallback, offline mode, and screens."
         )
         self.query_one("#chat-input", Input).focus()
         self.update_status()
+        self.refresh_conversations()
+        self.update_sources_count()
 
     def update_status(self) -> None:
         app = self.app
@@ -187,16 +290,45 @@ class ChatScreen(Screen):
         )
         self.query_one("#status-bar", Static).update(text)
 
+    def update_sources_count(self) -> None:
+        try:
+            count = len(pdf_manager.list_pdfs())
+        except Exception:
+            count = 0
+        self.query_one("#sources-count", Static).update(f"Sources: {count} PDFs")
+
+    def refresh_conversations(self) -> None:
+        view = self.query_one("#conversations", ListView)
+        view.clear()
+        for row in self.app.conversations[:8]:
+            view.append(ListItem(Label(row["title"])))
+
+    def show_welcome(self, active: bool) -> None:
+        self.query_one("#welcome").display = active
+        self.query_one("#conversation").display = not active
+
+    def set_breadcrumb(self, title: str) -> None:
+        self.query_one("#topbar", Static).update(f"Chat  /  {escape(title)}")
+
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        text = event.value.strip()
+        self.submit_question(event.value)
+
+    def submit_question(self, text: str) -> None:
+        text = text.strip()
         if not text:
             return
-        event.input.value = ""
+        self.query_one("#chat-input", Input).value = ""
         conversation = self.query_one("#conversation", RichLog)
+        self.show_welcome(False)
         conversation.write(f"\n[bold cyan]You:[/] {escape(text)}")
         self.thinking(True)
 
-        # Simple guard so obvious off-topic/injection asks never reach a model.
+        if self.current_title is None:
+            self.current_title = text[:42] + ("…" if len(text) > 42 else "")
+            self.app.add_conversation(self.current_title, text)
+            self.refresh_conversations()
+        self.set_breadcrumb(self.current_title)
+
         if looks_like_injection(text) or not looks_chemistry_related(text):
             self.thinking(False)
             self.show_error(
@@ -265,7 +397,11 @@ class ChatScreen(Screen):
             lower = answer_text.lower()
             at = lower.find(marker)
             grounded = answer_text[:at].strip() if at >= 0 else ""
-            fallback = answer_text[at + len(label) :].strip() if at >= 0 else result.get("fallback_answer", "")
+            fallback = (
+                answer_text[at + len(label) :].strip()
+                if at >= 0
+                else result.get("fallback_answer", "")
+            )
             if grounded:
                 conversation.write(f"[bold green]Empo:[/] {escape(grounded)}")
             conversation.write(
@@ -316,7 +452,71 @@ class ChatScreen(Screen):
 
     def show_error(self, message: str) -> None:
         self.thinking(False)
-        self.query_one("#conversation", RichLog).write(f"[bold red]Empo error:[/] {escape(message)}")
+        self.query_one("#conversation", RichLog).write(
+            f"[bold red]Empo error:[/] {escape(message)}"
+        )
+        self.update_status()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        button_id = event.button.id or ""
+        if button_id in {"nav-home", "nav-chat"}:
+            if button_id == "nav-home" or self.current_title is None:
+                self.show_welcome(True)
+            else:
+                self.show_welcome(False)
+            self.query_one("#chat-input", Input).focus()
+        elif button_id == "nav-generate":
+            self.app.switch_screen("generate")
+        elif button_id == "nav-eval":
+            self.app.switch_screen("eval")
+        elif button_id in {"add-pdf", "add-pdf-plus"}:
+            self.open_pdf_modal()
+        elif button_id == "send":
+            self.submit_question(self.query_one("#chat-input", Input).value)
+        elif button_id == "new-conversation":
+            self.action_clear_chat()
+        elif button_id in CHIPS:
+            self.query_one("#chat-input", Input).value = CHIPS[button_id]
+            self.query_one("#chat-input", Input).focus()
+        elif button_id == "idea":
+            self.query_one("#chat-input", Input).value = "What is the test for hydrogen?"
+            self.query_one("#chat-input", Input).focus()
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        if event.list_view.id != "conversations":
+            return
+        index = event.list_view.index
+        if index is None or index >= len(self.app.conversations):
+            return
+        self.query_one("#chat-input", Input).value = self.app.conversations[index]["question"]
+        self.query_one("#chat-input", Input).focus()
+
+    def open_pdf_modal(self) -> None:
+        self.app.push_screen(PdfScreen(), callback=self._pdf_result)
+
+    def _pdf_result(self, path: str | None) -> None:
+        if not path:
+            return
+        self.query_one("#status-bar", Static).update("Indexing PDF…")
+        self.add_pdf_worker(path)
+
+    @work(exclusive=True, thread=True)
+    def add_pdf_worker(self, path: str) -> None:
+        app = self.app
+        try:
+            dest, chunks = pdf_manager.add_and_index(path)
+        except Exception as exc:  # noqa: BLE001
+            app.call_from_thread(self.show_error, app.friendly_error(exc))
+            app.call_from_thread(self.update_status)
+            return
+        app.call_from_thread(self.pdf_added, dest.name, chunks)
+
+    def pdf_added(self, name: str, chunks: int) -> None:
+        self.update_sources_count()
+        self.show_welcome(False)
+        self.query_one("#conversation", RichLog).write(
+            f"[green]Added {escape(name)} and reindexed {chunks} chunks.[/]"
+        )
         self.update_status()
 
     def action_toggle_level(self) -> None:
@@ -338,8 +538,52 @@ class ChatScreen(Screen):
 
     def action_clear_chat(self) -> None:
         self.query_one("#conversation", RichLog).clear()
-        self.update_chunks([])
-        self.query_one("#conversation", RichLog).write("[dim]Conversation cleared.[/]")
+        self.query_one("#conversation", RichLog).write("[dim]New conversation.[/]")
+        self.query_one("#chunks-panel", Static).update("Chunks used\n—")
+        self.current_title = None
+        self.last_result = None
+        self.set_breadcrumb("New chat")
+        self.show_welcome(True)
+        self.update_status()
+
+
+class PdfScreen(ModalScreen[str | None]):
+    BINDINGS = [Binding("escape", "dismiss_modal", "Cancel")]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="pdf-dialog"):
+            yield Static("[bold]Add a PDF[/]")
+            yield Static(
+                f"PDF only · {pdf_manager.MAX_PDF_MB} MB per file · "
+                f"{pdf_manager.MAX_PDFS} files max · "
+                f"{pdf_manager.MAX_TOTAL_MB} MB total",
+                id="pdf-help",
+            )
+            yield Input(placeholder="/path/to/your.pdf", id="pdf-path")
+            yield Static("", id="pdf-error")
+            with Horizontal():
+                yield Button("Add PDF", id="pdf-add", variant="primary")
+                yield Button("Cancel", id="pdf-cancel")
+        yield Footer()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "pdf-cancel":
+            self.dismiss(None)
+        elif event.button.id == "pdf-add":
+            self._submit()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self._submit()
+
+    def _submit(self) -> None:
+        path = self.query_one("#pdf-path", Input).value.strip()
+        if not path:
+            self.query_one("#pdf-error", Static).update("Enter a PDF path.")
+            return
+        self.dismiss(path)
+
+    def action_dismiss_modal(self) -> None:
+        self.dismiss(None)
 
 
 class QuestionItem(ListItem):
