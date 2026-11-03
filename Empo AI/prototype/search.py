@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from normalise import normalise_query, tokenize
 
 BASE_DIR = Path(__file__).resolve().parent
 CHUNKS_PATH = BASE_DIR / "data" / "chunks.json"
+SECTION_RE = re.compile(r"\b(\d{1,2}\.\d{1,2})\b")
 
 _index_cache: tuple[list[dict], BM25Okapi] | None = None
 
@@ -73,6 +75,12 @@ def search(
             eligible_indices = filtered
 
     scores = bm25.get_scores(query_tokens)
+    # A section number in the question is a strong signal ("section 6.1").
+    query_sections = set(SECTION_RE.findall(query))
+    if query_sections:
+        for index in eligible_indices:
+            if chunks[index].get("section") in query_sections:
+                scores[index] += 50.0
     ranked = sorted(eligible_indices, key=lambda index: scores[index], reverse=True)[: max(1, k)]
 
     results: list[dict] = []

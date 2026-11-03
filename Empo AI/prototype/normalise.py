@@ -86,6 +86,45 @@ _MOLECULE_REPLACEMENTS = [
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+(?:[+\-][a-z0-9]*)?")
 
+# A small chemistry scope guard. It is deliberately broad: it catches the
+# obvious out-of-scope questions (sport, food, current affairs, prompt
+# injection) without pretending to be a complete domain classifier.
+_CHEMISTRY_RE = re.compile(
+    r"\b(?:"
+    r"chem(?:istry|ical)|igcse|0620|syllabus|section|page|"
+    r"atom|atomic|ion|ionic|isotop|molecul|compound|element|mixtur|"
+    r"bond|bonding|covalent|metallic|periodic|group|metal|non-metal|"
+    r"acid|base|alkali|salt|oxide|hydrox|carbon|chlor|sulf|nitr|ammon|"
+    r"electro|anode|cathode|electrolyte|react|catalyst|equilib|reversib|"
+    r"redox|oxid|reduc|exotherm|endotherm|enthalp|activation|energy|"
+    r"mole|molar|concentrat|solution|solub|precipitat|gas|water|hydrogen|"
+    r"oxygen|nitrogen|chlorine|bromine|iodine|sodium|potassium|calcium|"
+    r"magnesium|aluminium|iron|copper|zinc|silver|gold|alkane|alkene|"
+    r"alcohol|carboxylic|polymer|fuel|cracking|organic|hydrocarbon|"
+    r"reactiv|extract|ore|corros|rust|fertil|chromat|titrat|purity|"
+    r"haber|contact process|process|condition|"
+    r"flame|formula|equation|diffus|particle|kinetic|pressure|temperature|"
+    r"volume|density|electron|proton|neutron|nucleus|charge|mass|avogadro|"
+    r"state|melting|boiling|freezing|evaporat|condens|sediment|filtration|"
+    r"distillation|microbe|nitrate|phosphate|pollut|climate|air"
+    r")",
+    re.IGNORECASE,
+)
+
+
+# Common English words add noise to BM25 on a small corpus. Keep task words
+# such as "state", "describe", "test", "compare" because they carry intent.
+STOPWORDS = frozenset(
+    """
+    a an and are as at be been being by can could did do does for from had has
+    have he her here hers him his how i if in into is it its itself me my of on
+    or our ours she should so than that the their theirs them then there these
+    they this those to too was we were what when where which who whom why will
+    with would you your yours
+    """.split()
+)
+
+
 
 def _join_charge(match: re.Match[str]) -> str:
     ion = match.group("ion")
@@ -126,9 +165,31 @@ def normalise_query(query: str) -> str:
     return text.strip()
 
 
+def looks_chemistry_related(text: str) -> bool:
+    """True when the text contains a recognisable chemistry/syllabus term."""
+    return bool(_CHEMISTRY_RE.search(text))
+
+
+def _variants(token: str) -> list[str]:
+    """Small plural variants so 'isotope' matches 'isotopes' without a stemmer."""
+    variants = [token]
+    if token.endswith("ies") and len(token) > 4:
+        variants.append(token[:-3] + "y")
+    elif token.endswith("s") and not token.endswith("ss") and len(token) > 3:
+        variants.append(token[:-1])
+    if token == "gases":
+        variants.append("gas")
+    return list(dict.fromkeys(variants))
+
+
 def tokenize(text: str) -> list[str]:
     """Tokenise for BM25 while keeping chemical charges attached."""
-    return _TOKEN_RE.findall(text.lower())
+    tokens: list[str] = []
+    for token in _TOKEN_RE.findall(text.lower()):
+        if token in STOPWORDS:
+            continue
+        tokens.extend(_variants(token))
+    return tokens
 
 
 if __name__ == "__main__":
