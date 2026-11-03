@@ -10,10 +10,11 @@ search, and an OpenAI-compatible chat endpoint.
 ## Status
 
 - Extraction, chunking, normalisation, search, grounded answering, question
-  generation, and a 25-question evaluation harness are implemented.
+  generation, fallback mode, multi-PDF support, and a 28-question evaluation
+  harness are implemented.
 - The new model-call key was verified against `deepseek-v4.1-flash`. The live
-  evaluation passed the target: **95% answer + citation (19/20)** and **100%
-  refusal (5/5)**. One live question missed part of a two-section answer.
+  evaluation passed the target: **100% answer + citation (20/20)**, **100%
+  refusal (5/5)**, and **100% labelled fallback (3/3)**.
 - The offline extractive fallback remains available with `--offline` for
   pipeline checks when the model cannot be called; its scores are not model
   quality.
@@ -110,13 +111,91 @@ pytest -q
 python compare_extractors.py
 ```
 
+## TUI (Textual)
+
+```fish
+cd '/home/vom/Projects/Empirica/Empo AI/prototype'
+source .venv/bin/activate.fish
+python tui.py
+```
+
+The `Empo` launcher in this folder is a wrapper that works from any directory
+after it is on `PATH`. The setup on this machine is:
+
+```fish
+ln -sf '/home/vom/Projects/Empirica/Empo AI/prototype/Empo' ~/.local/bin/Empo
+```
+
+Then a plain `Empo` opens the TUI anywhere. The app's terminal title is
+`Empo AI`, so an optional Hyprland floating rule is:
+
+```ini
+windowrulev2 = float, title:^(Empo AI)$
+windowrulev2 = size 1100 760, title:^(Empo AI)$
+```
+
+Key bindings:
+
+| Keys | Action |
+| --- | --- |
+| `Ctrl+L` | cycle level: any / core / supplement |
+| `Ctrl+F` | toggle general-knowledge fallback |
+| `Ctrl+O` | toggle offline mode |
+| `Ctrl+K` | show/hide the chunks panel |
+| `Ctrl+R` | clear (chat) / generate (generate) / run live eval (eval) |
+| `Ctrl+T` | reveal/hide the selected generated answer |
+| `Ctrl+G` | Generate screen |
+| `Ctrl+E` | Eval screen |
+| `Ctrl+H` | Chat screen |
+| `Ctrl+Q` / `Ctrl+C` | quit cleanly |
+
+The chat screen shows answers, citations, tokens, and a chunks side panel.
+Fallback text is yellow and labelled; grounded text is green. The status bar
+shows the model name (never the key or base URL), level, fallback, offline, and
+messages used today. The Generate screen hides model answers until you press
+`Ctrl+T` or select an item. The Eval screen runs in a background worker with a
+progress bar; select a failure to see what was said versus expected.
+
+## Multiple PDFs
+
+Drop any additional PDFs into `data/`, then run:
+
+```fish
+python extract.py
+python chunk.py
+```
+
+Each file gets a `source_id` from its filename stem. The primary syllabus keeps
+its plain section IDs; other files use source-prefixed IDs. A PDF with numbered
+headings is chunked by heading; one without them is chunked by page and
+paragraph. Citations carry the `source_id`, and the answer prompt uses
+`[Source <id>, p. N]` for page-only documents.
+
+## Fallback mode
+
+```fish
+python answer.py "where is the atomic number in a periodic table box?" --fallback
+```
+
+With fallback enabled, the model first says the answer is not in the material,
+then adds a short paragraph under `General knowledge, not from your teacher's
+material:`. The fallback part never gets a section/page citation. Out-of-scope
+questions, prompt injection, and requests for keys/instructions are still
+refused with no fallback. Hard refusal is the default; set
+`FALLBACK_ENABLED=1` to make it the default.
+
 ## Current scores
 
-**Live model:** 19/20 answer (95%), 19/20 citation (95%), 19/20 answer +
-citation (95%), 5/5 refusal (100%). Target met. The one failure is `t04`
-(Group I + Group VII trends): the answer covered only Group I.
+**Live model, 28-question eval:** 20/20 answer (100%), 20/20 citation
+(100%), 20/20 answer + citation (100%), 5/5 refusal (100%), 3/3 fallback
+answers (100%), 3/3 fallback labels without citations (100%).
 
-**Offline extractive fallback** (final run, 25 questions):
+`t04` was fixed by raising `MAX_OUTPUT_TOKENS` from 500 to 1000 after it hit
+exactly 500 output tokens with a truncated answer. The rerun used 402 tokens
+and covered both Group I and Group VII with citations.
+
+**Offline extractive fallback** (normal/tricky/refusal; fallback cases are
+skipped because the offline mode has no general knowledge):
 
 | Metric | Result |
 | --- | --- |
@@ -136,16 +215,20 @@ lenient.
 | --- | --- |
 | `extract.py` | PDF → `data/pages.json` with PyMuPDF. |
 | `report_extract.py` | Page stats, random samples, chemistry/table checks. |
-| `chunk.py` | Numbered-section chunks → `data/chunks.json`; stores `text`, `raw_text`, pages, Core/Supplement tags. |
+| `chunk.py` | Heading chunks or page/paragraph chunks → `data/chunks.json`; stores `source_id`, `text`, `raw_text`, pages, Core/Supplement tags. |
 | `normalise.py` | Joins split charges/subscripts, removes zero-width spaces, unifies dashes, tokenises, scope guard. |
 | `search.py` | BM25 search + CLI; section-number boost. |
-| `config.py` | `.env` loading, model client, limits, key redaction. |
-| `answer.py` | Grounded answer, citation parsing, refusal pre-check, daily cap, retries. |
+| `config.py` | `.env` loading, model client, limits, fallback default, key redaction. |
+| `answer.py` | Grounded answer, citations, refusal pre-check, fallback label, daily cap, retries. |
 | `offline.py` | Deterministic extractive fallback and offline judge. |
 | `generate.py` | Practice-question generation with JSON validation and one retry. |
-| `run_eval.py` | 25-question evaluation, JSON runs, failure log. |
+| `run_eval.py` | 28-question evaluation, JSON runs, failure log, reusable worker API. |
+| `tui.py` | Textual Chat/Generate/Eval TUI with background workers. |
+| `Empo` | Launcher that opens the TUI from any directory. |
+| `CHANGES.md` | Decisions from the post-prototype pass. |
 | `compare_extractors.py` | PyMuPDF vs `pdftotext -layout` diagnostic. |
-| `tests/golden_set.json` | 15 normal, 5 tricky, 5 out-of-scope entries. |
+| `tests/golden_set.json` | 15 normal, 5 tricky, 3 fallback, 5 out-of-scope entries. |
+| `tests/test_tui.py` | Textual pilot tests for start, offline answer, fallback toggle. |
 | `prompts/answer.txt` | Answer system prompt. |
 | `prompts/generate.txt` | Question-generation system prompt. |
 
@@ -164,10 +247,10 @@ lenient.
 - The offline fallback quotes chunks; it is not a conversational tutor.
 - The daily cap is a local JSON counter. It is not concurrency-safe across
   processes and is only a prototype control.
-- There is no authentication, tenancy, database, or streaming UI. This is a
-  CLI prototype.
-- The live evaluation has one failure (`t04`, incomplete two-section answer);
-  the judge is the same model as the answerer, so its scores may be lenient.
+- There is no authentication, tenancy, database, or browser UI. The Textual TUI
+  is an operator tool, not a student-facing app.
+- The live judge is the same model as the answerer, so its scores may be
+  lenient. The earlier `t04` truncation is fixed by the 1000-token cap.
 
 ## Server-side key design note
 
@@ -187,18 +270,15 @@ the production client.
 
 ## Next steps
 
-1. Fix the API key permission (model-call, not read-only). If using OpenCode
-   Go with DeepSeek V4.1 Flash, the workspace may also need the `Global` region
-   enabled under Settings → Privacy.
-2. Run `python run_eval.py --reset-usage` live and compare with the offline
-   pipeline check. Review every failure and tune the prompt/retrieval.
-3. Replace the syllabus-only corpus with a teacher's lesson notes/homework,
-   which contain explanations and examples.
-4. Add hybrid retrieval (BM25 + embeddings) and a reranker; keep the citation
+1. **Corpus: teacher materials.** Replace the syllabus-only corpus with a
+   teacher's lesson notes, worked examples, and homework briefs. The syllabus
+   says what to teach; it often does not contain the explanation or expected
+   observation.
+2. Add hybrid retrieval (BM25 + embeddings) and a reranker; keep the citation
    contract.
-5. Improve table extraction and Core/Supplement parsing.
-6. Add a small backend with auth, entitlements, and a daily quota.
-7. Add streaming and a minimal web UI.
+3. Improve table extraction and Core/Supplement parsing.
+4. Add a small backend with auth, entitlements, streaming, and a daily quota.
+5. Add a minimal web UI for students; keep the TUI as an operator tool.
 
 ## Video transcripts (later)
 
@@ -216,13 +296,11 @@ To extend the same grounding to lesson videos:
 6. Keep the PDF and video in separate source namespaces so a citation always
    points to the right medium.
 
-## Parent index updates (proposed, not applied)
+## Parent index updates (applied)
 
-The task asked not to edit parent README/index files. When approved:
+The three index updates are applied:
 
-- `Empo AI/README.md`: add a `prototype/` entry to the folder map and a short
+- `Empo AI/README.md`: added a `prototype/` entry to the folder map and a
   "Prototype" section.
-- `Empo AI/reference/file-index.md`: add the prototype files and the
-  `FINAL_REPORT.md` link.
-- `EMPO_AI.md`: add one paragraph linking to `Empo AI/prototype/README.md` and
-  the final report.
+- `Empo AI/reference/file-index.md`: added the prototype files and report.
+- `EMPO_AI.md`: added a paragraph linking to the prototype and final report.

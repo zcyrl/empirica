@@ -1,7 +1,9 @@
 # Empo AI — one-page summary
 
-**Status:** research and design only. Not implemented, not deployed, not
-imported by the app. The detailed dossier is in [`Empo AI/`](Empo%20AI/README.md).
+**Status:** research, design, and a standalone PDF prototype. Not wired into the
+live app, not deployed, and not imported by `app/`, `functions/`, or `server/`.
+The detailed dossier is in [`Empo AI/`](Empo%20AI/README.md); the runnable
+prototype is in [`Empo AI/prototype/`](Empo%20AI/prototype/README.md).
 
 ## What it is
 
@@ -171,3 +173,14 @@ Empo AI/
 3. [`Empo AI/01-research/method.md`](Empo%20AI/01-research/method.md)
 4. [`Empo AI/01-research/deeptutor/00-overview.md`](Empo%20AI/01-research/deeptutor/00-overview.md)
 5. [`Empo AI/02-architecture/system-architecture.md`](Empo%20AI/02-architecture/system-architecture.md)
+
+## Prototype
+
+A runnable PDF-grounding prototype now lives in
+[`Empo AI/prototype/`](Empo%20AI/prototype/README.md). It includes extraction,
+chunking, BM25 search, grounded answers with citations and refusals, a labelled
+general-knowledge fallback, practice-question generation, a 28-question
+evaluation, multi-PDF support, and a Textual TUI (`python tui.py`, or `Empo`).
+It is standalone and not wired into the live app. See
+[`FINAL_REPORT.md`](Empo%20AI/prototype/FINAL_REPORT.md) for live scores and
+known limitations.

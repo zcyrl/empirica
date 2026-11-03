@@ -75,9 +75,33 @@ A map of this dossier. Keep it current when files are added or renamed.
 | `prompts/homework-coach.md` | Draft homework policy prompt. |
 | `prompts/safety-refusal.md` | Draft refusal/safety prompt fragments. |
 
+## Prototype
+
+The runnable PDF-grounding prototype is separate from the specification.
+
+| File | Purpose |
+| --- | --- |
+| `prototype/README.md` | Setup, fish commands, scores, TUI, limitations. |
+| `prototype/FINAL_REPORT.md` | Live/offline eval results and failures. |
+| `prototype/CHANGES.md` | Decisions from the post-prototype pass. |
+| `prototype/extract.py` | Extract all `prototype/data/*.pdf` with source IDs. |
+| `prototype/chunk.py` | Chunk by numbered headings or page/paragraph. |
+| `prototype/normalise.py` | Chemistry normalization, tokenizer, scope guard. |
+| `prototype/search.py` | BM25 search and CLI. |
+| `prototype/config.py` | `.env` settings, model client, limits. |
+| `prototype/answer.py` | Grounded answer, citations, refusal, fallback. |
+| `prototype/offline.py` | Extractive fallback for pipeline tests. |
+| `prototype/generate.py` | Practice-question generation. |
+| `prototype/run_eval.py` | 28-question evaluator with fallback cases. |
+| `prototype/tui.py` | Textual chat/generate/eval TUI. |
+| `prototype/Empo` | Launcher for the TUI from any directory. |
+| `prototype/prompts/answer.txt` | Answer system prompt. |
+| `prototype/prompts/generate.txt` | Question-generation system prompt. |
+| `prototype/tests/` | Chunking, search, answer, multi-source, and TUI tests. |
+
 ## What is deliberately missing
 
-- No implementation, package manifest, Dockerfile, or migration.
+- No production integration, deployment, database, or auth.
 - No copied upstream code, prompts, screenshots, or datasets.
 - No real student/teacher data.
 - No pricing commitment or legal advice.
