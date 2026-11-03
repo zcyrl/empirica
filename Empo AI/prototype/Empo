@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Launch the Empo TUI from any directory. Symlink this file into a PATH dir.
+set -euo pipefail
+SOURCE="${BASH_SOURCE[0]}"
+if command -v readlink >/dev/null 2>&1; then
+  SOURCE="$(readlink -f "$SOURCE")"
+fi
+DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+PY="$DIR/.venv/bin/python"
+if [ ! -x "$PY" ]; then
+  echo "Empo: virtualenv not found at $DIR/.venv" >&2
+  echo "Run: cd \"$DIR\" && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt" >&2
+  exit 1
+fi
+exec "$PY" "$DIR/tui.py" "$@"

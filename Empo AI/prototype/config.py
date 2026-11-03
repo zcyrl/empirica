@@ -33,6 +33,7 @@ class Settings:
     max_context_chunks: int
     daily_message_cap: int
     min_retrieval_score: float = 0.1
+    fallback_enabled: bool = False
 
     def client(self) -> OpenAI:
         # The OpenCode Go endpoint expects a stable session header and a client
@@ -58,6 +59,8 @@ def _text(name: str, default: str | None = None) -> str:
 
 
 def _int(name: str, default: int, minimum: int, maximum: int) -> int:
+    # MAX_OUTPUT_TOKENS includes hidden reasoning tokens on reasoning models.
+    # 1000 leaves room for a short answer after the model thinks.
     raw = (os.getenv(name) or "").strip()
     if not raw:
         return default
@@ -80,6 +83,13 @@ def _float(name: str, default: float) -> float:
         raise ConfigError(f"{name} must be a number, got {raw!r}") from exc
 
 
+def _bool(name: str, default: bool) -> bool:
+    raw = (os.getenv(name) or "").strip().lower()
+    if not raw:
+        return default
+    return raw in {"1", "true", "yes", "on"}
+
+
 def load_settings() -> Settings:
     """Load settings from .env / the environment. Never echo the key."""
     load_dotenv(ENV_PATH, override=False)
@@ -87,10 +97,11 @@ def load_settings() -> Settings:
         api_key=_text("API_KEY"),
         base_url=_text("BASE_URL"),
         model_name=_text("MODEL_NAME"),
-        max_output_tokens=_int("MAX_OUTPUT_TOKENS", 500, 64, 8192),
+        max_output_tokens=_int("MAX_OUTPUT_TOKENS", 1000, 64, 8192),
         max_context_chunks=_int("MAX_CONTEXT_CHUNKS", 5, 1, 20),
         daily_message_cap=_int("DAILY_MESSAGE_CAP", 50, 1, 10000),
         min_retrieval_score=_float("MIN_RETRIEVAL_SCORE", 0.1),
+        fallback_enabled=_bool("FALLBACK_ENABLED", False),
     )
 
 

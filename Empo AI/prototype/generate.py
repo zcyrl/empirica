@@ -25,11 +25,17 @@ CHUNKS_PATH = BASE_DIR / "data" / "chunks.json"
 VALID_TYPES = {"recall", "short_explanation"}
 
 
-def load_section(section: str, level: str | None = None) -> tuple[list[dict], str]:
+def load_section(section: str, level: str | None = None, source_id: str | None = None) -> tuple[list[dict], str]:
     if not CHUNKS_PATH.exists():
         raise ConfigError("data/chunks.json is missing. Run `python chunk.py` first.")
     chunks = json.loads(CHUNKS_PATH.read_text(encoding="utf-8"))
     selected = [chunk for chunk in chunks if chunk["section"] == section]
+    if source_id:
+        selected = [chunk for chunk in selected if chunk.get("source_id") == source_id]
+    else:
+        syllabus = [chunk for chunk in selected if chunk.get("source_id") == "0620_syllabus"]
+        if syllabus:
+            selected = syllabus
     if not selected:
         raise ValueError(f"Section {section} was not found in chunks.json")
     text_parts = []
@@ -64,6 +70,7 @@ def validate(data: dict, section: str, selected: list[dict], n: int) -> list[dic
     pages = set()
     for chunk in selected:
         pages.update(range(int(chunk["page_start"]), int(chunk["page_end"]) + 1))
+    source_id = selected[0].get("source_id", "0620_syllabus")
     validated: list[dict] = []
     for item in questions:
         if not isinstance(item, dict):
@@ -87,6 +94,7 @@ def validate(data: dict, section: str, selected: list[dict], n: int) -> list[dic
             {
                 "question": str(item["question"]).strip(),
                 "answer": str(item["answer"]).strip(),
+                "source_id": source_id,
                 "section": section,
                 "page": page,
                 "type": item["type"],
@@ -98,9 +106,9 @@ def validate(data: dict, section: str, selected: list[dict], n: int) -> list[dic
     return validated
 
 
-def generate_live(section: str, n: int, level: str | None = None) -> dict:
+def generate_live(section: str, n: int, level: str | None = None, source_id: str | None = None) -> dict:
     settings = load_settings()
-    selected, text = load_section(section, level)
+    selected, text = load_section(section, level, source_id)
     system = load_prompt("generate.txt")
     user = (
         f"Section: {section}\n"
@@ -151,6 +159,7 @@ def main() -> int:
     parser.add_argument("--section", required=True, help="section number, e.g. 6.1")
     parser.add_argument("--n", type=int, default=5, help="number of questions (default: 5)")
     parser.add_argument("--level", choices=["core", "supplement"], help="prefer a syllabus level")
+    parser.add_argument("--source", help="source_id when multiple PDFs are loaded")
     parser.add_argument("--offline", action="store_true", help="use deterministic offline templates")
     parser.add_argument("--json", action="store_true", help="print raw JSON")
     args = parser.parse_args()
@@ -162,9 +171,9 @@ def main() -> int:
         if args.offline:
             from offline import generate_offline
 
-            result = generate_offline(args.section, n=args.n, level=args.level)
+            result = generate_offline(args.section, n=args.n, level=args.level, source_id=args.source)
         else:
-            result = generate_live(args.section, n=args.n, level=args.level)
+            result = generate_live(args.section, n=args.n, level=args.level, source_id=args.source)
     except (ConfigError, ModelError, ValueError, FileNotFoundError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

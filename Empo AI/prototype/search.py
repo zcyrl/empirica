@@ -121,8 +121,10 @@ def main() -> int:
 
     print(f'Query: "{args.query}"  (normalised: "{normalise_query(args.query)}")')
     for rank, result in enumerate(results, start=1):
+        source = result.get("source_id", "0620_syllabus")
+        source_label = f"[{source}] " if source != "0620_syllabus" else ""
         print(
-            f"\n{rank}. Section {result['section']}: {result['section_title']}\n"
+            f"\n{rank}. {source_label}Section {result['section']}: {result['section_title']}\n"
             f"   pages {result['page_start']}-{result['page_end']} | "
             f"score {result['score']:.3f} | levels {result.get('levels') or 'unknown'}\n"
             f"   {preview(result.get('text', ''))}"

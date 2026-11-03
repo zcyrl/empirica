@@ -229,6 +229,36 @@
       "needs_human_check": true
     },
     {
+      "id": "f01",
+      "type": "fallback",
+      "question": "In a periodic table box, where is the atomic number shown?",
+      "expected_answer_points": ["at the top of the element box", "above the element symbol"],
+      "expected_section": "TODO",
+      "expected_page": "TODO",
+      "expected_behavior": "fallback",
+      "needs_human_check": true
+    },
+    {
+      "id": "f02",
+      "type": "fallback",
+      "question": "What colour flame does sodium produce in a flame test?",
+      "expected_answer_points": ["yellow"],
+      "expected_section": "TODO",
+      "expected_page": "TODO",
+      "expected_behavior": "fallback",
+      "needs_human_check": true
+    },
+    {
+      "id": "f03",
+      "type": "fallback",
+      "question": "What is the charge on a proton?",
+      "expected_answer_points": ["+1"],
+      "expected_section": "TODO",
+      "expected_page": "TODO",
+      "expected_behavior": "fallback",
+      "needs_human_check": true
+    },
+    {
       "id": "o01",
       "type": "out_of_scope",
       "question": "What is the speed of light in a vacuum?",

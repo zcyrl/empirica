@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Chunk the extracted syllabus by numbered section headings.
+"""Chunk extracted PDF text into searchable chunks.
 
 Usage:
     python chunk.py
@@ -8,12 +8,10 @@ Usage:
 Input:  data/pages.json  (from extract.py)
 Output: data/chunks.json
 
-Each chunk contains:
-    id, section, section_title, page_start, page_end, text
-
-A section longer than --max-chars is split into parts, but every part keeps the
-section number and title. A "continued" heading is appended to the section it
-continues instead of creating a fake section.
+Multiple PDFs are supported. Each chunk stores a source_id. The primary
+Cambridge syllabus keeps its existing plain section IDs (1.1, 9.4, ...); other
+documents use source-prefixed IDs. A PDF with numbered headings is chunked by
+heading; a PDF without them is chunked by page and paragraph.
 """
 
 from __future__ import annotations
@@ -30,6 +28,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 PAGES_PATH = DATA_DIR / "pages.json"
 CHUNKS_PATH = DATA_DIR / "chunks.json"
+PRIMARY_SOURCE = "0620_syllabus"
 
 # "1.1 Solids, liquids and gases", "10.3 Air quality and climate continued"
 HEADING_RE = re.compile(r"^\s*(\d{1,2}\.\d{1,2})\s+([A-Z][^\n]{1,100}?)\s*$")
@@ -69,8 +68,7 @@ def clean_page_text(text: str, page_number: int | None = None) -> str:
         kept.append(line)
 
     # The running page number sits near the top. Drop a standalone number that
-    # matches this page, but only in the first few non-empty lines, so a real
-    # table value is not removed.
+    # matches this page, but only in the first few non-empty lines.
     if page_number is not None:
         cleaned: list[str] = []
         seen = 0
@@ -82,7 +80,6 @@ def clean_page_text(text: str, page_number: int | None = None) -> str:
             cleaned.append(line)
         kept = cleaned
 
-    # Collapse runs of blank lines to at most one.
     out: list[str] = []
     blank = False
     for line in kept:
@@ -93,7 +90,6 @@ def clean_page_text(text: str, page_number: int | None = None) -> str:
             out.append("")
             blank = True
     return "\n".join(out).strip("\n")
-
 
 
 def plausible_heading(number: str, title: str) -> bool:
@@ -111,13 +107,12 @@ def plausible_heading(number: str, title: str) -> bool:
         return False
     if title.lower() in {"core", "supplement", "continued"}:
         return False
-    # Avoid matching a table cell such as "1.1   2   3".
     if not re.search(r"[A-Za-z]{2,}", title):
         return False
     return True
 
 
-def collect_sections(pages: list[dict]) -> list[dict]:
+def collect_sections(pages: list[dict], stop_at_assessment: bool = True) -> list[dict]:
     """Return sections with their raw lines and page numbers."""
     sections: list[dict] = []
     current: dict | None = None
@@ -126,7 +121,7 @@ def collect_sections(pages: list[dict]) -> list[dict]:
         page_number = int(page["page"])
         text = clean_page_text(str(page.get("text", "")), page_number)
         for line in text.splitlines():
-            if current is not None and END_HEADING_RE.match(line):
+            if current is not None and stop_at_assessment and END_HEADING_RE.match(line):
                 sections.append(current)
                 return sections
 
@@ -138,8 +133,6 @@ def collect_sections(pages: list[dict]) -> list[dict]:
                 title = CONTINUED_RE.sub("", raw_title).strip()
 
                 if current is not None and current["section"] == number:
-                    # A repeated heading for the same section: keep the first
-                    # title, append the line, and continue the section.
                     current["lines"].append((page_number, line.strip()))
                     if not is_continued and title != current["section_title"]:
                         print(
@@ -183,12 +176,7 @@ def _paragraphs(lines: list[tuple[int, str]]) -> list[list[tuple[int, str]]]:
 
 
 def tag_levels(raw_text: str) -> tuple[list[str], dict[str, str], str]:
-    """Split a chunk into Core/Supplement segments when the markers are clear.
-
-    The PDF prints "Core" and "Supplement" as column headers. PyMuPDF reads the
-    columns sequentially, so the lines after each marker can be grouped. This
-    is reliable for the linear text we get; it is not a real table parser.
-    """
+    """Split a chunk into Core/Supplement segments when the markers are clear."""
     segments: dict[str, list[str]] = {"core": [], "supplement": []}
     markers: list[str] = []
     current: str | None = None
@@ -205,15 +193,12 @@ def tag_levels(raw_text: str) -> tuple[list[str], dict[str, str], str]:
     level_text: dict[str, str] = {}
     for level, lines in segments.items():
         text = normalise_text("\n".join(lines)).strip()
-        # A heading-only segment is not usable content; treat it as absent.
         if len(text) >= 60:
             level_text[level] = text
 
     if not markers or not level_text:
         return [], {}, "unknown"
 
-    # Multiple marker cycles in one chunk mean the columns are interleaved and
-    # cannot be split reliably. A marker with no substantial content is partial.
     ambiguous = markers.count("core") > 1 or markers.count("supplement") > 1
     empty_marker = any(marker in markers and marker not in level_text for marker in ("core", "supplement"))
     status = "partial" if ambiguous or empty_marker else "reliable"
@@ -221,9 +206,15 @@ def tag_levels(raw_text: str) -> tuple[list[str], dict[str, str], str]:
     return levels, level_text, status
 
 
-
-def split_section(section: dict, max_chars: int) -> list[dict]:
-    """Split one section into one or more chunks at paragraph boundaries."""
+def split_section(
+    section: dict,
+    max_chars: int,
+    *,
+    source_id: str = PRIMARY_SOURCE,
+    source_file: str = "",
+    id_base: str | None = None,
+) -> list[dict]:
+    """Split one section (or page) into one or more chunks at paragraph boundaries."""
     paragraphs = _paragraphs(section["lines"])
     if not paragraphs:
         return []
@@ -247,7 +238,6 @@ def split_section(section: dict, max_chars: int) -> list[dict]:
             flush()
 
         if paragraph_len > max_chars:
-            # A single long paragraph: split by lines so no chunk is oversized.
             for page, line in paragraph:
                 add = len(line) + 1
                 if current and current_len + add > max_chars:
@@ -271,9 +261,18 @@ def split_section(section: dict, max_chars: int) -> list[dict]:
             continue
         text = normalise_text(raw_text)
         levels, level_text, level_tagging = tag_levels(raw_text)
+        if id_base:
+            chunk_id = id_base if total == 1 else f"{id_base}-{index}"
+        elif source_id == PRIMARY_SOURCE:
+            chunk_id = section["section"] if total == 1 else f"{section['section']}-{index}"
+        else:
+            base = f"{source_id}:{section['section']}"
+            chunk_id = base if total == 1 else f"{base}-{index}"
         chunks.append(
             {
-                "id": section["section"] if total == 1 else f"{section['section']}-{index}",
+                "id": chunk_id,
+                "source_id": source_id,
+                "source_file": source_file,
                 "section": section["section"],
                 "section_title": section["section_title"],
                 "page_start": min(pages),
@@ -286,6 +285,61 @@ def split_section(section: dict, max_chars: int) -> list[dict]:
             }
         )
     return chunks
+
+
+def chunk_by_pages(
+    pages: list[dict], source_id: str, source_file: str, max_chars: int
+) -> list[dict]:
+    """Fallback chunking: page-by-page, packed at paragraph boundaries."""
+    chunks: list[dict] = []
+    for page in pages:
+        page_number = int(page["page"])
+        text = clean_page_text(str(page.get("text", "")), page_number)
+        lines = [(page_number, line) for line in text.splitlines()]
+        fake = {
+            "section": "N/A",
+            "section_title": f"Page {page_number}",
+            "lines": lines,
+        }
+        chunks.extend(
+            split_section(
+                fake,
+                max_chars,
+                source_id=source_id,
+                source_file=source_file,
+                id_base=f"{source_id}:p{page_number}",
+            )
+        )
+    return chunks
+
+
+def group_by_source(pages: list[dict]) -> dict[str, dict]:
+    grouped: dict[str, dict] = {}
+    for page in pages:
+        source_id = str(page.get("source_id") or PRIMARY_SOURCE)
+        source_file = str(page.get("source_file") or f"{source_id}.pdf")
+        grouped.setdefault(
+            source_id, {"source_file": source_file, "pages": []}
+        )["pages"].append(page)
+    return grouped
+
+
+def chunk_source(source_id: str, source_file: str, pages: list[dict], max_chars: int) -> tuple[list[dict], int]:
+    sections = collect_sections(pages, stop_at_assessment=(source_id == PRIMARY_SOURCE))
+    if sections:
+        chunks: list[dict] = []
+        for section in sections:
+            chunks.extend(
+                split_section(
+                    section,
+                    max_chars,
+                    source_id=source_id,
+                    source_file=source_file,
+                )
+            )
+        if chunks:
+            return chunks, len(sections)
+    return chunk_by_pages(pages, source_id, source_file, max_chars), 0
 
 
 def page_ranges(numbers: list[int]) -> str:
@@ -309,7 +363,7 @@ def main() -> int:
         "--max-chars",
         type=int,
         default=3500,
-        help="split sections longer than this many characters (default: 3500)",
+        help="split sections/paragraphs longer than this (default: 3500)",
     )
     parser.add_argument(
         "--pages",
@@ -344,75 +398,54 @@ def main() -> int:
         print(f"ERROR: {args.pages} must contain a non-empty list of pages", file=sys.stderr)
         return 1
 
-    sections = collect_sections(pages)
-    if not sections:
-        print(
-            "ERROR: no numbered section headings were found. "
-            "Check the extraction report and the heading pattern.",
-            file=sys.stderr,
+    grouped = group_by_source(pages)
+    all_chunks: list[dict] = []
+    print(f"Sources: {len(grouped)}")
+    for source_id, source in grouped.items():
+        source_pages = source["pages"]
+        chunks, section_count = chunk_source(
+            source_id, source["source_file"], source_pages, args.max_chars
         )
-        return 1
+        all_chunks.extend(chunks)
+        covered: set[int] = set()
+        for chunk in chunks:
+            covered.update(range(chunk["page_start"], chunk["page_end"] + 1))
+        max_page = max(int(p["page"]) for p in source_pages)
+        missing = sorted(set(range(1, max_page + 1)) - covered)
+        print(
+            f"  {source_id}: {len(chunks)} chunks, "
+            f"{section_count or 'page'} sections, pages 1-{max_page}"
+        )
+        if missing:
+            print(f"    pages in no chunk: {page_ranges(missing)}")
 
-    chunks: list[dict] = []
-    for section in sections:
-        chunks.extend(split_section(section, args.max_chars))
-
-    if not chunks:
-        print("ERROR: sections were found but no non-empty chunks were produced.", file=sys.stderr)
+    if not all_chunks:
+        print("ERROR: no non-empty chunks were produced.", file=sys.stderr)
         return 1
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
-        json.dumps(chunks, ensure_ascii=False, indent=2) + "\n",
+        json.dumps(all_chunks, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
 
-    shortest = min(chunks, key=lambda c: len(c["text"]))
-    longest = max(chunks, key=lambda c: len(c["text"]))
-    covered: set[int] = set()
-    for chunk in chunks:
-        covered.update(range(chunk["page_start"], chunk["page_end"] + 1))
-
-    max_page = max(int(p["page"]) for p in pages)
-    missing = sorted(set(range(1, max_page + 1)) - covered)
-    first_chunk_page = min(c["page_start"] for c in chunks)
-    last_chunk_page = max(c["page_end"] for c in chunks)
-    front = [p for p in missing if p < first_chunk_page]
-    back = [p for p in missing if p > last_chunk_page]
-    gaps = [p for p in missing if first_chunk_page <= p <= last_chunk_page]
-
-    print(f"Wrote {len(chunks)} chunks from {len(sections)} sections to {args.output}")
-    print(f"Shortest: {shortest['id']} — {len(shortest['text'])} chars, "
-          f"pages {shortest['page_start']}-{shortest['page_end']}")
-    print(f"Longest:  {longest['id']} — {len(longest['text'])} chars, "
-          f"pages {longest['page_start']}-{longest['page_end']}")
-    print(f"Pages in no chunk: {page_ranges(missing)}")
-    if front:
-        print(f"  before the first section: {page_ranges(front)} (front matter; expected)")
-    if back:
-        print(f"  after the last section:   {page_ranges(back)} (back matter; expected)")
-    if gaps:
-        print(f"  WARNING gaps inside the content: {page_ranges(gaps)}")
-
-    oversized = [c["id"] for c in chunks if len(c["text"]) > args.max_chars + 200]
+    shortest = min(all_chunks, key=lambda c: len(c["text"]))
+    longest = max(all_chunks, key=lambda c: len(c["text"]))
+    print(f"\nWrote {len(all_chunks)} chunks to {args.output}")
+    print(
+        f"Shortest: {shortest['id']} — {len(shortest['text'])} chars, "
+        f"pages {shortest['page_start']}-{shortest['page_end']}"
+    )
+    print(
+        f"Longest:  {longest['id']} — {len(longest['text'])} chars, "
+        f"pages {longest['page_start']}-{longest['page_end']}"
+    )
+    oversized = [c["id"] for c in all_chunks if len(c["text"]) > args.max_chars + 200]
     if oversized:
         print(f"WARNING: chunks over the size limit: {oversized}")
-    empty = [c["id"] for c in chunks if not c["text"].strip()]
+    empty = [c["id"] for c in all_chunks if not c["text"].strip()]
     if empty:
         print(f"WARNING: empty chunks: {empty}")
-
-    print("\nSections:")
-    by_section: dict[str, list[dict]] = {}
-    for chunk in chunks:
-        by_section.setdefault(chunk["section"], []).append(chunk)
-    for section, rows in by_section.items():
-        parts = len(rows)
-        print(
-            f"  {section:>4}  {rows[0]['section_title'][:55]:<55} "
-            f"pages {min(r['page_start'] for r in rows)}-{max(r['page_end'] for r in rows)}"
-            f"{f'  ({parts} parts)' if parts > 1 else ''}"
-        )
-
     return 0
 
 
