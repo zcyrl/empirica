@@ -14,7 +14,7 @@
 
 | Role | SPA route |
 | --- | --- |
-| Teacher | `/app/live/teacher` (also the **Start live class** button in Teacher → Room & Plan) |
+| Teacher | `/app/live/teacher` (also the **Start live class** button in Teacher → Live Sessions) |
 | Student | `/app/live/student/empirica-teacher-<teacherId>` (copy the invite link from the teacher studio top bar) |
 
 ## 1. Create a LiveKit project
