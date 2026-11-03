@@ -14,6 +14,13 @@ Empirica is a learning platform for IGCSE and national-curriculum teachers and s
 - Therapists review private session requests, confirm dates and prices, and release Google Meet links after payment.
 - Live classes run on LiveKit with role-based controls and a blind classroom model.
 
+## Empo AI (future product)
+
+A separate research and design section for **Empo AI**, a planned paid study companion that answers students' questions from their own teacher's lessons and homework. It is not implemented or wired into the app yet.
+
+- One-page summary: [EMPO_AI.md](EMPO_AI.md)
+- Full dossier: [Empo AI/](Empo%20AI/README.md)
+
 ## Live classroom
 
 The classroom is built for one teacher broadcasting to many students, with a few deliberate constraints.
