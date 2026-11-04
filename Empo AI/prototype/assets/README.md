@@ -1,5 +1,5 @@
 # Prototype assets
 
-- `empo-logo.svg` — the Empo pet logo supplied by the user (extracted from the
-  provided bundled HTML). It is the source for the TUI's ASCII approximation.
-  The TUI does not render SVG directly in the terminal.
+- `empo-logo.png` — the supplied Empo four-point star mark, used as the
+  reference for the TUI's ASCII mark. The TUI does not render PNG directly in
+  the terminal.

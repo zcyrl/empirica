@@ -40,6 +40,19 @@ A map of this dossier. Keep it current when files are added or renamed.
 | `01-research/rea/01-method.md` | Route, summary-first, evidence, finish. |
 | `01-research/rea/02-empo-workflow.md` | When to use REA for Empo and what to avoid. |
 | `01-research/rea/03-evidence-ledger.md` | Copyable investigation/evidence template. |
+| `01-research/kensaku/00-overview.md` | What Kensaku is (v1.0.12, MIT), surfaces, lessons. |
+| `01-research/kensaku/01-architecture-and-lifecycle.md` | Daemon-first split, transports, freshness model. |
+| `01-research/kensaku/02-text-extraction.md` | Per-format text criteria, caps, truncation, errors. |
+| `01-research/kensaku/03-image-and-ocr.md` | Raster gate, 3 OCR engines, thumbnail→dHash, bursts, visual beta. |
+| `01-research/kensaku/04-semantic-visual-and-ranking.md` | Static i8 vectors, chunking, folded tier, RRF fusion. |
+| `01-research/kensaku/05-query-language-and-intent.md` | Grammar keys, intent compiler, 7-route router. |
+| `01-research/kensaku/06-frontend-launcher.md` | Launcher UX, perceived-speed rules, setup flow. |
+| `01-research/kensaku/07-agent-surface-mcp-cli.md` | MCP tools, budgets, CLI, Tauri commands. |
+| `01-research/kensaku/08-storage-index-formats.md` | SQLite DDL, snapshot, Tantivy schema, vectors. |
+| `01-research/kensaku/09-perf-privacy-config-tests.md` | Benchmarks, privacy, config keys, harnesses. |
+| `01-research/kensaku/10-rea-routing-and-evidence.md` | Where REA applies to Kensaku + evidence ledger. |
+| `01-research/kensaku/11-upstream-file-map.md` | Curated map of Kensaku source files. |
+| `01-research/kensaku/12-empo-reuse-map.md` | Borrow/adapt/leave for the Empo pilot. |
 
 ## Architecture
 
@@ -94,12 +107,24 @@ The runnable PDF-grounding prototype is separate from the specification.
 | `prototype/generate.py` | Practice-question generation. |
 | `prototype/run_eval.py` | 28-question evaluator with fallback cases. |
 | `prototype/tui.py` | Textual chat/generate/eval TUI. |
-| `prototype/pdf_manager.py` | PDF import limits and reindex helper. |
-| `prototype/assets/empo-logo.svg` | Provided Empo pet logo, used for the TUI mark. |
+| `prototype/pdf_manager.py` | Pro source import (PDF/photo/note) limits, incremental indexing, OCR-gated scans, figure index, reindex fallback. |
+| `prototype/vision.py` | Tesseract OCR ladder, vision-model describe, PDF figure extraction, markdown ingest, OCR quality gate. |
+| `prototype/answer_detection.py` | Generic QP classification, PDF-ink circled-answer mapping, raster vision detection, unreadable reporting. |
+| `prototype/diagrams.py` | Grounded SVG diagram templates + content-ranked figure retrieval. |
+| `prototype/run_vision_eval.py` | Vision eval: Table A (scan) + Table B (generate) with totals. |
+| `prototype/api_server.py` | Loopback HTTP bridge for the Electron app (answer, generate, evaluate, add-source, diagram, figures, describe-image, page-aware marking with manual answers). |
+| `prototype/assets/empo-logo.png` | Supplied Empo four-point star; reference for the TUI mark. |
 | `prototype/Empo` | Launcher for the TUI from any directory. |
 | `prototype/prompts/answer.txt` | Answer system prompt. |
 | `prototype/prompts/generate.txt` | Question-generation system prompt. |
-| `prototype/tests/` | Chunking, search, answer, multi-source, and TUI tests. |
+| `prototype/prompts/generate-topic.txt` | Topic-based question prompt used by the bridge. |
+| `prototype/prompts/evaluate.txt` | Source-grounded answer-evaluation prompt. |
+| `prototype/tests/` | Chunking, search, answer, multi-source, TUI, and vision tests. |
+| `prototype/tests/test_vision.py` | Offline vision tests (OCR fixtures, SVG validity, figures). |
+| `prototype/tests/test_answer_detection.py` | QP classification, circled-choice detection, page fallback, bounding boxes, unreadable reporting. |
+| `prototype/tests/test_api_helpers.py` | Manual-answer parsing and friendly unreadable explanations. |
+| `prototype/tests/test_vision_live.py` | Metered vision probes (EMPO_LIVE=1). |
+| `prototype/data/figures/` | Extracted figure thumbnails with page citations (`figures.json`). |
 
 ## Frontend app
 
@@ -112,17 +137,19 @@ The designed HTML and the standalone app built from it.
 | `Frontend/app.html` | Phone/mobile design reference. |
 | `Frontend/app/README.md` | Install, run, features, integration seam, tests. |
 | `Frontend/app/index.html` | Responsive app shell and screens. |
-| `Frontend/app/styles.css` | Design tokens, desktop/mobile layouts, dialogs, Glass/Material themes. |
+| `Frontend/app/styles.css` | Design tokens, layouts, dialogs, Material/Glass surfaces in light and dark. |
 | `Frontend/app/js/app.js` | Rendering, events, persistence wiring. |
-| `Frontend/app/js/ai.js` | Preview answer/generate/eval engine; AI integration seam. |
+| `Frontend/app/js/ai.js` | Live bridge client (answer/generate/evaluate/diagram/figures/describe-image) plus labelled preview/fallback engine. |
 | `Frontend/app/js/store.js` | App state, migrations, PDF limits, seed demo. |
+| `Frontend/app/js/context.js` | Token-budgeted conversation history (up to 200 turns), page context from recent figures/citations, marking intent/page parsing. |
 | `Frontend/app/js/format.js` | Formatting helpers. |
-| `Frontend/app/js/theme-boot.js` | Applies the saved Glass/Material choice before first paint. |
-| `Frontend/app/main.cjs` | Electron main process. |
+| `Frontend/app/js/theme-boot.js` | Applies the saved surface + light/dark mode before first paint. |
+| `Frontend/app/main.cjs` | Electron main process, local AI bridge, and IPC. |
+| `Frontend/app/preload.cjs` | Narrow bridge exposed to the renderer; no key. |
 | `Frontend/app/launch.sh` | Launcher wrapper. |
 | `Frontend/app/scripts/install.sh` | Creates the `Empo` launcher entry and icon. |
-| `Frontend/app/assets/` | Pet mark, app icon, bundled font and licence. |
-| `Frontend/app/tests/` | Node tests for state, preview AI, and formatting. |
+| `Frontend/app/assets/` | Empo star mark, app icon, bundled font and licence. |
+| `Frontend/app/tests/` | Node tests for state, preview AI, theme migration, conversation context, and formatting. |
 
 ## What is deliberately missing
 

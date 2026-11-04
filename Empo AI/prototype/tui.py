@@ -39,14 +39,13 @@ from normalise import looks_like_injection
 from offline import answer_question_offline, generate_offline
 
 LEVELS = ["any", "core", "supplement"]
-LOGO = """        ✦
-       ╱╲
-      ╱  ╲
-     ╱    ╲
-    ╭──────╮
-    │ ●  ● │
-    │  ‿   │
-    ╰──────╯"""
+LOGO = """      ✦
+     ╱ ╲
+    ╱   ╲
+ ✦ ╱     ╲ ✦
+    ╲   ╱
+     ╲ ╱
+      ✦"""
 CHIPS = {
     "chip-explain": "Explain: ",
     "chip-solve": "Solve step by step: ",
@@ -220,9 +219,9 @@ class ChatScreen(Screen):
                 yield Button("▤  Eval", id="nav-eval", classes="nav-button")
                 yield Static("Conversations", id="conversations-title")
                 yield ListView(id="conversations")
-                yield Static("Sources: 0 PDFs", id="sources-count")
+                yield Static("Sources: 0 files", id="sources-count")
                 yield Button("＋  New conversation", id="new-conversation")
-                yield Button("＋  Add PDF", id="add-pdf")
+                yield Button("＋  Add source", id="add-pdf")
             with Vertical(id="main"):
                 yield Static("Chat  /  New chat", id="topbar")
                 with Horizontal(id="main-body"):
@@ -269,7 +268,7 @@ class ChatScreen(Screen):
         greeting = "Good morning." if hour < 12 else "Good afternoon." if hour < 18 else "Good evening."
         self.query_one("#greeting", Static).update(greeting)
         self.query_one("#conversation", RichLog).write(
-            "[bold]Empo AI[/]\nAsk about the loaded PDF material. "
+            "[bold]Empo AI[/]\nAsk about the loaded sources (PDFs, photos, notes). "
             "Use the footer keys to switch level, fallback, offline mode, and screens."
         )
         self.query_one("#chat-input", Input).focus()
@@ -292,10 +291,10 @@ class ChatScreen(Screen):
 
     def update_sources_count(self) -> None:
         try:
-            count = len(pdf_manager.list_pdfs())
+            count = len(pdf_manager.list_sources())
         except Exception:
             count = 0
-        self.query_one("#sources-count", Static).update(f"Sources: {count} PDFs")
+        self.query_one("#sources-count", Static).update(f"Sources: {count} files")
 
     def refresh_conversations(self) -> None:
         view = self.query_one("#conversations", ListView)
@@ -496,7 +495,7 @@ class ChatScreen(Screen):
     def _pdf_result(self, path: str | None) -> None:
         if not path:
             return
-        self.query_one("#status-bar", Static).update("Indexing PDF…")
+        self.query_one("#status-bar", Static).update("Indexing source…")
         self.add_pdf_worker(path)
 
     @work(exclusive=True, thread=True)
@@ -511,10 +510,21 @@ class ChatScreen(Screen):
         app.call_from_thread(self.pdf_added, dest.name, chunks)
 
     def pdf_added(self, name: str, chunks: int) -> None:
+        try:
+            stats = dict(pdf_manager.LAST_IMPORT)
+        except Exception:  # noqa: BLE001
+            stats = {}
         self.update_sources_count()
         self.show_welcome(False)
+        bits = [f"{chunks} chunks"]
+        if stats.get("ocr_pages"):
+            bits.append(f"{stats['ocr_pages']} OCR pages")
+        if stats.get("figures"):
+            bits.append(f"{stats['figures']} figures")
+        if stats.get("ocr_pending"):
+            bits.append(f"{stats['ocr_pending']} pages pending")
         self.query_one("#conversation", RichLog).write(
-            f"[green]Added {escape(name)} and reindexed {chunks} chunks.[/]"
+            f"[green]Added {escape(name)} ({', '.join(bits)}).[/]"
         )
         self.update_status()
 
@@ -551,14 +561,14 @@ class PdfScreen(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="pdf-dialog"):
-            yield Static("[bold]Add a PDF[/]")
+            yield Static("[bold]Add a source[/]")
             yield Static(
-                f"PDF only · {pdf_manager.MAX_PDF_MB} MB per file · "
+                f"PDF / photo / note · {pdf_manager.MAX_PDF_MB} MB per file · "
                 f"{pdf_manager.MAX_PDFS} files max · "
                 f"{pdf_manager.MAX_TOTAL_MB} MB total",
                 id="pdf-help",
             )
-            yield Input(placeholder="/path/to/your.pdf", id="pdf-path")
+            yield Input(placeholder="/path/to/source.pdf, photo.png, notes.md", id="pdf-path")
             yield Static("", id="pdf-error")
             with Horizontal():
                 yield Button("Add PDF", id="pdf-add", variant="primary")

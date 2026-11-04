@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="en" data-theme="glass">
+<html lang="en" data-theme="glass" data-mode="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f6efe8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self' https:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Empo</title>
   <script src="js/theme-boot.js"></script>
   <link rel="icon" href="assets/icon.png">
@@ -36,18 +36,22 @@
     <symbol id="i-alert" viewBox="0 0 20 20"><path d="M10 3 2.8 16h14.4L10 3Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M10 8v4M10 14.5v.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
     <symbol id="i-history" viewBox="0 0 20 20"><path d="M4 5v4h4M4.6 8.8A6 6 0 1 1 5 13M10 6v4l2.5 1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-file" viewBox="0 0 20 20"><path d="M5 2.5h6l4 4v11H5zM11 2.5v4h4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+    <symbol id="i-image" viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="9" r="1.6" fill="currentColor"/><path d="m4.5 15 3.5-3.5 2.5 2.5 2-2 3 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-book" viewBox="0 0 20 20"><path d="M3 4.5c2.5-.8 5-.5 7 1v10c-2-1.5-4.5-1.8-7-1zM17 4.5c-2.5-.8-5-.5-7 1v10c2-1.5 4.5-1.8 7-1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
     <symbol id="i-pencil" viewBox="0 0 20 20"><path d="M13 4l3 3L7 16H4v-3L13 4Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></symbol>
     <symbol id="i-target" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="10" r="2.4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
     <symbol id="i-shield" viewBox="0 0 20 20"><path d="M10 2.5 4 5v5c0 4 2.5 6.6 6 7.5 3.5-.9 6-3.5 6-7.5V5l-6-2.5Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="m7.5 10 1.7 1.7 3.3-3.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-external" viewBox="0 0 20 20"><path d="M11 4h5v5M16 4l-7 7M9 5H4v11h11v-5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 20 20"><path d="M11 4h5v5M16 4l-6 6M9 16H4v-5M4 16l6-6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M15.7 4.3l-1.4 1.4M5.7 14.3l-1.4 1.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 20 20"><path d="M16 12.2A6.5 6.5 0 0 1 7.8 4a6.5 6.5 0 1 0 8.2 8.2Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
   </defs>
 </svg>
 
 <div class="app" id="app">
   <aside class="side" id="sidebar" aria-label="Empo workspace">
     <div class="side-top">
-      <span class="brandmark" aria-hidden="true"><img src="assets/empo-mark.svg" alt=""></span>
+      <span class="brandmark" aria-hidden="true"><img src="assets/empo-star.png" alt=""></span>
       <button class="ws" id="workspaceBtn" title="Workspace settings">
         <span class="ws-copy">
           <span class="ws-name">General workspace</span>
@@ -76,20 +80,21 @@
         <svg style="width:14px;height:14px;margin-left:auto;color:var(--muted)" aria-hidden="true"><use href="#i-chevron"></use></svg>
       </button>
       <button class="pillbtn primary" id="newChatBtn" type="button"><svg><use href="#i-plus"></use></svg>New conversation</button>
-      <button class="pillbtn" id="addPdfBtn" type="button"><svg><use href="#i-upload"></use></svg>Add PDF</button>
-      <p class="preview-note"><b>UI preview</b> · AI not connected yet</p>
+      <button class="pillbtn" id="addPdfBtn" type="button"><svg><use href="#i-upload"></use></svg>Add source</button>
+      <p class="preview-note" id="aiNote"><b>Local preview</b> · AI bridge offline</p>
     </div>
   </aside>
 
   <main class="main">
     <header class="mobile-top">
       <div class="mobile-brand">
-        <img src="assets/empo-mark.svg" alt="">
+        <img src="assets/empo-star.png" alt="">
         <div>
           <strong>Empo</strong>
           <small>General workspace · by Empirica</small>
         </div>
       </div>
+      <button class="iconbtn mode-toggle" data-mode-toggle type="button" aria-label="Switch to dark mode" title="Dark mode"><svg aria-hidden="true"><use href="#i-moon"></use></svg></button>
       <button class="src-chip" id="mobileSourcesBtn" type="button" aria-label="Sources"><svg><use href="#i-book"></use></svg><span id="mobileSourcesLabel">0 PDFs</span></button>
       <button class="iconbtn" id="mobileNewChatBtn" type="button" aria-label="New conversation"><svg><use href="#i-plus"></use></svg></button>
       <button class="iconbtn" id="mobileSettingsBtn" type="button" aria-label="Settings"><svg><use href="#i-settings"></use></svg></button>
@@ -102,6 +107,7 @@
         <span class="crumb-title" id="crumbTitle">New conversation</span>
       </div>
       <div class="top-actions">
+        <button class="iconbtn mode-toggle" id="modeToggleBtn" data-mode-toggle type="button" aria-label="Switch to dark mode" title="Dark mode"><svg aria-hidden="true"><use href="#i-moon"></use></svg></button>
         <button class="iconbtn" id="topSearchBtn" type="button" aria-label="Search conversations" title="Search (Ctrl+K)"><svg><use href="#i-search"></use></svg></button>
         <button class="iconbtn" id="topSourcesBtn" type="button" aria-label="Sources" title="Sources"><svg><use href="#i-book"></use></svg></button>
         <button class="iconbtn" id="topSettingsBtn" type="button" aria-label="Settings" title="Settings"><svg><use href="#i-settings"></use></svg></button>
@@ -112,7 +118,7 @@
       <section class="screen page" data-screen="home" id="screen-home" aria-label="Home">
         <div class="page-inner">
           <div class="home-hero">
-            <img src="assets/empo-mark.svg" alt="">
+            <img src="assets/empo-star.png" alt="">
             <div>
               <p class="eyebrow">General workspace</p>
               <h1 id="homeGreeting">Good evening.</h1>
@@ -166,7 +172,7 @@
 
           <div class="preview-banner">
             <svg aria-hidden="true"><use href="#i-alert"></use></svg>
-            <div><strong>This is the interface preview.</strong> Conversations, sources, Generate, and Eval work locally so you can verify the product shape. The real retrieval and model calls are wired in during the Empirica integration.</div>
+            <div><strong>Grounded answers, cited by page.</strong> Empo answers only from the PDFs in Sources. When the local AI bridge is offline, it falls back to the labelled demo bank.</div>
           </div>
         </div>
       </section>
@@ -174,7 +180,7 @@
       <section class="screen chat-screen" data-screen="chat" id="screen-chat" aria-label="Chat">
         <div class="chat-scroll" id="chatScroll">
           <div class="greet" id="greet">
-            <img class="greet-logo" src="assets/empo-mark.svg" alt="">
+            <img class="greet-logo" src="assets/empo-star.png" alt="">
             <div>
               <h1 id="chatGreeting">Good evening.</h1>
               <p>What are we working on?</p>
@@ -186,40 +192,39 @@
         <div class="composer-wrap">
           <div class="composer">
             <textarea id="composerInput" rows="2" placeholder="How can I help you today?" aria-label="Message Empo"></textarea>
+            <div class="attach-chip" id="attachChip" hidden></div>
             <div class="composer-row">
               <button class="iconbtn" id="attachBtn" type="button" aria-label="Add a source" title="Add a source"><svg><use href="#i-paperclip"></use></svg></button>
+              <button class="iconbtn" id="imgBtn" type="button" aria-label="Ask about a photo" title="Ask about a photo"><svg><use href="#i-image"></use></svg></button>
+              <input id="imgInput" type="file" accept="image/png,image/jpeg,image/webp,image/bmp,image/tiff,.png,.jpg,.jpeg,.webp,.bmp,.tiff,.tif" hidden>
               <span class="spacer"></span>
               <button class="iconbtn" id="quickBtn" type="button" aria-label="Fill with an idea" title="Fill with an idea"><svg><use href="#i-bolt"></use></svg></button>
               <button class="iconbtn" id="voiceBtn" type="button" aria-label="Voice input" title="Voice input (preview)"><svg><use href="#i-mic"></use></svg></button>
               <button class="send" id="sendBtn" type="button" aria-label="Send message" title="Send"><svg><use href="#i-arrow-up"></use></svg></button>
             </div>
             <div class="composer-meta">
-              <label class="field-inline">
-                <span class="sr-only">Mode</span>
-                <select class="mode-select" id="modeSelect" aria-label="Mode">
-                  <option>Explain</option>
-                  <option>Solve</option>
-                  <option>Practice</option>
-                  <option>Plan</option>
-                  <option>Research</option>
-                </select>
-              </label>
+              <div class="mode-menu" id="modeMenu">
+                <button class="mode-trigger" id="modeTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="modePopover">
+                  <svg aria-hidden="true"><use id="modeTriggerUse" href="#i-bulb"></use></svg>
+                  <span id="modeTriggerLabel">Explain</span>
+                  <svg class="mode-chev" aria-hidden="true"><use href="#i-chevron"></use></svg>
+                </button>
+                <div class="mode-popover" id="modePopover" role="listbox" aria-label="Mode" hidden>
+                  <button type="button" role="option" data-mode="Explain" aria-selected="true"><svg aria-hidden="true"><use href="#i-bulb"></use></svg><span>Explain</span></button>
+                  <button type="button" role="option" data-mode="Solve" aria-selected="false"><svg aria-hidden="true"><use href="#i-arrow-right"></use></svg><span>Solve</span></button>
+                  <button type="button" role="option" data-mode="Practice" aria-selected="false"><svg aria-hidden="true"><use href="#i-target"></use></svg><span>Practice</span></button>
+                  <button type="button" role="option" data-mode="Plan" aria-selected="false"><svg aria-hidden="true"><use href="#i-book"></use></svg><span>Plan</span></button>
+                  <button type="button" role="option" data-mode="Research" aria-selected="false"><svg aria-hidden="true"><use href="#i-search"></use></svg><span>Research</span></button>
+                </div>
+              </div>
               <span class="meta-dot" aria-hidden="true">·</span>
               <span id="modeReady">Explain-ready</span>
               <span class="meta-spacer"></span>
               <span class="meta-hide-mobile meta-hide-small">Partners · Default</span>
               <span class="meta-dot meta-hide-mobile meta-hide-small" aria-hidden="true">·</span>
               <button class="meta-btn" id="composerSettingsBtn" type="button">Preferences · Default</button>
-              <span class="meta-preview">UI preview</span>
+              <span class="meta-preview" id="aiPill">Preview</span>
             </div>
-          </div>
-
-          <div class="actions" role="toolbar" aria-label="Study actions">
-            <button type="button" data-mode="Explain" aria-pressed="true"><svg><use href="#i-bulb"></use></svg><span>Explain</span></button>
-            <button type="button" data-mode="Solve" aria-pressed="false"><svg><use href="#i-arrow-right"></use></svg><span>Solve</span></button>
-            <button type="button" data-mode="Practice" aria-pressed="false"><svg><use href="#i-target"></use></svg><span>Practice</span></button>
-            <button type="button" data-mode="Plan" aria-pressed="false"><svg><use href="#i-book"></use></svg><span>Plan</span></button>
-            <button type="button" data-mode="Research" aria-pressed="false"><svg><use href="#i-search"></use></svg><span>Research</span></button>
           </div>
 
           <div class="ideas">
@@ -263,7 +268,7 @@
             </div>
             <div class="form-foot">
               <button class="primary-btn" type="submit"><svg><use href="#i-spark"></use></svg>Generate questions</button>
-              <p class="form-hint">Preview generator · local templates until the AI service is connected.</p>
+              <p class="form-hint">Questions are generated from your indexed sources when the AI bridge is online.</p>
             </div>
           </form>
 
@@ -271,7 +276,7 @@
 
           <div class="preview-banner">
             <svg aria-hidden="true"><use href="#i-alert"></use></svg>
-            <div><strong>Preview generator.</strong> Questions for the RER demo come with source citations from the notes sample. Other topics use local templates and are labelled as unverified.</div>
+            <div><strong>Source-grounded questions.</strong> Each answer cites the page it came from. If the bridge is offline, local templates are clearly labelled unverified.</div>
           </div>
         </div>
       </section>
@@ -295,7 +300,7 @@
             </label>
             <div class="form-foot">
               <button class="primary-btn" type="submit"><svg><use href="#i-check"></use></svg>Check my answer</button>
-              <p class="form-hint">Preview rubric · keyword check, not a model grade.</p>
+              <p class="form-hint">A model rubric grounded in your sources, with a local keyword check as fallback.</p>
             </div>
           </form>
 
@@ -303,7 +308,7 @@
 
           <div class="preview-banner">
             <svg aria-hidden="true"><use href="#i-alert"></use></svg>
-            <div><strong>Preview evaluator.</strong> The rubric is a local keyword check. The real evaluator will compare your answer with the cited source and the teacher's expected points.</div>
+            <div><strong>Grounded feedback.</strong> The evaluator compares your answer with the cited source. If the bridge is offline, a local keyword rubric is used instead.</div>
           </div>
         </div>
       </section>
@@ -311,14 +316,15 @@
 
     <footer class="statusbar">
       <div class="statusbar-inner">
-        <span>model: deepseek-v4.1-flash</span><span class="sep">|</span>
+        <span>model: <b id="statusModel">deepseek-v4.1-flash</b></span><span class="sep">|</span>
+        <span>context: <b id="statusContext">1M</b></span><span class="sep">|</span>
         <span>level: <b id="statusLevel">any</b></span><span class="sep">|</span>
         <span>fallback: <b id="statusFallback">off</b></span><span class="sep">|</span>
         <span>offline: <b id="statusOffline">off</b></span><span class="sep">|</span>
-        <span>theme: <b id="statusTheme">glass</b></span><span class="sep">|</span>
+        <span>theme: <b id="statusTheme">glass</b> · <b id="statusMode">light</b></span><span class="sep">|</span>
         <span>messages: <b id="statusMessages">0/50</b></span>
         <span class="status-spacer"></span>
-        <span class="status-preview">UI preview · AI not connected</span>
+        <span class="status-preview" id="statusAI">AI: preview</span>
       </div>
     </footer>
 
@@ -339,7 +345,7 @@
     <div class="sheet-head">
       <div>
         <h2 id="sourcesTitle">Sources</h2>
-        <p>The PDFs Empo is allowed to answer from. Nothing else is quoted.</p>
+        <p>The PDFs, photos, and notes Empo is allowed to answer from. Nothing else is quoted.</p>
       </div>
       <button class="sheet-close" type="button" data-close="sourcesDialog" aria-label="Close"><svg><use href="#i-close"></use></svg></button>
     </div>
@@ -349,18 +355,18 @@
         <div class="source-list" id="sourceList"></div>
       </div>
       <div class="sheet-section">
-        <h3>Add a PDF</h3>
+        <h3>Add a source</h3>
         <div class="dropzone" id="dropzone">
           <svg aria-hidden="true"><use href="#i-upload"></use></svg>
-          <strong>Drop a PDF here</strong>
+          <strong>Drop a PDF, photo, or note here</strong>
           <span>or choose a file from your laptop</span>
-          <button class="ghost-btn" id="choosePdfBtn" type="button">Choose PDF</button>
-          <input id="pdfInput" type="file" accept="application/pdf,.pdf" multiple hidden>
+          <button class="ghost-btn" id="choosePdfBtn" type="button">Choose file</button>
+          <input id="pdfInput" type="file" accept="application/pdf,.pdf,image/png,image/jpeg,image/webp,image/bmp,image/tiff,.png,.jpg,.jpeg,.webp,.bmp,.tiff,.tif,.md,.markdown,.txt" multiple hidden>
         </div>
-        <p class="limit-note">25 MB per file · 8 PDFs · 120 MB total. <span id="sourceUsage"></span></p>
+        <p class="limit-note" id="sourceLimitNote">Pro limits: 80 MB per file · 8 PDFs · 500 MB total. <span id="sourceUsage"></span></p>
         <p class="alert" id="sourceAlert" hidden></p>
       </div>
-      <p class="limit-note">Preview build: files are listed locally. Text extraction, chunking, and retrieval arrive with the AI service.</p>
+      <p class="limit-note">Sources are indexed into the local prototype corpus when the AI bridge is online. Offline, files are listed locally as metadata only.</p>
     </div>
   </div>
 </dialog>
@@ -370,13 +376,13 @@
     <div class="sheet-head">
       <div>
         <h2 id="settingsTitle">Settings</h2>
-        <p>Controls match the prototype's status line. The AI connection is added in the next phase.</p>
+        <p>Appearance and answer controls. The local AI bridge uses the model configured in the prototype.</p>
       </div>
       <button class="sheet-close" type="button" data-close="settingsDialog" aria-label="Close"><svg><use href="#i-close"></use></svg></button>
     </div>
     <div class="sheet-body">
       <div class="settings-row">
-        <div class="settings-copy"><strong>Appearance</strong><small>Switch between the original material surfaces and the frosted glass treatment.</small></div>
+        <div class="settings-copy"><strong>Appearance</strong><small>Choose the surface treatment. Use the sun/moon button in the top bar to switch light and dark mode.</small></div>
         <div class="segmented" id="themeGroup" role="group" aria-label="Appearance">
           <button type="button" data-theme="material" aria-pressed="false">Material</button>
           <button type="button" data-theme="glass" aria-pressed="true">Glass</button>
@@ -400,13 +406,28 @@
       </div>
       <div class="settings-row">
         <div class="settings-copy"><strong>Model</strong><small>Displayed for parity with the prototype status bar.</small></div>
-        <span class="readonly-value">deepseek-v4.1-flash<br>not connected</span>
+        <span class="readonly-value" id="modelStatus">deepseek-v4.1-flash<br>checking connection…</span>
+      </div>
+      <div class="settings-row">
+        <div class="settings-copy"><strong>Phone AI (throwaway)</strong><small>Personal test only. Key stays on this device in <code>empo.direct.v1</code>. Never shared.</small></div>
+      </div>
+      <label class="field"><span>Base URL</span><input id="directBaseUrl" type="url" placeholder="https://opencode.ai/zen/go/v1" autocomplete="off"></label>
+      <label class="field"><span>Model</span><input id="directModel" type="text" placeholder="deepseek-v4.1-flash" autocomplete="off"></label>
+      <label class="field"><span>API key</span><input id="directKey" type="password" placeholder="Paste key — stored on device only" autocomplete="off"></label>
+      <div class="sheet-actions">
+        <button class="ghost-btn" id="directTestBtn" type="button">Test connection</button>
+        <button class="ghost-btn" id="directClearBtn" type="button">Clear key</button>
+        <span class="form-hint" id="directStatus">No key saved.</span>
+      </div>
+      <div class="settings-row">
+        <div class="settings-copy"><strong>Plan</strong><small>This standalone desktop build uses the Pro storage limits.</small></div>
+        <span class="readonly-value" id="planStatus">Pro<br>80 MB / file · 500 MB</span>
       </div>
       <div class="sheet-actions">
         <button class="danger-btn" id="resetDataBtn" type="button">Reset preview data</button>
         <span class="form-hint">Clears conversations and sources from this app only.</span>
       </div>
-      <p class="limit-note">Empo app v0.1 · standalone UI preview. No keys, accounts, or network calls.</p>
+      <p class="limit-note">Empo app v0.2-direct · throwaway personal build. Phone AI uses the key above; preview otherwise. Never share this build.</p>
     </div>
   </div>
 </dialog>
@@ -445,6 +466,31 @@
     </div>
   </div>
 </dialog>
+
+<div class="figure-panel" id="figurePanel" aria-hidden="true">
+  <div class="figure-panel-backdrop" data-close-figure></div>
+  <aside class="figure-panel-sheet" role="dialog" aria-modal="true" aria-labelledby="figurePanelTitle">
+    <header class="figure-panel-head">
+      <div>
+        <p class="eyebrow" id="figurePanelKind">Figure</p>
+        <h2 id="figurePanelTitle">Figure</h2>
+        <p id="figurePanelMeta"></p>
+      </div>
+      <button class="sheet-close" id="figurePanelClose" type="button" aria-label="Close figure viewer"><svg><use href="#i-close"></use></svg></button>
+    </header>
+    <div class="figure-panel-body">
+      <div class="figure-panel-media" id="figurePanelMedia"></div>
+      <p class="figure-panel-caption" id="figurePanelCaption"></p>
+    </div>
+  </aside>
+</div>
+
+<div class="drop-overlay" id="dropOverlay" aria-hidden="true">
+  <div class="drop-overlay-card">
+    <strong>Drop files or photos</strong>
+    <span>PDF, image, or .md — then send with your question</span>
+  </div>
+</div>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 

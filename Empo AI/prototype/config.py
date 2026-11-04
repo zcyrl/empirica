@@ -34,6 +34,7 @@ class Settings:
     daily_message_cap: int
     min_retrieval_score: float = 0.1
     fallback_enabled: bool = False
+    max_context_tokens: int = 1_000_000
 
     def client(self) -> OpenAI:
         # The OpenCode Go endpoint expects a stable session header and a client
@@ -41,7 +42,7 @@ class Settings:
         return OpenAI(
             api_key=self.api_key,
             base_url=self.base_url,
-            timeout=60.0,
+            timeout=300.0,
             default_headers={
                 "x-opencode-session": "empo-ai-pdf-prototype",
                 "User-Agent": "empo-ai-pdf-prototype/0.1",
@@ -97,8 +98,9 @@ def load_settings() -> Settings:
         api_key=_text("API_KEY"),
         base_url=_text("BASE_URL"),
         model_name=_text("MODEL_NAME"),
-        max_output_tokens=_int("MAX_OUTPUT_TOKENS", 1000, 64, 8192),
-        max_context_chunks=_int("MAX_CONTEXT_CHUNKS", 5, 1, 20),
+        max_output_tokens=_int("MAX_OUTPUT_TOKENS", 16384, 64, 65536),
+        max_context_chunks=_int("MAX_CONTEXT_CHUNKS", 400, 1, 4000),
+        max_context_tokens=_int("MAX_CONTEXT_TOKENS", 1_000_000, 8_000, 1_000_000),
         daily_message_cap=_int("DAILY_MESSAGE_CAP", 50, 1, 10000),
         min_retrieval_score=_float("MIN_RETRIEVAL_SCORE", 0.1),
         fallback_enabled=_bool("FALLBACK_ENABLED", False),

@@ -20,7 +20,7 @@ fallback remains available with `--offline` for pipeline checks.
 - `offline.py` — extractive fallback and deterministic judge.
 - `generate.py` — strict-JSON question generation, validation, one retry, offline templates.
 - `run_eval.py` — 28-question eval, JSON runs, classified failures, reusable worker API.
-- `tui.py` — Textual chat/generate/eval TUI with sidebar, Empo pet logo, PDF import modal, and background workers.
+- `tui.py` — Textual chat/generate/eval TUI with sidebar, Empo four-point star mark, PDF import modal, and background workers.
 - `pdf_manager.py` — PDF import limits and reindex helper.
 - `Empo` — symlink-friendly launcher for `Empo` from any directory.
 - `CHANGES.md` — decisions from the post-prototype pass.
@@ -104,6 +104,68 @@ Live generation succeeded on sections 6.1, 9.4, and 12.5. Validation of section,
 page, type, and JSON shape passed. The offline template fallback is weaker and
 is labelled separately in `README.md`.
 
+## Vision eval (images in, diagrams out)
+
+`run_vision_eval.py` prints two tables and saves the JSON run under
+`data/eval_runs/`. Verified 2026-11-03 (`vision-20261103-223059.json`).
+
+Table A — scanning input images: **7/7 successful** (5 offline + 2 live).
+
+| ID | Data | Engine | Got |
+| --- | --- | --- | --- |
+| A1 | Summary p5 plant-cell diagram photo (clean) | tesseract (local) | 8/8 labels |
+| A2 | handwritten revision note photo (synthetic) | tesseract (local) | 6/6 keywords |
+| A3 | .md revision note + 2 image refs | markdown ingest (local) | text + 2 refs |
+| A4 | AS biology scanned pages (188 pp) | scanned-page flag | 15/188 flagged |
+| A5 | AS p35 micrograph (noisy) | tesseract — known limit | graceful 0% recall, flagged |
+| A6 | Summary p5 diagram (clean) | vision model (live) | 8/8 labels |
+| A7 | AS p35 micrograph (noisy) | vision model (live) | 13/13 incl. mitochondria |
+
+Table B — generated relevant images: **6/6 successful** (all offline).
+
+| ID | Data | Engine | Got |
+| --- | --- | --- | --- |
+| G1 | plant cell diagram | SVG template `plant_cell` + citation | 3/3 labels + cite |
+| G2 | bacterium diagram | SVG template `bacterium` + citation | 3/3 labels + cite |
+| G3 | virus diagram | SVG template `virus` + citation | 3/3 labels + cite |
+| G4 | RER diagram | SVG template `rer` + citation | 2/2 labels + cite |
+| G5 | figure extraction (Summary notes) | embedded-image extract | 4 figures |
+| G6 | figure retrieval for cell query | content-ranked retrieval | cited p. 5 figure first |
+
+Table C — question papers & circled answers: **6/6 successful** (offline
+detection). The 47-page QP is classified as a question paper (option/question
+ratio 0.867), and its PDF ink strokes yield **89 circled answers** (Q1 B, Q2 A,
+Q60 C, Q61 D, Q67 D after a crossed-out C, Q68 B). **30 marks are reported
+unreadable** (diagram letters/tables) rather than guessed; Summary notes,
+0620 syllabus, and the AS biology book are all correctly rejected as QPs.
+Live marking now solves the answer key from the clean page with the vision
+model, checks potential wrong answers against a high-resolution question crop,
+and returns per-question verdicts (correct/incorrect/needs review) instead of a
+wall of unverified marks. The UI shades correct answers green, wrong answers red
+with the correct letter, and unresolved ones amber; unreadable marks explain the
+failure and offer an A-D entry that feeds `manualAnswers` back into the marker.
+The report ends by asking whether to explain the incorrect answers. The final
+full-QP run returned **77/89 correct, 12 incorrect, 0 needs review**; the 12
+remaining wrong verdicts matched the student's actual circles (e.g. Q2 A vs D,
+Q7 B vs C, Q16 B vs D). A full pass takes ~5.2 minutes; page and question answer
+keys are cached, so a repeat or a manual correction is much faster. Marking is
+page-aware:
+"mark page number 1" scans page 1, falls back to nearby/recent pages when it
+is empty, and states which page was actually marked (verified: page 1 cover →
+page 2, Q1 B, Q2 A). `/answer` now also receives a bounded conversation
+history, so follow-up questions resolve instead of starting from zero. The
+bridge now uses DeepSeek V4.1 Flash's full 1,000,000-token context window with
+16,384 output tokens; vision retries with a larger budget instead of falsely
+marking the bridge offline.
+
+Key findings: Tesseract reads clean diagrams/notes but scores ~0% on the
+noisy micrograph (OCR quality gate 0.06 vs 0.65 clean keeps that garbage out
+of BM25); the vision model reads both but needs `max_tokens>=1500` (it spends
+~600-1300 reasoning tokens first — smaller budgets return empty). Pixel image
+generation was rejected for study diagrams: deterministic cited SVG + retrieved
+PDF figures instead. Chunk-ID collisions from reused section numbers across
+chapters ("3.6" twice) were fixed with `-r2` suffixes.
+
 ## Tokens and rough cost
 
 - Live 28-question eval + 3 generation runs: **51 calls**, 56,027 input tokens,
@@ -134,6 +196,15 @@ is labelled separately in `README.md`.
   `needs_human_check`.
 - Live judge and answerer are the same model; noted as lenient.
 
+## Open mode (2026-11-04)
+
+The desktop Pro build now defaults to labelled fallback: no-retrieval questions
+reach the model instead of returning the hard refusal, and the fallback prompt
+drops the refusal sentence. Image attachments are answered by the vision model
+directly. The historical live eval above was recorded under the older strict
+fallback wording; it still measures citation/refusal quality, not the new open
+mode. Prompt injection and key/instruction requests remain hard-refused.
+
 ## Known weaknesses
 
 - The PDF is a syllabus, not a textbook; many objectives are commands without
@@ -145,6 +216,10 @@ is labelled separately in `README.md`.
 - No auth, tenancy, database, streaming web UI, or server-side quota service.
 - The TUI is an operator tool; it is not a student-facing app.
 - The live judge is the same model as the answerer, so scores may be lenient.
+- Vision-model readings are metered (~300 in/700-1400 out per image) and run
+  on demand only; Tesseract covers clean scans free. Handwriting beyond neat
+  print, rotated micrograph labels via OCR, and EXIF orientation edge cases
+  remain uncovered. Figure display copies are up to 1200 px / JPEG 82 for the right-hand viewer.
 
 ## Could not finish
 

@@ -5,18 +5,36 @@
 import { titleFromText, uniqueId } from "./format.js";
 
 export const STORAGE_KEY = "empo.preview.v1";
-export const STATE_VERSION = 1;
+export const STATE_VERSION = 2;
 
-export const LIMITS = Object.freeze({
-  maxBytes: 25 * 1024 * 1024,
-  maxSources: 8,
-  maxTotalBytes: 120 * 1024 * 1024,
+// The desktop app is the local Pro build. Keep the free tier here so the same
+// validation can be reused when Empirica supplies a real entitlement.
+export const PLAN_LIMITS = Object.freeze({
+  free: Object.freeze({
+    maxBytes: 25 * 1024 * 1024,
+    maxSources: 8,
+    maxTotalBytes: 120 * 1024 * 1024,
+  }),
+  pro: Object.freeze({
+    maxBytes: 80 * 1024 * 1024,
+    maxSources: 8,
+    maxTotalBytes: 500 * 1024 * 1024,
+  }),
 });
+
+export const DEFAULT_PLAN = "pro";
+export const LIMITS = PLAN_LIMITS[DEFAULT_PLAN];
+
+export function limitsForPlan(plan) {
+  return PLAN_LIMITS[plan] || PLAN_LIMITS.free;
+}
 
 export const DEFAULT_SETTINGS = Object.freeze({
   theme: "glass",
+  mode: "light",
+  plan: "pro",
   level: "any",
-  fallback: false,
+  fallback: true,
   offline: false,
 });
 
@@ -79,6 +97,7 @@ export function seedState() {
         messages: [],
       },
     ],
+    removedSources: [],
     sources: [
       {
         id: "src-notes-9700",
@@ -117,6 +136,30 @@ function normaliseConversation(raw) {
           text: message.text,
           createdAt: message.createdAt || new Date().toISOString(),
           citations: Array.isArray(message.citations) ? message.citations : [],
+          figures: Array.isArray(message.figures) ? message.figures : [],
+          diagram: isObject(message.diagram) ? message.diagram : null,
+          imageName: typeof message.imageName === "string" ? message.imageName : null,
+          attachments: Array.isArray(message.attachments)
+            ? message.attachments
+                .filter((item) => isObject(item) && typeof item.name === "string")
+                .map((item) => ({
+                  name: item.name,
+                  kind: item.kind === "source" ? "source" : "image",
+                }))
+            : [],
+          detectedAnswers: Array.isArray(message.detectedAnswers)
+            ? message.detectedAnswers.filter((item) => isObject(item))
+            : [],
+          markingUnreadable: Array.isArray(message.markingUnreadable)
+            ? message.markingUnreadable.filter((item) => isObject(item))
+            : [],
+          markedPages: Array.isArray(message.markedPages)
+            ? message.markedPages
+                .map((page) => Number(page) || 0)
+                .filter((page) => page > 0)
+            : [],
+          pageMessage: typeof message.pageMessage === "string" ? message.pageMessage : "",
+          askExplain: Boolean(message.askExplain),
           tokens: isObject(message.tokens) ? message.tokens : null,
           preview: Boolean(message.preview),
         }))
@@ -150,9 +193,20 @@ export function normaliseState(raw) {
     ? raw.sources.map(normaliseSource).filter(Boolean)
     : defaults.sources;
   const settings = { ...DEFAULT_SETTINGS, ...(isObject(raw.settings) ? raw.settings : {}) };
+  // Migrate the short-lived "dark appearance" value into the light/dark axis.
+  if (settings.theme === "dark") {
+    settings.theme = "glass";
+    settings.mode = "dark";
+  }
   if (!["material", "glass"].includes(settings.theme)) settings.theme = "glass";
+  if (!["light", "dark"].includes(settings.mode)) settings.mode = "light";
+  if (!["free", "pro"].includes(settings.plan)) settings.plan = DEFAULT_PLAN;
   if (!["any", "core", "supplement"].includes(settings.level)) settings.level = "any";
   settings.fallback = Boolean(settings.fallback);
+  // v2: the local Pro build answers openly and labels ungrounded answers
+  // instead of hard-refusing. Existing v1 state is migrated once; the user can
+  // still switch the labelled fallback off in Settings.
+  if ((Number(raw.version) || 1) < 2) settings.fallback = true;
   settings.offline = Boolean(settings.offline);
 
   let activeConversationId = raw.activeConversationId;
@@ -169,11 +223,16 @@ export function normaliseState(raw) {
         : 0,
   };
 
+  const removedSources = Array.isArray(raw.removedSources)
+    ? raw.removedSources.filter((value) => typeof value === "string")
+    : [];
+
   return {
     version: STATE_VERSION,
     activeConversationId,
     conversations,
     sources,
+    removedSources,
     settings,
     usage,
     createdAt: raw.createdAt || defaults.createdAt,
@@ -267,40 +326,82 @@ export function totalSourceBytes(sources) {
   return sources.reduce((sum, source) => sum + (Number(source.size) || 0), 0);
 }
 
+export const SOURCE_EXTENSIONS = Object.freeze([
+  ".pdf",
+  ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif",
+  ".md", ".markdown", ".txt",
+]);
+
+export function sourceKind(name) {
+  const lower = String(name || "").toLowerCase();
+  if (lower.endsWith(".pdf")) return "pdf";
+  if (/\.(png|jpe?g|webp|bmp|tiff?)$/.test(lower)) return "image";
+  if (/\.(md|markdown|txt)$/.test(lower)) return "note";
+  return "other";
+}
+
 export function sourceIdFromName(name) {
   return String(name || "")
-    .replace(/\.pdf$/i, "")
+    .replace(/\.(pdf|png|jpe?g|webp|bmp|tiff?|md|markdown|txt)$/i, "")
     .replace(/[^\w.-]+/g, "-")
     .replace(/^-+|-+$/g, "");
 }
 
-export function validatePdfFile(file, sources = []) {
+export function validateSourceFile(file, sources = [], limits = LIMITS) {
   const name = String(file?.name || "").trim();
   const size = Number(file?.size) || 0;
-  if (!name.toLowerCase().endsWith(".pdf")) {
-    return { ok: false, message: "Only PDF files can be added." };
+  const lower = name.toLowerCase();
+  const supported = SOURCE_EXTENSIONS.some((ext) => lower.endsWith(ext));
+  if (!supported) {
+    return { ok: false, message: "Only PDF, image (png/jpg/webp/bmp/tiff), and note (.md/.txt) files can be added." };
   }
   if (size <= 0) {
     return { ok: false, message: `${name} is empty or could not be read.` };
   }
-  if (size > LIMITS.maxBytes) {
-    return { ok: false, message: `${name} is too large. The limit is 25 MB per file.` };
+  if (size > limits.maxBytes) {
+    return {
+      ok: false,
+      message: `${name} is too large. The Pro limit is 80 MB per file.`,
+    };
   }
   if (sources.some((source) => source.name.toLowerCase() === name.toLowerCase())) {
     return { ok: false, message: `${name} is already in Sources.` };
   }
-  if (sources.length >= LIMITS.maxSources) {
-    return { ok: false, message: `Limit reached. You can add up to ${LIMITS.maxSources} PDFs.` };
+  if (sources.length >= limits.maxSources) {
+    return {
+      ok: false,
+      message: `Limit reached. You can add up to ${limits.maxSources} sources.`,
+    };
   }
-  if (totalSourceBytes(sources) + size > LIMITS.maxTotalBytes) {
-    return { ok: false, message: "Total source size would exceed 120 MB. Remove a PDF first." };
+  if (totalSourceBytes(sources) + size > limits.maxTotalBytes) {
+    return {
+      ok: false,
+      message: "Pro storage would exceed 500 MB. Remove a source first.",
+    };
   }
   return { ok: true, message: "" };
 }
 
+// Kept for backward compatibility (tests + older call sites).
+export function validatePdfFile(file, sources = [], limits = LIMITS) {
+  const name = String(file?.name || "").trim();
+  if (!name.toLowerCase().endsWith(".pdf")) {
+    return { ok: false, message: "Only PDF files can be added." };
+  }
+  return validateSourceFile(file, sources, limits);
+}
+
 export function addSource(state, file) {
-  const result = validatePdfFile(file, state.sources);
+  const result = validateSourceFile(
+    file,
+    state.sources,
+    limitsForPlan(state.settings?.plan || DEFAULT_PLAN),
+  );
   if (!result.ok) return result;
+  const sourceId = sourceIdFromName(file.name);
+  state.removedSources = (state.removedSources || []).filter(
+    (value) => value !== sourceId,
+  );
   state.sources.push({
     id: uniqueId("src"),
     name: file.name.trim(),
@@ -313,6 +414,12 @@ export function addSource(state, file) {
 export function removeSource(state, id) {
   const index = state.sources.findIndex((source) => source.id === id);
   if (index === -1) return false;
-  state.sources.splice(index, 1);
+  const [removed] = state.sources.splice(index, 1);
+  const sourceId = sourceIdFromName(removed.name);
+  if (sourceId) {
+    state.removedSources = [
+      ...new Set([...(state.removedSources || []), sourceId]),
+    ];
+  }
   return true;
 }
