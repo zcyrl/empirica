@@ -1,9 +1,9 @@
 {
   "name": "empo-app",
   "productName": "Empo",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Standalone Empo study app preview by Empirica",
+  "description": "Standalone Empo study app with a local AI bridge by Empirica",
   "type": "module",
   "main": "main.cjs",
   "scripts": {

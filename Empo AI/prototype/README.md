@@ -156,21 +156,111 @@ messages used today. The Generate screen hides model answers until you press
 `Ctrl+T` or select an item. The Eval screen runs in a background worker with a
 progress bar; select a failure to see what was said versus expected.
 
-The TUI uses an ASCII approximation of the provided Empo pet logo; the SVG
-source is at [`assets/empo-logo.svg`](assets/empo-logo.svg).
+The TUI uses an ASCII approximation of the supplied Empo four-point star;
+the PNG source is at [`assets/empo-logo.png`](assets/empo-logo.png).
 
-## Multiple PDFs
+## Desktop bridge
 
-Drop any additional PDFs into `data/`, then run:
+The standalone Electron app starts this bridge automatically. To run it by
+hand:
+
+```fish
+source .venv/bin/activate.fish
+python api_server.py
+```
+
+It binds an ephemeral loopback port and prints one JSON handshake line with the
+port and a random token. The Electron main process keeps that token; the
+renderer never sees it or the provider key. Endpoints: `/health`, `/answer`,
+`/generate`, `/evaluate`, and `/add-source`. It is a local development bridge,
+not the production service described in `02-architecture/`.
+
+## Multiple sources: PDFs, photos, notes
+
+Drop PDFs, photo notes (`.png` `.jpg` `.webp` `.bmp` `.tiff`), or revision
+notes (`.md` `.txt`) into `data/`, then run:
 
 ```fish
 python extract.py
 python chunk.py
 ```
 
-Or use **＋ Add PDF** in the TUI. It copies the file into `data/` and runs the
-same extract/chunk pipeline in a background worker. Limits: **25 MB per file**,
-**8 PDFs**, **120 MB total**. The current count is shown in the sidebar.
+Or use **＋ Add source** in the TUI or desktop app. It copies the file into
+`data/` and runs the same extract/chunk pipeline in a background worker.
+Pro limits: **80 MB per file**, **8 sources**, **500 MB total**. A new source
+is extracted and chunked on its own and merged into the existing corpus, so an
+upload does not re-read every older source.
+
+Scanned pages (little text but embedded images) get local Tesseract OCR
+appended with an `[OCR]` marker — but only when the OCR passes a quality gate
+(~25%+ dictionary-word ratio). Noisy micrograph pages fail the gate on purpose:
+indexing their garbage would pollute BM25. Those pages are flagged
+`ocr_low_quality` for on-demand vision instead. Photos of typed/handwritten
+notes OCR well; `.md` files index as text with their local image references
+recorded. Tesseract is a system dependency (`tesseract` on `PATH`); without it
+image sources report `available=False` instead of crashing.
+
+## Question papers and circled answers
+
+`answer_detection.py` is generic, not tied to one file. It classifies a source
+as a question paper from its layout (many numbered questions vs A-D option
+lines; ratio >= 0.35), then detects answers:
+
+- **PDF ink** (Okular/Xournal/pen): render the page *without* annotations,
+  OCR clean text with Tesseract TSV, map each ink stroke to the option line it
+  covers, infer a missed first question number from the next one, and keep the
+  latest mark when a student crosses out and re-answers. The pilot QP yields 89
+  answers with 30 ambiguous marks reported instead of guessed.
+- **Raster/photo**: the vision model returns structured choices with
+  confidence and an explicit `unreadable` list. It is not allowed to guess.
+- **Marking**: page hints (`page`, `contextPages`) restrict detection to the
+  requested page first, then nearby/recently shown pages. The report says which
+  page was actually marked when it had to fall back. The answer key is solved
+  by the vision model from a 200 dpi clean page render, so units, powers of ten,
+  diagrams and tables are read visually rather than through noisy OCR. Each
+  potential wrong answer gets a second opinion from a 300 dpi question crop;
+  if that disagrees with the page key, a 250 dpi crop must confirm it before
+  the crop answer is used, otherwise the question is reported for manual entry
+  instead of being confidently shaded wrong. Entered answers (`manualAnswers`)
+  are merged and marked without redoing the whole paper. Page and question
+  answer keys are cached in the bridge process.
+- **Context**: `MAX_CONTEXT_TOKENS` defaults to 1,000,000 (DeepSeek V4.1
+  Flash's full window), `MAX_CONTEXT_CHUNKS` defaults to 400, and history is
+  included newest-first within the remaining budget. `MAX_OUTPUT_TOKENS`
+  defaults to 16,384 so reasoning tokens no longer consume the visible answer.
+  Vision calls use a 6,000-token budget and retry with double the budget when
+  the reasoning model returns empty content.
+
+## Vision: reading images in, drawing diagrams out
+
+Reading (scan side, `vision.py`): Tesseract first (free, local), vision model
+on demand (`describe_image`, 4,000-token budget; the app bridge uses 6,000 and
+retries at 12,000 if the reasoning model returns empty content). Image questions in the
+desktop app attach a photo to the chat; the vision reading is labelled as
+such and the grounded answer still cites teacher pages.
+
+Generation (output side, `diagrams.py`): deterministic grounded SVG diagrams
+(plant cell, bacterium, virus, RER) with a page citation footer — no diffusion
+pixel generation, which hallucinates labels and cannot be cited. Answers also
+carry the top-2 extracted PDF figures (`data/figures/`, page-cited
+thumbnails) when the query matches them. Figure extraction skips icons and
+full-page scans, keeps wide question diagrams, and caps at 120 figures per
+PDF (~7 MB for a 47-page MCQ paper). Display copies are up to 1200 px / JPEG 82
+so the right-hand viewer stays sharp.
+
+Large scanned imports show an elapsed ticker while indexing; the bridge
+reports OCR page and figure counts per import (OCR budget: 120 pages, remainder
+reported as pending).
+
+```fish
+# Offline vision eval: 5 scan rows + 6 generate rows, must all pass
+python run_vision_eval.py
+
+# Live vision probes (metered, 2 extra scan rows: clean diagram 8/8,
+# noisy micrograph 13/13 incl. mitochondria)
+python run_vision_eval.py --live
+EMPO_LIVE=1 pytest tests/test_vision_live.py -q
+```
 
 Each file gets a `source_id` from its filename stem. The primary syllabus keeps
 its plain section IDs; other files use source-prefixed IDs. A PDF with numbered
@@ -184,12 +274,13 @@ paragraph. Citations carry the `source_id`, and the answer prompt uses
 python answer.py "where is the atomic number in a periodic table box?" --fallback
 ```
 
-With fallback enabled, the model first says the answer is not in the material,
-then adds a short paragraph under `General knowledge, not from your teacher's
-material:`. The fallback part never gets a section/page citation. Out-of-scope
-questions, prompt injection, and requests for keys/instructions are still
-refused with no fallback. Hard refusal is the default; set
-`FALLBACK_ENABLED=1` to make it the default.
+With fallback enabled, the model answers from general knowledge under
+`General knowledge, not from your teacher's material:` when the material is
+missing or thin. It no longer prepends the refusal sentence; the label is the
+only marker. The fallback part never gets a section/page citation. Prompt
+injection and requests for keys/instructions are still refused with no
+fallback. Hard refusal remains the prototype default; the desktop app's local
+Pro build migrates to open mode (labelled fallback on) once.
 
 ## Current scores
 
@@ -231,7 +322,13 @@ lenient.
 | `generate.py` | Practice-question generation with JSON validation and one retry. |
 | `run_eval.py` | 28-question evaluation, JSON runs, failure log, reusable worker API. |
 | `tui.py` | Textual Chat/Generate/Eval TUI with background workers. |
-| `pdf_manager.py` | PDF import limits (25 MB/file, 8 files, 120 MB total) and reindex. |
+| `pdf_manager.py` | Pro source import limits (80 MB/file, 8 files, 500 MB total), incremental indexing, OCR-gated scans, figure index, full reindex fallback. |
+| `vision.py` | Tesseract OCR ladder, vision-model describe, PDF figure extraction, markdown ingest, OCR quality gate, keyword recall. |
+| `diagrams.py` | Grounded SVG diagram templates (plant cell, bacterium, virus, RER) + content-ranked figure retrieval. No pixel generation. |
+| `run_vision_eval.py` | Vision eval harness: Table A (scan/input) + Table B (generate/output) with totals. |
+| `api_server.py` | Local loopback HTTP bridge for the Electron app (answer, generate, evaluate, add-source). |
+| `prompts/generate-topic.txt` | Topic-based practice-question prompt for the bridge. |
+| `prompts/evaluate.txt` | Source-grounded answer-evaluation prompt for the bridge. |
 | `Empo` | Launcher that opens the TUI from any directory. |
 | `CHANGES.md` | Decisions from the post-prototype pass. |
 | `compare_extractors.py` | PyMuPDF vs `pdftotext -layout` diagnostic. |

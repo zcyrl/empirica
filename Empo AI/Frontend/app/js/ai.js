@@ -165,12 +165,13 @@ const HYDROGEN_BANK = {
 
 function citationText(citation) {
   if (!citation) return "";
-  const section = citation.section ? ` §${citation.section}` : "";
   const pages =
     citation.pageEnd && citation.pageEnd !== citation.page
       ? `pp. ${citation.page}–${citation.pageEnd}`
       : `p. ${citation.page}`;
-  return `[Source ${citation.source}${section}, ${pages}]`;
+  return citation.section
+    ? `[Section ${citation.section}, ${pages}]`
+    : `[Source ${citation.source}, ${pages}]`;
 }
 
 function available(sources, source) {
@@ -359,7 +360,7 @@ function genericAnswer(question, mode) {
   const text = [
     "**Preview answer**",
     "",
-    "The interface is ready, but the AI service is not connected in this build. During the Empirica integration, Empo will retrieve the relevant pages from your sources, answer with citations, and show the token count here.",
+    "The local AI bridge is offline, so this is a labelled preview. Open the desktop app (or check `prototype/.env`) to let Empo retrieve the relevant pages from your sources, answer with citations, and show the token count here.",
     "",
     "Your question is saved in this conversation. Try one of the demo topics to see a cited answer:",
     "",
@@ -684,3 +685,287 @@ export function evaluateAnswer(question, answer) {
 }
 
 export { citationText as formatCitation };
+
+/* ---------- live AI bridge (Electron) ----------
+   The renderer never holds a provider key. `window.empoAI` is exposed by
+   preload.cjs and forwards to the local Python bridge in Electron's main
+   process. In a plain browser these helpers return null and the caller keeps
+   the labelled preview engine above. */
+
+function bridge() {
+  if (typeof window === "undefined") return null;
+  return window.empoAI && window.empoAI.isElectron ? window.empoAI : null;
+}
+
+function bridgeError(error) {
+  if (error instanceof Error) return error;
+  if (typeof error === "string" && error.trim()) return new Error(error);
+  if (error && typeof error.message === "string" && error.message.trim()) {
+    return new Error(error.message);
+  }
+  return new Error("The local AI bridge is unavailable.");
+}
+
+function normaliseLiveCitation(citation) {
+  if (!citation) return null;
+  const section = citation.section === "N/A" ? null : citation.section || null;
+  const page = Number(citation.page) || 0;
+  return {
+    source: citation.source || citation.source_id || "source",
+    section,
+    page,
+    pageEnd: Number(citation.pageEnd || citation.page_end || page),
+    valid: citation.valid !== false,
+  };
+}
+
+function normaliseLiveAnswer(payload) {
+  const text = String(payload?.text ?? payload?.answer ?? "").trim();
+  if (!text) throw bridgeError("The AI returned an empty answer.");
+  const tokens = payload.tokens || {
+    in: Number(payload.tokens_in) || 0,
+    out: Number(payload.tokens_out) || 0,
+    estimated: false,
+  };
+  return {
+    text,
+    citations: (payload.citations || []).map(normaliseLiveCitation).filter(Boolean),
+    figures: (payload.figures || []).map(normaliseLiveFigure).filter(Boolean),
+    diagram: normaliseLiveDiagram(payload.diagram),
+    tokens: { in: tokens.in || 0, out: tokens.out || 0, estimated: false },
+    preview: false,
+    refused: Boolean(payload.refused),
+    reason: payload.reason || "",
+    fallbackUsed: Boolean(payload.fallbackUsed ?? payload.fallback_used),
+    model: payload.model || "",
+  };
+}
+
+export function aiBridgeAvailable() {
+  return Boolean(bridge());
+}
+
+export async function fetchAIStatus() {
+  const api = bridge();
+  if (!api) {
+    return {
+      available: false,
+      model: "deepseek-v4.1-flash",
+      error: "Open the desktop app to use the local AI bridge.",
+    };
+  }
+  try {
+    return { ...(await api.status()), available: true };
+  } catch (error) {
+    return {
+      available: false,
+      model: "deepseek-v4.1-flash",
+      error: bridgeError(error).message,
+    };
+  }
+}
+
+export async function askAI(question, mode, sources, options = {}) {
+  const api = bridge();
+  if (!api) return null;
+  const result = await api.answer({
+    question: String(question || "").trim(),
+    mode: mode || "Explain",
+    level: options.level || "any",
+    fallback: Boolean(options.fallback),
+    sourceIds: (sources || []).map((source) => sourceIdFromName(source.name)),
+    history: Array.isArray(options.history) ? options.history : [],
+  });
+  return normaliseLiveAnswer(result);
+}
+
+function normaliseLiveQuestion(item, index) {
+  const citation = normaliseLiveCitation(item.citation);
+  return {
+    id: item.id || `q-${index + 1}`,
+    question: String(item.question || "").trim(),
+    answer: item.answer ? String(item.answer).trim() : null,
+    citation,
+    verified: Boolean(item.verified ?? citation),
+  };
+}
+
+export async function generateAI(topic, count, style, sources, options = {}) {
+  const api = bridge();
+  if (!api) return null;
+  const result = await api.generate({
+    topic: String(topic || "").trim(),
+    count: Number(count) || 3,
+    style: style || "Practice",
+    level: options.level || "any",
+    sourceIds: (sources || []).map((source) => sourceIdFromName(source.name)),
+  });
+  if (!Array.isArray(result?.questions) || !result.questions.length) {
+    throw bridgeError("The AI did not return any questions.");
+  }
+  return {
+    topic: result.topic || topic,
+    style: result.style || style,
+    verified: true,
+    label: result.label || "your sources",
+    questions: result.questions.map(normaliseLiveQuestion),
+    note: result.note || "Grounded in your indexed sources. Check the cited page before revising.",
+    model: result.model || "",
+  };
+}
+
+export async function evaluateAI(question, answer, sources, options = {}) {
+  const api = bridge();
+  if (!api) return null;
+  const result = await api.evaluate({
+    question: String(question || "").trim(),
+    answer: String(answer || "").trim(),
+    level: options.level || "any",
+    sourceIds: (sources || []).map((source) => sourceIdFromName(source.name)),
+  });
+  return {
+    score: Math.max(0, Math.min(100, Number(result?.score) || 0)),
+    grade: result?.grade || "Feedback",
+    points: Array.isArray(result?.points) ? result.points : [],
+    matched: Array.isArray(result?.matched) ? result.matched : [],
+    missing: Array.isArray(result?.missing) ? result.missing : [],
+    modelAnswer: result?.modelAnswer || null,
+    citation: normaliseLiveCitation(result?.citation),
+    note: result?.note || "Grounded feedback from your indexed sources.",
+    preview: false,
+    model: result?.model || "",
+  };
+}
+
+export async function markAnswersAI(sources, options = {}) {
+  const api = bridge();
+  if (!api || typeof api.markAnswers !== "function") return null;
+  const page = Number(options.page) || 0;
+  const contextPages = (Array.isArray(options.contextPages) ? options.contextPages : [])
+    .map((value) => Number(value) || 0)
+    .filter((value) => value > 0)
+    .slice(0, 6);
+  const manualAnswers = (Array.isArray(options.manualAnswers) ? options.manualAnswers : [])
+    .map((item) => ({
+      question: Number(item?.question) || 0,
+      choice: String(item?.choice || "").trim().toUpperCase().slice(0, 1),
+      page: Number(item?.page) || 0,
+    }))
+    .filter((item) => item.question > 0 && "ABCD".includes(item.choice));
+  const payload = {
+    sourceIds: (sources || []).map((source) => sourceIdFromName(source.name)),
+    history: (Array.isArray(options.history) ? options.history : []).slice(-12),
+  };
+  if (page > 0) payload.page = page;
+  if (contextPages.length) payload.contextPages = contextPages;
+  if (manualAnswers.length) payload.manualAnswers = manualAnswers;
+  const result = await api.markAnswers(payload);
+  const text = String(result?.text || "").trim();
+  if (!text) throw bridgeError("The marker returned an empty report.");
+  return {
+    text,
+    detectedAnswers: Array.isArray(result?.answers) ? result.answers : [],
+    markingUnreadable: Array.isArray(result?.unreadable) ? result.unreadable : [],
+    found: Boolean(result?.found),
+    isQuestionPaper: Boolean(result?.isQuestionPaper),
+    method: result?.method || "",
+    confidence: Number(result?.confidence) || 0,
+    requestedPages: Array.isArray(result?.requestedPages) ? result.requestedPages : [],
+    markedPages: Array.isArray(result?.markedPages) ? result.markedPages : [],
+    pageFallback: Boolean(result?.pageFallback),
+    pageMessage: result?.pageMessage || "",
+    score: result?.score || null,
+    askExplain: Boolean(result?.askExplain),
+    tokens: result?.tokens || null,
+    preview: false,
+    refused: false,
+    reason: "marking",
+    model: result?.model || "",
+  };
+}
+
+export async function addSourceAI(file) {
+  const api = bridge();
+  if (!api) return null;
+  return api.addSource(file);
+}
+
+function normaliseLiveFigure(fig) {
+  if (!fig) return null;
+  return {
+    figureId: fig.figure_id || fig.figureId || "",
+    source: fig.source || "",
+    page: Number(fig.page) || 0,
+    image: typeof fig.image === "string" && fig.image.startsWith("data:image") ? fig.image : null,
+  };
+}
+
+function normaliseLiveDiagram(diagram) {
+  if (!diagram || typeof diagram.svg !== "string" || !diagram.svg.includes("<svg")) {
+    return null;
+  }
+  // Defence in depth: generated SVG must not carry scripts or externals.
+  const svg = diagram.svg
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*')/gi, "");
+  if (!svg.includes("<svg")) return null;
+  return {
+    key: diagram.key || "",
+    title: diagram.title || "Diagram",
+    svg,
+    labels: Array.isArray(diagram.labels) ? diagram.labels : [],
+    citationText: diagram.citation_text || diagram.citationText || "",
+  };
+}
+
+export async function diagramAI(topic, sources, options = {}) {
+  const api = bridge();
+  if (!api || typeof api.diagram !== "function") return null;
+  const result = await api.diagram({
+    topic: String(topic || "").trim(),
+    level: options.level || "any",
+    sourceIds: (sources || []).map((source) => sourceIdFromName(source.name)),
+  });
+  return normaliseLiveDiagram(result);
+}
+
+export async function figuresAI(query, sources, options = {}) {
+  const api = bridge();
+  if (!api || typeof api.figures !== "function") return [];
+  const result = await api.figures({
+    query: String(query || "").trim(),
+    k: options.k || 2,
+    sourceIds: (sources || []).map((source) => sourceIdFromName(source.name)),
+  });
+  return (result?.figures || []).map(normaliseLiveFigure).filter(Boolean);
+}
+
+export async function figureAI(figureId) {
+  const api = bridge();
+  if (!api || typeof api.figure !== "function") return null;
+  const result = await api.figure({ figureId });
+  if (!result?.image) throw bridgeError("The full figure could not be loaded.");
+  return {
+    figureId: result.figure_id || figureId,
+    source: result.source || "",
+    page: Number(result.page) || 0,
+    image: result.image,
+  };
+}
+
+export async function describeImageAI(file, prompt) {
+  const api = bridge();
+  if (!api || typeof api.describeImage !== "function") return null;
+  const result = await api.describeImage(
+    file,
+    prompt || "Describe this study image for a student: name the type of "
+      + "figure, then list all visible text labels.",
+  );
+  const text = String(result?.text || "").trim();
+  if (!text) throw bridgeError("The vision model returned an empty reading.");
+  return {
+    text,
+    tokens: result?.tokens || { in: 0, out: 0, estimated: false },
+    model: result?.model || "",
+  };
+}

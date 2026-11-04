@@ -106,6 +106,54 @@ checklist-driven investigations, a finding ledger, and explicit unknowns.
 - Keep evidence outside the repo if it contains sensitive data.
 - Follow the upstream disclaimer and the laws that apply to you.
 
+## Kensaku
+
+| Field | Value |
+| --- | --- |
+| Repository | <https://github.com/yjid/kensaku> |
+| Pinned commit | `6f964fa9d7b5bc210ae111abe0bbc44610a9093d` |
+| Version | v1.0.12 |
+| Licence | MIT |
+| Language | Rust (edition 2024) + TypeScript/React 19 + Tauri 2 |
+
+### Key files referenced
+
+| Path | Why |
+| --- | --- |
+| `docs/ARCHITECTURE.md` | Daemon split, data model, tiers, pipeline, budgets, setup state machine. |
+| `docs/USAGE.md` | Query grammar, facets, commands. |
+| `docs/LANGUAGES.md` | CJK tokenizer, multilingual and OCR engine claims. |
+| `docs/EXTRACTORS.md` | External extractor contract. |
+| `docs/CONFIG.md` | Every `config.json` key and default. |
+| `docs/BENCHMARKS.md` | Harnesses and measured numbers. |
+| `docs/AGENTS.md` | MCP budgets, ignore parity, `/ask` placement. |
+| `SECURITY.md`, `docs/PRIVACY.md` | Threat model and local-first guarantees. |
+| `src-tauri/src/indexer/extract/` | Per-format text/image extraction (`mod/text/delimited/office/pdf/pdf_image/image/external`). |
+| `src-tauri/src/indexer/tokenizer.rs` | CJK unigram+bigram tokenizer. |
+| `src-tauri/src/indexer/content.rs` | Tantivy schema, fold/verify, snippet path. |
+| `src-tauri/src/search/mod.rs` | RRF fusion, `MatchType`, `Facets`, budgets. |
+| `src-tauri/src/query/` | Lexer, AST, parser, intent compiler, router, scope trie. |
+| `src-tauri/src/embed/` | Static potion table, units, queue, scanner, visual beta. |
+| `src-tauri/src/ocr.rs`, `src-tauri/src/ocr_indra/` | Engine ladder, packs, deskew, script routing. |
+| `src-tauri/src/indexer/metadata_db.rs` | Shipped SQLite DDL and burst helpers. |
+| `src-tauri/src/agent/mcp.rs`, `http.rs`, `mod.rs` | MCP/HTTP tool contracts, budgets, scope gating. |
+| `src-tauri/src/daemon.rs`, `cli/src/bin/kensaku-daemon.rs` | Socket transport, token auth, auto-spawn, lifecycle. |
+
+### What we used
+
+Facts and architecture for the `01-research/kensaku/` notes. The summaries are original. Short phrases (for example "daemon-first", "search first, reconcile after", "exact → folded → semantic") are used descriptively, not as copied text.
+
+### What we did not do
+
+- We did not run the shipped bundle, the daemon, or OCR packs at runtime. Those are `[unknown]` runtime questions routed to REA in `01-research/kensaku/10-rea-routing-and-evidence.md`.
+- We did not copy Kensaku code, prompts, screenshots, or fixtures.
+
+### If Empo reuses Kensaku ideas
+
+- Ideas only in this phase: no vendored code, so no licence notice is needed yet.
+- If Kensaku code is vendored later, keep the MIT licence text, add the upstream URL + commit to `NOTICE` / `THIRD_PARTY_NOTICES`, and mark modified files.
+- Never ship another vendor's bundle, model pack, or asset as Empo's own.
+
 ## This repository
 
 The docs in `Empo AI/` are original work for this repository. The repository's

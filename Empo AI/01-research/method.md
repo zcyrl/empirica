@@ -11,6 +11,7 @@ with exact file pointers. No upstream code or long prompt text was copied.
 | --- | --- | --- | --- |
 | `HKUDS/DeepTutor` | `f7aed0744c36c5afef16a4261c31ebee1208cac2` | v1.7.1 | Apache-2.0 |
 | `morluto/rea` | `b912ec184ca2ecbd5b59d046187be5b4a59ca3c1` | 6.8.0 | MIT |
+| `yjid/kensaku` | `6f964fa9d7b5bc210ae111abe0bbc44610a9093d` | v1.0.12 | MIT |
 
 What we read:
 

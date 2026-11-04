@@ -29,6 +29,7 @@ DATA_DIR = BASE_DIR / "data"
 PAGES_PATH = DATA_DIR / "pages.json"
 CHUNKS_PATH = DATA_DIR / "chunks.json"
 PRIMARY_SOURCE = "0620_syllabus"
+DEFAULT_MAX_CHARS = 3500
 
 # "1.1 Solids, liquids and gases", "10.3 Air quality and climate continued"
 HEADING_RE = re.compile(r"^\s*(\d{1,2}\.\d{1,2})\s+([A-Z][^\n]{1,100}?)\s*$")
@@ -328,13 +329,27 @@ def chunk_source(source_id: str, source_file: str, pages: list[dict], max_chars:
     sections = collect_sections(pages, stop_at_assessment=(source_id == PRIMARY_SOURCE))
     if sections:
         chunks: list[dict] = []
+        # Textbooks reuse section numbers across chapters (e.g. two "3.6"
+        # blocks). Suffix repeat occurrences so chunk IDs stay unique;
+        # citations match on section+page, so existing references keep working.
+        seen: dict[str, int] = {}
         for section in sections:
+            seen[section["section"]] = seen.get(section["section"], 0) + 1
+            occurrence = seen[section["section"]]
+            if occurrence > 1:
+                if source_id == PRIMARY_SOURCE:
+                    id_base = f"{section['section']}-r{occurrence}"
+                else:
+                    id_base = f"{source_id}:{section['section']}-r{occurrence}"
+            else:
+                id_base = None
             chunks.extend(
                 split_section(
                     section,
                     max_chars,
                     source_id=source_id,
                     source_file=source_file,
+                    id_base=id_base,
                 )
             )
         if chunks:
@@ -362,8 +377,8 @@ def main() -> int:
     parser.add_argument(
         "--max-chars",
         type=int,
-        default=3500,
-        help="split sections/paragraphs longer than this (default: 3500)",
+        default=DEFAULT_MAX_CHARS,
+        help=f"split sections/paragraphs longer than this (default: {DEFAULT_MAX_CHARS})",
     )
     parser.add_argument(
         "--pages",

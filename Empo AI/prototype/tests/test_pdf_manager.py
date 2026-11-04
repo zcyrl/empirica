@@ -35,6 +35,28 @@ def test_rejects_oversized_pdf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         pdf_manager.add_pdf(source)
 
 
+def test_accepts_photo_and_note_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pdf_manager, "DATA_DIR", tmp_path)
+    photo = tmp_path / "cell-photo.jpg"
+    photo.write_bytes(b"\xff\xd8\xff fake-jpeg")
+    assert pdf_manager.add_source_file(photo) == tmp_path / "cell-photo.jpg"
+    note = tmp_path / "revision.md"
+    note.write_text("# Cells\n\nMitochondria release energy.\n")
+    assert pdf_manager.add_source_file(note) == tmp_path / "revision.md"
+
+
+def test_rejects_exe_and_empty_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pdf_manager, "DATA_DIR", tmp_path)
+    exe = tmp_path / "setup.exe"
+    exe.write_bytes(b"MZ fake")
+    with pytest.raises(pdf_manager.PdfError, match="Only PDF, image"):
+        pdf_manager.add_source_file(exe)
+    empty = tmp_path / "empty.png"
+    empty.write_bytes(b"")
+    with pytest.raises(pdf_manager.PdfError, match="empty or could not be read"):
+        pdf_manager.add_source_file(empty)
+
+
 def test_rejects_too_many_pdfs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     data_dir = tmp_path / "data"
     data_dir.mkdir()

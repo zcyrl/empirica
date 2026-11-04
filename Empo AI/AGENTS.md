@@ -7,9 +7,10 @@ Read it before editing anything.
 
 A product and architecture dossier for **Empo AI**, a paid, teacher-grounded
 study companion for Empirica, plus a standalone PDF prototype under
-`prototype/` and an installable UI preview under `Frontend/app/`. Neither is
-wired into the live app: there is no route, no migration, and no import from
-`app/`, `functions/`, or `server/`.
+`prototype/` and an installable app under `Frontend/app/`. The app can call the
+prototype through a local Electron bridge; neither is wired into the live app:
+there is no route, no migration, and no import from `app/`, `functions/`, or
+`server/`.
 
 The folder is intentionally self-contained. It describes:
 

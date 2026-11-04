@@ -1,11 +1,11 @@
 # Empo AI — one-page summary
 
-**Status:** research, design, a standalone PDF prototype, and a standalone UI
-preview app. None of it is wired into the live app, deployed, or imported by
-`app/`, `functions/`, or `server/`. The detailed dossier is in
-[`Empo AI/`](Empo%20AI/README.md); the runnable prototype is in
-[`Empo AI/prototype/`](Empo%20AI/prototype/README.md) and the installable UI
-preview is in [`Empo AI/Frontend/app/`](Empo%20AI/Frontend/app/README.md).
+**Status:** research, design, a standalone PDF prototype, and a standalone
+desktop app with a local AI bridge. None of it is wired into the live app,
+deployed, or imported by `app/`, `functions/`, or `server/`. The detailed
+dossier is in [`Empo AI/`](Empo%20AI/README.md); the runnable prototype is in
+[`Empo AI/prototype/`](Empo%20AI/prototype/README.md) and the installable app
+is in [`Empo AI/Frontend/app/`](Empo%20AI/Frontend/app/README.md).
 
 ## What it is
 
@@ -33,11 +33,12 @@ The first pilot is one teacher, one course, and 20–30 students. It runs on
 | --- | --- | --- |
 | [HKUDS/DeepTutor](https://github.com/HKUDS/DeepTutor) at `f7aed07` (v1.7.1) | A working agent-native tutor: one turn path, tool/capability plugin model, agent loop, RAG engines, three-layer memory, multi-user layer, Web/CLI/SDK | Apache-2.0 |
 | [morluto/rea](https://github.com/morluto/rea) at `b912ec1` (v6.8.0) | A disciplined reverse-engineering method: target routing, summary-first, evidence vs inference, explicit unknowns | MIT |
+| [yjid/kensaku](https://github.com/yjid/kensaku) at `6f964fa` (v1.0.12) | A local-first search engine: daemon-first index, per-format extractors, 3 OCR engines, static-vector semantic tier, RRF fusion, read-only MCP | MIT |
 
-DeepTutor is a **reference**, not a code dependency. This dossier contains
+DeepTutor is a **reference**, not a code dependency. Kensaku is a second **reference** for extraction/OCR/retrieval. This dossier contains
 original summaries and pointers, not copied code or prompts. REA is used for
 runtime/shipped-software questions; its own guidance says to skip it for a
-complete source repo, so DeepTutor was read with normal repository tools.
+complete source repo, so DeepTutor and Kensaku were read with normal repository tools (REA routing for Kensaku's shipped questions is in `01-research/kensaku/10-rea-routing-and-evidence.md`).
 
 ## Proposed architecture
 
@@ -123,18 +124,22 @@ The full decision log:
 
 ## What to do next
 
-A standalone UI preview now exists at
-[`Empo AI/Frontend/app/`](Empo%20AI/Frontend/app/README.md), with a saved
-Glass/Material appearance switch and a moving liquid-glass nav lens. It is for
-verifying the product shape; it is not the production UI and the AI is not
-connected. Do this next:
+A standalone desktop app now exists at
+[`Empo AI/Frontend/app/`](Empo%20AI/Frontend/app/README.md), with Glass/Material
+surfaces, light/dark mode, a moving liquid-glass nav lens, and a local bridge to
+the prototype model and PDF retrieval. It takes PDFs, photo notes, and `.md`
+notes as sources, answers photo questions via the vision model, and attaches
+grounded SVG diagrams plus cited PDF figures. Vision eval: Table A 7/7 (scan)
++ Table B 6/6 (generate). It is for verifying the product shape; it is not the
+production UI. Do this next:
 
 1. Pick the pilot teacher and course.
 2. Ask for the lesson and homework files.
 3. Collect 20 real student questions.
 4. Hand-answer them from the files and build a 50-question golden set.
-5. Wire the AI service into the preview, then move the verified flows into the
-   Empirica app behind the existing auth, entitlement, and quota controls.
+5. Move the verified flows into the Empirica app behind the existing auth,
+   entitlement, and quota controls, then replace the local bridge with the
+   production AI service.
 
 The roadmap:
 [`03-delivery/roadmap.md`](Empo%20AI/03-delivery/roadmap.md).
@@ -157,6 +162,7 @@ Empo AI/
 ├── 01-research/
 │   ├── method.md
 │   ├── deeptutor/             module-by-module reverse engineering
+│   ├── kensaku/               extraction/OCR/retrieval + REA routing
 │   └── rea/                   method, workflow, evidence ledger
 ├── 02-architecture/           system, integration, data, API, RAG, safety, billing
 ├── 03-delivery/               roadmap, tests, risks, decisions
@@ -164,7 +170,7 @@ Empo AI/
 ├── schemas/                   entitlement, turn, citation
 ├── prompts/                   draft prompt text
 ├── prototype/                 standalone PDF-grounding prototype + TUI
-└── Frontend/                  design references + standalone Empo UI app
+└── Frontend/                  design references + Empo desktop app
 ```
 
 ## Ground rules

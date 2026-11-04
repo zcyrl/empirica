@@ -21,6 +21,7 @@ standalone prototype.
 | --- | --- | --- |
 | [HKUDS/DeepTutor](https://github.com/HKUDS/DeepTutor) (Apache-2.0, v1.7.1, commit `f7aed07`) | A working agent-native tutor: tool/capability plugin model, agent loop, RAG engines, three-layer memory, multi-user layer, Web/CLI/SDK entry points | We reverse-engineer its architecture and product decisions, then write an original Empo blueprint. We do not copy its code into this repo. |
 | [morluto/rea](https://github.com/morluto/rea) (MIT, v6.8.0, commit `b912ec1`) | A disciplined method and toolset for reverse-engineering shipped software and runtime behaviour, with evidence and explicit unknowns | We use its **method** for runtime/UI verification and competitor analysis. We do **not** run REA on DeepTutor's source: REA's own guidance says to use normal repository tools for a complete source repo. |
+| [yjid/kensaku](https://github.com/yjid/kensaku) (MIT, v1.0.12, commit `6f964fa`) | A local-first desktop search engine: daemon-first index, per-format text extractors, three OCR engines, static-vector semantic tier, RRF fusion, read-only MCP | We reverse-engineer its extraction/OCR/retrieval logic (source pass) and route shipped-artifact questions to REA (runtime pass). See `01-research/kensaku/`. No code copied. |
 
 The detailed notes are in [`01-research/`](01-research/). Start with
 [`01-research/method.md`](01-research/method.md), then read the DeepTutor
@@ -37,6 +38,7 @@ Empo AI/
 ├── 01-research/
 │   ├── method.md              ← how the research was done
 │   ├── deeptutor/             ← module-by-module reverse engineering
+│   ├── kensaku/               ← local-search extraction/OCR/retrieval (source pass + REA routing)
 │   └── rea/                   ← REA method and Empo workflow
 ├── 02-architecture/           ← how Empo would be built and integrated
 ├── 03-delivery/               ← roadmap, tests, risks, decisions
@@ -45,7 +47,7 @@ Empo AI/
 ├── prompts/                   ← draft prompt text, not wired anywhere
 ├── prototype/                 ← runnable PDF-grounding prototype + TUI
 └── Frontend/                  ← design references + standalone Empo app
-    └── app/                   ← installable UI preview (AI not connected)
+    └── app/                   ← installable app (local AI bridge)
 ```
 
 A one-page summary also lives at the repository root in
@@ -117,9 +119,11 @@ are in [`02-architecture/system-architecture.md`](02-architecture/system-archite
 3. [`01-research/method.md`](01-research/method.md) — evidence rules.
 4. [`01-research/deeptutor/00-overview.md`](01-research/deeptutor/00-overview.md)
    through `09-upstream-file-map.md`.
-5. [`02-architecture/system-architecture.md`](02-architecture/system-architecture.md)
+5. [`01-research/kensaku/00-overview.md`](01-research/kensaku/00-overview.md)
+   through `12-empo-reuse-map.md` (extraction/OCR/retrieval reference; REA routing in `10-…`).
+6. [`02-architecture/system-architecture.md`](02-architecture/system-architecture.md)
    and the integration/data/RAG documents.
-6. [`03-delivery/roadmap.md`](03-delivery/roadmap.md).
+7. [`03-delivery/roadmap.md`](03-delivery/roadmap.md).
 
 ## Ground rules
 
@@ -147,10 +151,14 @@ latest scores and limitations.
 
 The designed mobile/desktop HTML has been turned into a standalone,
 launcher-installable Empo app in [`Frontend/app/`](Frontend/app/README.md).
-It covers chat, conversations, sources, Generate, Eval, and settings with
-local persistence and clearly labelled preview answers. Settings includes a
-saved **Glass / Material** appearance switch; Glass is the default frosted and
-liquid treatment, Material is the original opaque UI. It is a UI preview: the
-model, PDF extraction, retrieval, and server-validated citations are connected
-in the next phase. The original design files stay in
+It covers chat (with photo questions, grounded diagrams, and cited figures),
+conversations, sources (PDFs, photos, notes), Generate, Eval, and settings with
+local persistence. On the desktop it starts a local bridge to the prototype:
+Chat, Generate, and Eval use the configured model and the indexed PDFs, and the
+renderer never receives the key. Without the bridge it falls back to clearly
+labelled preview answers. Settings includes a saved **Glass / Material** surface
+switch, and a sun/moon button in the top bar switches light and dark for both
+surfaces. It is still a local app, not the production service: auth,
+entitlements, quotas, server-side vector retrieval, and the Empirica routes are
+the next phase. The original design files stay in
 [`Frontend/`](Frontend/README.md) as references.
