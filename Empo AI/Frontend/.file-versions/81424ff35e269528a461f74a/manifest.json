@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 2,
+  "fileName": "Empo-_-AI-pet-logo.html",
+  "currentVersionId": "0defb6fd-ac95-474f-86fa-2d9ca4a30610",
+  "entries": [
+    {
+      "id": "0defb6fd-ac95-474f-86fa-2d9ca4a30610",
+      "fileName": "Empo-_-AI-pet-logo.html",
+      "version": 1,
+      "label": "Version 1",
+      "createdAt": 1793689732604,
+      "source": "manual",
+      "prompt": null,
+      "size": 183433,
+      "mime": "text/html; charset=utf-8",
+      "kind": "html",
+      "contentPath": "0001-0defb6fd-ac95-474f-86fa-2d9ca4a30610.html",
+      "contentDigest": "229548fcb29b488f4fbe2f3f3829f842f2e2de8437f63d55bceee63db14a8c7e",
+      "promptSource": "manual"
+    }
+  ]
+}

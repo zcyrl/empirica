@@ -1,0 +1,159 @@
+<!doctype html>
+<!-- Open Design · OD Next handheld shell — platform-neutral phone. Product: Empo by Empirica mobile app. -->
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Empo — mobile app</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" rel="stylesheet">
+<style>
+[hidden]:not([hidden="until-found" i]) { display: none !important; }
+:root{
+  --phone-screen-width:390px; --phone-screen-height:844px; --phone-bezel:10px;
+  --phone-outer-radius:52px; --phone-screen-radius:42px;
+  --phone-safe-top:50px; --phone-safe-bottom:29px;
+  --phone-system-fg:#17181a; --phone-screen-bg:#f8f8f9; --phone-stage-bg:#eaebee;
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{min-height:100dvh;display:grid;place-items:center;padding:32px;background:radial-gradient(circle at 50% 15%,rgba(255,255,255,.94),transparent 35%),var(--phone-stage-bg,#eaebee);color:#191a1d;font-family:system-ui,-apple-system,sans-serif}
+.phone-frame{position:relative;width:calc(var(--phone-screen-width,390px) + var(--phone-bezel,10px)*2);height:calc(var(--phone-screen-height,844px) + var(--phone-bezel,10px)*2);padding:var(--phone-bezel,10px);border-radius:var(--phone-outer-radius,52px);background:linear-gradient(145deg,rgba(255,255,255,.2),transparent 17%),linear-gradient(160deg,#3f4146 0%,#202227 48%,#0b0c0f 100%);box-shadow:inset 0 0 0 1px rgba(255,255,255,.13),inset 0 0 0 2px rgba(0,0,0,.85),0 32px 68px -20px rgba(10,12,16,.52),0 10px 24px -10px rgba(10,12,16,.32);isolation:isolate}
+.phone-frame::before,.phone-frame::after{content:"";position:absolute;z-index:-1;top:96px;bottom:96px;width:2px;background:linear-gradient(to bottom,transparent,rgba(255,255,255,.13) 16%,transparent 30%,transparent 72%,rgba(255,255,255,.07) 88%,transparent)}
+.phone-frame::before{left:0}.phone-frame::after{right:0}
+.hardware-button{position:absolute;width:4px;border-radius:3px;background:linear-gradient(90deg,#08090b,#2a2d33 60%,#08090b)}
+.hardware-button.volume{left:-3px;top:222px;height:86px}.hardware-button.power{right:-3px;top:270px;height:82px}
+.phone-screen{position:relative;width:var(--phone-screen-width,390px);height:var(--phone-screen-height,844px);overflow:hidden;border-radius:var(--phone-screen-radius,42px);background:var(--phone-screen-bg,#f8f8f9)}
+.phone-content{position:absolute;inset:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding-top:var(--phone-safe-top,50px);padding-bottom:var(--phone-safe-bottom,29px);background:#FAF9F5}
+.phone-content::-webkit-scrollbar{display:none}
+.camera-dot{position:absolute;z-index:20;top:13px;left:50%;width:10px;height:10px;transform:translateX(-50%);border-radius:50%;background:radial-gradient(circle at 38% 35%,#344154 0 12%,#0a0c10 34%,#000 76%);pointer-events:none}
+.status-bar{position:absolute;z-index:15;inset:0 0 auto;height:var(--phone-safe-top,50px);display:grid;grid-template-columns:minmax(0,1fr) 56px minmax(0,1fr);align-items:start;padding:14px 20px 0;color:var(--phone-system-fg,#17181a);opacity:.8;pointer-events:none}
+.status-time{justify-self:start;display:flex;align-items:center;height:15px;font-size:14px;font-weight:560}
+.status-cutout-zone{width:56px}.status-icons{justify-self:end;display:inline-flex;align-items:center;height:15px;gap:6px}
+.status-icons svg{display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.35;stroke-linecap:round;stroke-linejoin:round}
+.gesture-indicator{position:absolute;z-index:20;left:50%;bottom:8px;width:96px;height:4px;transform:translateX(-50%);border-radius:99px;background:var(--phone-system-fg,#17181a);opacity:.86;pointer-events:none}
+@media (max-height:927px){.phone-frame{zoom:.9}}@media (max-height:840px){.phone-frame{zoom:.82}}@media (max-height:771px){.phone-frame{zoom:.74}}@media (max-height:702px){.phone-frame{zoom:.66}}
+@media (max-width:480px){body{padding:0;display:block}.phone-frame{width:100%;height:100dvh;padding:0;border-radius:0;background:none;box-shadow:none;zoom:1}.phone-frame::before,.phone-frame::after,.hardware-button{display:none}.phone-screen{width:100%;height:100%;border-radius:0}}
+</style>
+<style>
+/* OD-LAYOUT-PRIMITIVES v1 */
+@layer od-layout {
+  [hidden]:not([hidden="until-found" i]) { display: none !important; }
+  dialog:not([open]) { display: none !important; }
+  :where(.od-stack,.od-row,.od-row-top,.od-cluster,.od-grid,.od-field,.od-stat,.od-cell,.od-tile) > :where(*) { min-width: 0; }
+  .od-stack{display:flex;flex-direction:column;gap:var(--od-gap,8px)}
+  .od-row{display:flex;align-items:center;gap:var(--od-gap,8px)}
+  .od-cluster{display:flex;flex-wrap:wrap;align-items:center;gap:var(--od-gap,8px)}
+  .od-fill{flex:1 1 0;min-width:0}.od-fixed{flex:none}
+  .od-stat,.od-field,.od-cell{display:grid;gap:var(--od-gap,2px)}
+  :where(.od-stat,.od-field,.od-cell) > :where(*){display:block}
+  .od-media{display:block;width:100%;height:auto}
+  .od-icon{display:inline-block;inline-size:var(--od-icon-size,1em);block-size:var(--od-icon-size,1em);flex:none}
+  .od-truncate{display:block;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .od-clamp-2{display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;-webkit-line-clamp:2}
+  .od-nowrap{white-space:nowrap}
+  .od-screen{display:grid;grid-template-rows:auto minmax(0,1fr) auto;height:100%}
+  .od-scroll{overflow-y:auto;overscroll-behavior:contain;min-height:0}
+  .od-rail{display:flex;gap:var(--od-gap,8px);overflow-x:auto;scrollbar-width:none;padding-inline:16px}
+  .od-rail::-webkit-scrollbar{display:none}
+  :where(.od-rail) > :where(*){flex:none}
+  .od-touch{min-width:44px;min-height:44px}
+}
+/* /OD-LAYOUT-PRIMITIVES v1 */
+:root{
+  --bg:#FAF9F5; --card:#FFFFFF; --line:#E8E1D5; --text:#2B2620; --muted:#8A847B;
+  --cocoa:#7A3B2E; --peach:#F6E9E2; --accent:#B8604E;
+}
+.empo-app{font-family:'Nunito',system-ui,sans-serif;background:var(--bg);color:var(--text);min-height:100%;display:grid;grid-template-rows:auto minmax(0,1fr) auto;font-size:15px}
+.empo-top{padding:10px 16px 8px;background:var(--bg);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px}
+.avatar{width:38px;height:38px;border-radius:13px;background:var(--peach);border:1px solid #EBD5C9;display:grid;place-items:center;flex:none}
+.empo-top b{font-size:15px;display:block;line-height:1.1}
+.empo-top small{color:var(--muted);font-weight:700;font-size:12px}
+.src-chip{margin-left:auto;font-size:12px;font-weight:800;background:#fff;border:1px solid var(--line);border-radius:999px;padding:7px 11px;min-height:44px;display:flex;align-items:center}
+.empo-scroll{padding:14px 16px 10px;display:flex;flex-direction:column;gap:12px}
+.greet-card{background:var(--peach);border:1px solid #EBD5C9;border-radius:20px;padding:16px;display:flex;gap:12px;align-items:center}
+.greet-card h1{margin:0;font-size:22px;letter-spacing:-.01em}
+.greet-card p{margin:2px 0 0;color:var(--cocoa);font-weight:700;font-size:13px}
+.bubble{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px 14px;line-height:1.55;font-size:14.5px}
+.bubble.empo{border-top-left-radius:6px}
+.bubble.you{background:#2B2620;color:#fff;border-color:#2B2620;align-self:flex-end;max-width:88%}
+.who{font-size:12px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);display:block;margin-bottom:4px}
+.bubble.you .who{color:#E9C9B8}
+.cite{color:#2F6FED;font-weight:800}
+.tokens{font-size:12px;color:var(--muted);font-weight:700;display:block;margin-top:6px}
+.chip-rail{margin:0 -16px}
+.chip{border:1px solid var(--line);background:#fff;border-radius:999px;padding:10px 15px;font-weight:800;font-size:13.5px;min-height:44px;display:flex;align-items:center;gap:6px}
+.chip[aria-pressed="true"]{background:var(--cocoa);border-color:var(--cocoa);color:#fff}
+.empo-bottom{background:rgba(250,249,245,.96);border-top:1px solid var(--line);padding:8px 12px 10px;display:grid;gap:8px}
+.composer{background:#fff;border:1px solid #D9D1C2;border-radius:18px;display:flex;align-items:center;gap:4px;padding:4px 4px 4px 14px}
+.composer input{flex:1;border:0;background:transparent;font:inherit;font-weight:600;min-height:44px}
+.composer input:focus{outline:none}
+.send{width:44px;height:44px;border-radius:50%;background:var(--cocoa);color:#fff;display:grid;place-items:center;flex:none}
+.iconbtn{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;color:var(--muted)}
+.tabbar{display:grid;grid-template-columns:repeat(4,1fr);gap:2px;background:#fff;border:1px solid var(--line);border-radius:18px;padding:4px}
+.tabbar button{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;font-weight:800;color:var(--muted);padding:8px 2px;border-radius:12px;min-height:52px}
+.tabbar button[aria-current="page"]{background:var(--peach);color:var(--cocoa)}
+.od-icon{--od-icon-size:20px}
+.tabbar .od-icon{--od-icon-size:21px}
+button{font:inherit;cursor:pointer;background:none;border:0;color:inherit}
+:focus-visible{outline:2px solid var(--cocoa);outline-offset:2px}
+</style>
+</head>
+<body>
+<div class="phone-frame" data-phone-shell data-platform="neutral">
+<span class="hardware-button volume" aria-hidden="true"></span>
+<span class="hardware-button power" aria-hidden="true"></span>
+<section class="phone-screen" data-phone-screen>
+<main class="phone-content" data-phone-content>
+<!-- APP CONTENT START -->
+<div class="empo-app">
+  <header class="empo-top">
+    <span class="avatar" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 240 270"><polygon points="120,42 196,86 196,174 120,218 44,174 44,86" fill="#B8604E" stroke="#8E4636" stroke-width="18" stroke-linejoin="round"/><rect x="72" y="92" width="96" height="76" rx="30" fill="#FBF1EA"/><ellipse cx="100" cy="124" rx="7" ry="10" fill="#5A2F28"/><ellipse cx="140" cy="124" rx="7" ry="10" fill="#5A2F28"/><path d="M108 144 Q120 155 132 144" fill="none" stroke="#5A2F28" stroke-width="6" stroke-linecap="round"/></svg></span>
+    <span><b>Empo</b><small>General workspace · by Empirica</small></span>
+    <button class="src-chip" id="srcBtn">2 PDFs</button>
+  </header>
+  <div class="empo-scroll od-scroll" id="mscroll">
+    <div class="greet-card">
+      <svg width="52" height="58" viewBox="0 0 240 270" aria-hidden="true"><polygon points="120,42 196,86 196,174 120,218 44,174 44,86" fill="#B8604E" stroke="#8E4636" stroke-width="18" stroke-linejoin="round"/><rect x="72" y="92" width="96" height="76" rx="30" fill="#fff"/><ellipse cx="100" cy="124" rx="8" ry="11" fill="#5A2F28"/><ellipse cx="140" cy="124" rx="8" ry="11" fill="#5A2F28"/><path d="M120 -16 Q123 6 144 10 Q123 14 120 36 Q117 14 96 10 Q117 6 120 -16Z" fill="#F3B58F"/></svg>
+      <span><h1>Good evening.</h1><p>Your study pal — Explain · Solve · Practice</p></span>
+    </div>
+    <article class="bubble empo"><span class="who">Empo</span>Here are practice questions on the RER from your notes:<br><b>Q1.</b> Describe RER structure — flattened sacs + ribosomes <span class="cite">[p. 3]</span>.<br><b>Q2.</b> State RER function — folds proteins <span class="cite">[p. 3]</span>.<span class="tokens">1160 in / 877 out · Summary-Notes-9700-unit-1</span></article>
+    <article class="bubble you"><span class="who">You</span><span class="od-clamp-2">Give me practice questions on RER</span></article>
+    <article class="bubble empo"><span class="who">Ideas for you</span>What is the test for hydrogen? Tap it to ask.</article>
+    <div class="od-rail chip-rail" role="toolbar" aria-label="Study actions">
+      <button class="chip" aria-pressed="false">Explain</button>
+      <button class="chip" aria-pressed="false">Solve</button>
+      <button class="chip" aria-pressed="true">Practice</button>
+      <button class="chip" aria-pressed="false">Plan</button>
+      <button class="chip" aria-pressed="false">Research</button>
+    </div>
+  </div>
+  <footer class="empo-bottom">
+    <div class="composer"><input id="mbox" value="How can I help you today?" aria-label="Message Empo"/><button class="send" id="msend" aria-label="Send"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 16V4M6 8l4-4 4 4"/></svg></button></div>
+    <nav class="tabbar" aria-label="Primary">
+      <button data-t="home"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 10.5L10 4l7 6.5M5 9.5V16h10V9.5"/></svg>Home</button>
+      <button data-t="chat" aria-current="page"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 3.5c-4 0-7 2.6-7 6 0 2 1.2 3.7 3 4.8L5.5 17l3.2-1.4c.4.1.8.1 1.3.1 4 0 7-2.6 7-6s-3-6.2-7-6.2z"/></svg>Chat</button>
+      <button data-t="generate"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 2l1.8 5.2L17 9l-5.2 1.8L10 16l-1.8-5.2L3 9l5.2-1.8z"/></svg>Generate</button>
+      <button data-t="eval"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 4h12v12H4zM7 8h6M7 11h6"/></svg>Eval</button>
+    </nav>
+  </footer>
+</div>
+<!-- APP CONTENT END -->
+</main>
+<div class="status-bar" aria-hidden="true"><span class="status-time">9:41</span><span class="status-cutout-zone"></span><span class="status-icons"><svg class="connectivity" width="15" height="12" viewBox="0 0 15 12"><path d="M1.5 10.5v-2m4 2v-4.5m4 4.5v-7m4 7v-9" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg><svg class="wifi" width="15" height="12" viewBox="0 0 16 12"><path d="M1.5 4.7a9.2 9.2 0 0 1 13 0M4.2 7.3a5.4 5.4 0 0 1 7.6 0M6.9 10a1.55 1.55 0 0 1 2.2 0" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg><svg class="battery" width="19" height="11" viewBox="0 0 20 11"><rect x=".75" y="1.25" width="16.5" height="8.5" rx="2" fill="none" stroke="currentColor"/><path d="M3.2 3.4h10.4v4.2H3.2z" fill="currentColor"/></svg></span></div>
+<div class="camera-dot" aria-hidden="true"></div>
+<div class="gesture-indicator" aria-hidden="true"></div>
+</section>
+</div>
+<script>
+const mi=document.getElementById('mbox'),ms=document.getElementById('mscroll');
+document.getElementById('msend').addEventListener('click',()=>{const v=mi.value.trim();if(!v||v==='How can I help you today?')return;const d=document.createElement('article');d.className='bubble you';d.innerHTML='<span class="who">You</span>';d.append(document.createTextNode(v));ms.insertBefore(d,ms.querySelector('.chip-rail'));mi.value='';ms.scrollTop=ms.scrollHeight;setTimeout(()=>{const r=document.createElement('article');r.className='bubble empo';r.innerHTML='<span class="who">Empo</span>Answerable from your 2 PDFs with <span class="cite">[Source, p. 3]</span> citations.';ms.insertBefore(r,ms.querySelector('.chip-rail'));ms.scrollTop=ms.scrollHeight;},600);});
+mi.addEventListener('focus',()=>{if(mi.value==='How can I help you today?')mi.select();});
+mi.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();document.getElementById('msend').click();}});
+document.querySelectorAll('.chip').forEach(c=>c.addEventListener('click',()=>{document.querySelectorAll('.chip').forEach(x=>x.setAttribute('aria-pressed','false'));c.setAttribute('aria-pressed','true');mi.value=c.textContent.trim()+': ';mi.focus();}));
+document.querySelectorAll('.tabbar button').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.tabbar button').forEach(x=>x.removeAttribute('aria-current'));b.setAttribute('aria-current','page');}));
+document.getElementById('srcBtn').addEventListener('click',()=>{const r=document.createElement('article');r.className='bubble empo';r.innerHTML='<span class="who">Sources</span>2 PDFs: Summary-Notes-9700-unit-1 (p. 3 cited) + 1 more. Add PDF from the web version.';ms.insertBefore(r,ms.querySelector('.chip-rail'));ms.scrollTop=ms.scrollHeight;});
+</script>
+</body>
+</html>
