@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 2,
+  "fileName": "index.html",
+  "currentVersionId": "00df3f01-16f8-41ae-93de-5b307178d71b",
+  "entries": [
+    {
+      "id": "cc48631e-9176-475c-b6e0-7288148b1b17",
+      "fileName": "index.html",
+      "version": 1,
+      "label": "Version 1",
+      "createdAt": 1793689940819,
+      "source": "ai",
+      "prompt": "retry",
+      "size": 23011,
+      "mime": "text/html; charset=utf-8",
+      "kind": "html",
+      "contentPath": "0001-cc48631e-9176-475c-b6e0-7288148b1b17.html",
+      "promptSource": "message",
+      "contentDigest": "27fd160e68bb7f555bbe414438a81f18ca109c175e5f556c1c1dee358e2f141d"
+    },
+    {
+      "id": "00df3f01-16f8-41ae-93de-5b307178d71b",
+      "fileName": "index.html",
+      "version": 2,
+      "label": "Version 2",
+      "createdAt": 1793690241358,
+      "source": "ai",
+      "prompt": "perfection just use the Anthropic bold serif font not this one",
+      "size": 23094,
+      "mime": "text/html; charset=utf-8",
+      "kind": "html",
+      "contentPath": "0002-00df3f01-16f8-41ae-93de-5b307178d71b.html",
+      "contentDigest": "f941591163c2175cfec309af02332da9ecbd5e014419c8f9fd6c2e309a77051b",
+      "promptSource": "message"
+    }
+  ]
+}

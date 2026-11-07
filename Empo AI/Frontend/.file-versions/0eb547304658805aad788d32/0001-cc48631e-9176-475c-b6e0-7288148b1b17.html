@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Empo by Empirica — Study Chat</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap" rel="stylesheet">
+<style>
+/* OD-LAYOUT-PRIMITIVES v1 — structure only */
+@layer od-layout {
+  [hidden]:not([hidden="until-found" i]) { display: none !important; }
+  dialog:not([open]) { display: none !important; }
+  :where(.od-stack,.od-row,.od-row-top,.od-cluster,.od-grid,.od-field,.od-stat,.od-cell,.od-tile) > :where(*) { min-width: 0; }
+  .od-stack   { display: flex; flex-direction: column; gap: var(--od-gap, 8px); }
+  .od-row     { display: flex; align-items: center; gap: var(--od-gap, 8px); }
+  .od-row-top { display: flex; align-items: flex-start; gap: var(--od-gap, 8px); }
+  .od-cluster { display: flex; flex-wrap: wrap; align-items: center; gap: var(--od-gap, 8px); }
+  .od-fill    { flex: 1 1 0; min-width: 0; }
+  .od-fixed   { flex: none; }
+  .od-grid    { display: grid; gap: var(--od-gap, 12px); grid-template-columns: repeat(var(--od-cols, 3), minmax(0, 1fr)); }
+  .od-stat, .od-field, .od-cell { display: grid; gap: var(--od-gap, 2px); }
+  :where(.od-stat,.od-field,.od-cell) > :where(*) { display: block; }
+  .od-media { display: block; width: 100%; height: auto; aspect-ratio: var(--od-ratio, auto); }
+  .od-media-cover { object-fit: cover; }
+  .od-icon { display: inline-block; inline-size: var(--od-icon-size, 1em); block-size: var(--od-icon-size, 1em); flex: none; }
+  .od-truncate { display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .od-clamp-2, .od-clamp-3 { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  .od-clamp-2 { -webkit-line-clamp: 2; }
+  .od-nowrap  { white-space: nowrap; }
+  .od-screen { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; }
+  .od-scroll { overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
+  .od-rail { display: flex; gap: var(--od-gap, 8px); overflow-x: auto; scrollbar-width: none; padding-inline: var(--od-rail-pad, 16px); }
+  .od-rail::-webkit-scrollbar { display: none; }
+  :where(.od-rail) > :where(*) { flex: none; }
+  .od-spacer { flex: none; visibility: hidden; pointer-events: none; }
+}
+/* /OD-LAYOUT-PRIMITIVES v1 */
+:root{
+  --bg:#FAF9F5; --panel:#FFFFFF; --side:#F4F0E9; --line:#E8E1D5;
+  --text:#2B2620; --muted:#8A847B; --faint:#B7B0A5;
+  --cocoa:#7A3B2E; --cocoa-deep:#5A2F28; --peach:#F6E9E2; --peach-line:#EBD5C9;
+  --body-accent:#B8604E; --glow:#F3B58F;
+  --chip:#F1ECE3; --focus:#7A3B2E;
+  --radius:16px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{font-family:'Nunito',system-ui,sans-serif;background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+input,textarea{font:inherit}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:8px}
+.app{display:grid;grid-template-columns:300px minmax(0,1fr);min-height:100dvh}
+/* sidebar */
+.side{background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.side-top{padding:14px 12px 8px;display:flex;align-items:center;gap:8px}
+.ws{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:12px;width:100%;text-align:left}
+.ws:hover{background:#ECE6D9}
+.ws-name{font-weight:800;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ws-sub{font-size:12px;color:var(--muted);font-weight:700}
+.brandmark{width:32px;height:32px;border-radius:10px;background:var(--peach);border:1px solid var(--peach-line);display:grid;place-items:center;flex:none}
+.iconbtn{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;color:var(--muted)}
+.iconbtn:hover{background:#ECE6D9;color:var(--text)}
+.od-icon{--od-icon-size:18px}
+.snav{padding:4px 12px;display:grid;gap:2px}
+.snav button{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:12px;font-weight:700;font-size:14px;color:#4A443B;width:100%;text-align:left}
+.snav button:hover{background:#ECE6D9}
+.snav button[aria-current="page"]{background:#fff;border:1px solid var(--line);color:var(--text)}
+.slabel{padding:16px 22px 6px;font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.convo{margin:0 12px;padding:9px 10px;border-radius:12px;font-size:13px;font-weight:700;color:#4A443B;display:grid;gap:2px;text-align:left;width:calc(100% - 24px)}
+.convo:hover{background:#ECE6D9}
+.convo.active{background:#fff;border:1px solid var(--line)}
+.convo small{color:var(--muted);font-weight:600}
+.side-foot{margin-top:auto;padding:12px;display:grid;gap:8px;border-top:1px solid var(--line)}
+.sources{padding:2px 10px 6px;font-size:13px;font-weight:700;color:#4A443B}
+.pillbtn{display:flex;align-items:center;justify-content:center;gap:8px;padding:11px;border-radius:999px;background:#fff;border:1px solid var(--line);font-weight:800;font-size:14px}
+.pillbtn:hover{border-color:var(--cocoa)}
+.pillbtn.primary{background:var(--cocoa);border-color:var(--cocoa);color:#fff}
+/* main */
+.main{display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-height:100dvh;min-width:0}
+.topbar{display:flex;align-items:center;gap:10px;padding:12px 20px;border-bottom:1px solid var(--line);background:rgba(250,249,245,.9)}
+.crumb{font-weight:800;font-size:14px}
+.crumb span{color:var(--muted);font-weight:700}
+.top-actions{margin-left:auto;display:flex;gap:4px}
+.workspace{max-width:1060px;width:100%;margin:0 auto;padding:0 24px;min-height:0;display:flex;flex-direction:column}
+.greet{display:flex;align-items:center;justify-content:center;gap:14px;padding:9vh 0 26px;text-align:center}
+.greet h1{margin:0;font-size:clamp(34px,4.4vw,52px);font-weight:800;letter-spacing:-.02em}
+.greet .empo{width:56px;height:56px;flex:none}
+.thread{display:grid;gap:18px;padding:26px 0 10px;max-width:860px;width:100%;margin:0 auto}
+.msg{display:grid;gap:6px;font-size:15px;line-height:1.6}
+.msg .who{font-weight:800;font-size:13px}
+.msg.empo .who{color:#3E7A3A}
+.msg.you .who{color:#2F6FED}
+.cite{color:#2F6FED;font-weight:700}
+.tokens{font-size:13px;color:var(--muted);font-weight:600}
+.note{font-size:14px;color:#4A443B;background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 14px}
+.composer-wrap{padding:10px 0 0;max-width:860px;width:100%;margin:0 auto}
+.composer{background:#fff;border:1px solid #D9D1C2;border-radius:20px;box-shadow:0 10px 30px rgba(60,45,30,.07)}
+.composer textarea{width:100%;border:0;background:transparent;resize:none;padding:18px 20px 6px;min-height:64px;font-size:16px;font-weight:600;color:var(--text)}
+.composer textarea::placeholder{color:var(--faint)}
+.composer textarea:focus{outline:none}
+.composer-row{display:flex;align-items:center;gap:6px;padding:8px 12px 12px}
+.composer-meta{display:flex;align-items:center;gap:6px;padding:9px 16px;border-top:1px solid var(--line);font-size:13px;font-weight:700;color:var(--muted);flex-wrap:wrap}
+.composer-meta button{font-weight:800;color:#5B554B;padding:6px 8px;border-radius:8px}
+.composer-meta button:hover{background:var(--chip)}
+.send{width:40px;height:40px;border-radius:50%;border:1px solid #D9D1C2;display:grid;place-items:center;margin-left:auto;color:var(--text)}
+.send:hover{background:var(--cocoa);border-color:var(--cocoa);color:#fff}
+.actions{display:flex;justify-content:center;gap:26px;padding:14px 0 4px;flex-wrap:wrap}
+.actions button{display:flex;align-items:center;gap:7px;font-weight:700;font-size:14px;color:#5B554B;padding:8px 6px;border-radius:10px}
+.actions button:hover{color:var(--cocoa)}
+.actions button[aria-pressed="true"]{color:var(--cocoa);background:var(--peach)}
+.ideas{display:flex;align-items:center;justify-content:center;gap:8px;font-size:14px;color:var(--muted);padding:8px 0 18px;font-weight:600}
+.ideas b{color:var(--text)}
+.statusbar{border-top:1px solid var(--line);background:#fff;font-size:12.5px;color:var(--muted);font-weight:600}
+.statusbar-inner{max-width:1060px;margin:0 auto;padding:8px 24px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+dialog{border:1px solid var(--line);border-radius:16px;padding:0;max-width:420px;width:calc(100% - 32px)}
+dialog::backdrop{background:rgba(43,38,32,.35)}
+.sheet{padding:20px}
+.sheet h2{margin:0 0 6px;font-size:18px}
+.sheet p{margin:0 0 12px;color:var(--muted);font-size:14px;font-weight:600}
+.sheet label{display:grid;gap:6px;font-size:13px;font-weight:800;margin:10px 0}
+.sheet input{border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+@media (max-width:900px){
+  .app{grid-template-columns:1fr}
+  .side{display:none}
+  .workspace{padding:0 16px}
+  .actions{gap:12px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side" aria-label="Empo workspace">
+    <div class="side-top">
+      <span class="brandmark" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 240 270" role="img"><polygon points="120,42 196,86 196,174 120,218 44,174 44,86" fill="#B8604E" stroke="#8E4636" stroke-width="18" stroke-linejoin="round"/><rect x="72" y="92" width="96" height="76" rx="30" fill="#FBF1EA"/><ellipse cx="100" cy="124" rx="7" ry="10" fill="#5A2F28"/><ellipse cx="140" cy="124" rx="7" ry="10" fill="#5A2F28"/><path d="M108 144 Q120 155 132 144" fill="none" stroke="#5A2F28" stroke-width="6" stroke-linecap="round"/><path d="M120 -16 Q123 6 144 10 Q123 14 120 36 Q117 14 96 10 Q117 6 120 -16Z" fill="#F3B58F"/></svg>
+      </span>
+      <button class="ws od-fill" id="wsBtn" aria-haspopup="true">
+        <span class="od-fill"><span class="ws-name od-truncate">General workspace</span><span class="ws-sub">Empo · by Empirica</span></span>
+        <svg class="od-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 6l4 4 4-4"/></svg>
+      </button>
+      <button class="iconbtn" aria-label="Search"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="9" cy="9" r="5.5"/><path d="M13.5 13.5L17 17"/></svg></button>
+    </div>
+    <nav class="snav" aria-label="Primary">
+      <button data-view="home"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 10.5L10 4l7 6.5M5 9.5V16h10V9.5"/></svg>Home</button>
+      <button data-view="chat" aria-current="page"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 3.5c-4 0-7 2.6-7 6 0 2 1.2 3.7 3 4.8L5.5 17l3.2-1.4c.4.1.8.1 1.3.1 4 0 7-2.6 7-6s-3-6.2-7-6.2z"/></svg>Chat</button>
+      <button data-view="generate"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 2l1.8 5.2L17 9l-5.2 1.8L10 16l-1.8-5.2L3 9l5.2-1.8z"/></svg>Generate</button>
+      <button data-view="eval"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 4h12v12H4zM7 8h6M7 11h6M7 14h4"/></svg>Eval</button>
+    </nav>
+    <div class="slabel">Conversations · 1</div>
+    <button class="convo active" data-view="chat"><span class="od-truncate">Give me practice questions on RER</span><small>Today · 6 minutes ago</small></button>
+    <button class="convo" data-view="chat"><span class="od-truncate">Fourier transform — derivations</span><small>Today · archived draft</small></button>
+    <div class="side-foot">
+      <div class="sources">Sources: 2 PDFs</div>
+      <button class="pillbtn primary" id="newChatBtn"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 5H5v10h9v-7M12 3h4v4M16 3l-7 7"/></svg>New conversation</button>
+      <button class="pillbtn" id="addPdfBtn"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 3v10M6 7l4-4 4 4M4 15h12v2H4z"/></svg>Add PDF</button>
+    </div>
+  </aside>
+  <main class="main">
+    <div class="topbar">
+      <span class="crumb">Chat <span>/</span> <span id="crumbTitle">Give me practice questions on chapter 1 97…</span></span>
+      <span class="top-actions">
+        <button class="iconbtn" aria-label="Tune"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 7h12M4 10.5h12M4 14h12M7 5v4M13 8.5v4M9 12v4"/></svg></button>
+        <button class="iconbtn" aria-label="Edit"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13 4l3 3L7 16H4v-3z"/></svg></button>
+        <button class="iconbtn" aria-label="Layout"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M12 4v12"/></svg></button>
+      </span>
+    </div>
+    <div class="workspace od-scroll" id="scroll">
+      <section class="greet" id="greet">
+        <svg class="empo" viewBox="0 0 240 270" aria-hidden="true"><polygon points="120,42 196,86 196,174 120,218 44,174 44,86" fill="#B8604E" stroke="#8E4636" stroke-width="18" stroke-linejoin="round"/><rect x="72" y="92" width="96" height="76" rx="30" fill="#fff" stroke="#8E4636" stroke-opacity=".3" stroke-width="4"/><ellipse cx="100" cy="124" rx="8" ry="11" fill="#5A2F28"/><ellipse cx="140" cy="124" rx="8" ry="11" fill="#5A2F28"/><path d="M108 144 Q120 155 132 144" fill="none" stroke="#5A2F28" stroke-width="5" stroke-linecap="round"/><path d="M120 -16 Q123 6 144 10 Q123 14 120 36 Q117 14 96 10 Q117 6 120 -16Z" fill="#B8604E"/></svg>
+        <h1 id="helloTitle">Good evening.</h1>
+      </section>
+      <div class="thread" id="thread" aria-live="polite">
+        <article class="msg empo"><span class="who">Empo:</span><span>The answer is not in the syllabus material. No citations.</span><span class="tokens">Tokens: <b>1308</b> in / <b>79</b> out</span></article>
+        <article class="msg you"><span class="who">You:</span><span>Give me practice questions on RER</span></article>
+        <article class="msg empo"><span class="who">Empo:</span><span>Here are a few practice questions on the RER, all answerable from your notes:</span>
+          <span><b>Q1. Describe the structure of the rough endoplasmic reticulum.</b><br>A: A series of flattened sacs enclosed by a membrane, with ribosomes on the surface <span class="cite">[Source Summary-Notes-9700-unit-1, p. 3]</span>.</span>
+          <span><b>Q2. State the function of the RER.</b><br>A: It folds and processes proteins made on the ribosomes <span class="cite">[Source Summary-Notes-9700-unit-1, p. 3]</span>.</span>
+          <span><b>Q3. The RER has ribosomes on its surface — what is the function of those ribosomes?</b><br>A: They are the site of protein synthesis <span class="cite">[Source Summary-Notes-9700-unit-1, p. 3]</span>.</span>
+          <span class="note">Note: your material only covers RER structure and function at this level, so these questions stay within that.</span>
+          <span><b>Citations</b><br>Source Summary-Notes-<b>9700</b>-unit-<b>1</b>, p. <b>3</b></span>
+          <span class="tokens">Tokens: <b>1160</b> in / <b>877</b> out</span>
+        </article>
+      </div>
+      <div class="composer-wrap">
+        <div class="composer">
+          <label for="box" class="od-icon" hidden>Message Empo</label>
+          <textarea id="box" rows="2" placeholder="How can I help you today?">How can I help you today?</textarea>
+          <div class="composer-row">
+            <button class="iconbtn" aria-label="Attach"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 4v12M4 10h12"/></svg></button>
+            <span style="flex:1"></span>
+            <button class="iconbtn" aria-label="Quick"><svg class="od-icon" viewBox="0 0 20 20" fill="currentColor"><path d="M11 2L4 11h5l-1 7 8-10h-5z"/></svg></button>
+            <button class="iconbtn" aria-label="Voice"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="2.5" width="6" height="10" rx="3"/><path d="M5 10a5 5 0 0010 0M10 15v3"/></svg></button>
+            <button class="send" id="sendBtn" aria-label="Send"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 16V4M6 8l4-4 4 4"/></svg></button>
+          </div>
+          <div class="composer-meta"><button>Mode ▾</button><span aria-hidden="true">·</span><span>Explain-ready</span><span style="flex:1"></span><span>Partners ▾</span><span>·</span><span>Preferences · Default ▾</span></div>
+        </div>
+        <div class="actions" role="toolbar" aria-label="Study actions">
+          <button data-act="Explain" aria-pressed="false"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 2.5a5.5 5.5 0 00-3 10c.7.5 1 1.2 1 2h4c0-.8.3-1.5 1-2a5.5 5.5 0 00-3-10zM8.5 17h3"/></svg>Explain</button>
+          <button data-act="Solve" aria-pressed="false"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 5l4 4L3 13M8 5l4 4-4 4M13 16h4"/></svg>Solve</button>
+          <button data-act="Practice" aria-pressed="true"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 6h4M4 10h7M4 14h9M15 5l3 3-3 3"/></svg>Practice</button>
+          <button data-act="Plan" aria-pressed="false"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 3.5S6 6 5 8.5V15l5 2 5-2V8.5C14 6 10 3.5 10 3.5zM9 9h4M10 7v4"/></svg>Plan</button>
+          <button data-act="Research" aria-pressed="false"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="9" cy="9" r="5.5"/><path d="M13.5 13.5L17 17M7 9h4M9 7v4"/></svg>Research</button>
+        </div>
+        <div class="ideas"><span>Ideas for you</span><b id="ideaText">How does sampling change a spectrum?</b><button class="iconbtn" id="ideaBtn" aria-label="New idea" style="width:28px;height:28px"><svg class="od-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 4h3v3H4zM13 13h3v3h-3zM7 5.5h7.5M14.5 12.5H7M16 7A8 8 0 004 7"/></svg></button></div>
+      </div>
+    </div>
+    <footer class="statusbar"><div class="statusbar-inner"><span>model: deepseek-v4.1-flash</span><span>|</span><span>level: any</span><span>|</span><span>fallback: off</span><span>|</span><span>offline: off</span><span>|</span><span>messages: 32/50</span><span style="flex:1"></span><span>Empo · Your study pal, by Empirica</span></div></footer>
+  </main>
+</div>
+<dialog id="pdfDialog"><form method="dialog" class="sheet"><h2>Add PDF</h2><p>Add a syllabus PDF to Sources. Empo only answers from your files.</p><label>File name<input id="pdfName" value="Summary-Notes-9700-unit-2.pdf"/></label><div class="od-row" style="margin-top:12px"><button class="pillbtn od-fill" value="cancel">Cancel</button><button class="pillbtn primary od-fill" id="pdfAdd" value="default">Add source</button></div></form></dialog>
+<script>
+const box=document.getElementById('box'),thread=document.getElementById('thread'),scroll=document.getElementById('scroll'),send=document.getElementById('sendBtn');
+const ideas=['How does sampling change a spectrum?','What is the test for hydrogen?','Explain RER vs SER in one table','Give me 5 flashcards on chapter 1'];
+let ii=0;const ideaText=document.getElementById('ideaText');
+document.getElementById('ideaBtn').addEventListener('click',()=>{ii=(ii+1)%ideas.length;ideaText.textContent=ideas[ii];});
+ideaText.parentElement.style.cursor='pointer';ideaText.parentElement.addEventListener('click',e=>{if(e.target.closest('button'))return;box.value=ideaText.textContent;box.focus();});
+document.querySelectorAll('.actions button').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.actions button').forEach(x=>x.setAttribute('aria-pressed','false'));b.setAttribute('aria-pressed','true');box.value=b.dataset.act+': ';box.focus();}));
+function addMsg(who,text,cls){const a=document.createElement('article');a.className='msg '+cls;const w=document.createElement('span');w.className='who';w.textContent=who+':';const s=document.createElement('span');s.textContent=text;a.append(w,s);thread.append(a);scroll.scrollTop=scroll.scrollHeight;return a;}
+send.addEventListener('click',()=>{const v=box.value.trim();if(!v||v==='How can I help you today?')return;addMsg('You',v,'you');box.value='';const t=document.createElement('article');t.className='msg empo';t.innerHTML='<span class="who">Empo:</span><span>Working from your 2 PDFs…</span>';thread.append(t);scroll.scrollTop=scroll.scrollHeight;setTimeout(()=>{t.querySelector('span:last-child').innerHTML='This is a demo reply. Connect your syllabus and Empo will answer with <b>[Source …, p. N]</b> citations and token counts.';scroll.scrollTop=scroll.scrollHeight;},700);});
+box.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send.click();}});
+box.addEventListener('focus',()=>{if(box.value==='How can I help you today?')box.select();});
+document.getElementById('newChatBtn').addEventListener('click',()=>{thread.innerHTML='';document.getElementById('crumbTitle').textContent='New chat';document.getElementById('helloTitle').textContent='Good evening.';box.value='How can I help you today?';box.focus();});
+const dlg=document.getElementById('pdfDialog');
+document.getElementById('addPdfBtn').addEventListener('click',()=>dlg.showModal());
+document.getElementById('pdfAdd').addEventListener('click',()=>{const n=document.getElementById('pdfName').value.trim()||'New-notes.pdf';document.querySelector('.sources').textContent='Sources: 3 PDFs';addMsg('Empo','Added '+n+' to Sources. I can now cite it.', 'empo');});
+document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.snav button').forEach(x=>x.removeAttribute('aria-current'));const m=document.querySelector('.snav button[data-view="'+b.dataset.view+'"]');if(m)m.setAttribute('aria-current','page');if(b.dataset.view==='home'){document.getElementById('crumbTitle').textContent='Home';}if(b.dataset.view==='generate'){addMsg('Empo','Generate is ready: pick Practice, then I will draft questions from your PDFs with citations.','empo');}if(b.dataset.view==='eval'){addMsg('Empo','Eval checks your answer against [Source Summary-Notes-9700-unit-1, p. 3] and shows what is missing.','empo');}}));
+const h=new Date().getHours();document.getElementById('helloTitle').textContent=h<12?'Good morning.':h<18?'Good afternoon.':'Good evening.';
+</script>
+</body>
+</html>

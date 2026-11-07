@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 2,
+  "fileName": "app.html",
+  "currentVersionId": "c8e493e7-8ffc-45bc-8057-57ea1b522392",
+  "entries": [
+    {
+      "id": "f76503a0-791f-481b-bc7e-9310a9892f45",
+      "fileName": "app.html",
+      "version": 1,
+      "label": "Version 1",
+      "createdAt": 1793689940820,
+      "source": "ai",
+      "prompt": "retry",
+      "size": 16169,
+      "mime": "text/html; charset=utf-8",
+      "kind": "html",
+      "contentPath": "0001-f76503a0-791f-481b-bc7e-9310a9892f45.html",
+      "promptSource": "message",
+      "contentDigest": "b76e77b487660731c3336ab9c4f81ed30c04fa56e3b57d8813f6e724c97ccce5"
+    },
+    {
+      "id": "c8e493e7-8ffc-45bc-8057-57ea1b522392",
+      "fileName": "app.html",
+      "version": 2,
+      "label": "Version 2",
+      "createdAt": 1793690241358,
+      "source": "ai",
+      "prompt": "perfection just use the Anthropic bold serif font not this one",
+      "size": 16267,
+      "mime": "text/html; charset=utf-8",
+      "kind": "html",
+      "contentPath": "0002-c8e493e7-8ffc-45bc-8057-57ea1b522392.html",
+      "contentDigest": "ea4a63e888f41f2f6701a9929d361422831b46daaf88c32cd187b46315fe542f",
+      "promptSource": "message"
+    }
+  ]
+}
