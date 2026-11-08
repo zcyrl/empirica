@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — 2026-11-08
+
+### Security
+
+- Fixed a post-login open redirect via `?from=` (`//`, `/\`, `..//`, `javascript:` and encoded variants are now rejected by resolving against the current origin).
+- Recorded Terms/Privacy acceptance (`terms_accepted_at`, `terms_version`) on login, signup, password reset and magic-link verification; added the migration and `npm run db:migrate:terms`.
+- Blocked banned accounts from obtaining sessions through magic links or password resets, and added missing ban checks to profile, change-password, delete-account and export-data.
+- Hardened login rate limiting with a per-email+IP bucket and a higher per-email ceiling, and added a per-IP cap to `verify-code`.
+- Made the D1 rate limiter atomic (single UPSERT with `RETURNING`) and capped its counter.
+- Strengthened the CSRF origin check with `Sec-Fetch-Site` and returned JSON 404s for malformed `/api//…` paths.
+- Added `X-Permitted-Cross-Domain-Policies`, expanded `Permissions-Policy`, changed the canonical redirect to `308`, and stopped reset tokens lingering in browser history.
+- Added `robots.txt`, `sitemap.xml` and `/.well-known/security.txt`.
+- Added an optional `PASSWORD_ITERATIONS` setting (50k–600k) with transparent rehash on login.
+
 ## 1.4.0 — 2026-10-31
 
 ### Security
