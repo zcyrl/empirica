@@ -4,6 +4,7 @@ import { X, Eye, EyeOff, Loader2, Mail, Check, ShieldCheck, Send } from 'lucide-
 import { useAuthStore } from '../store/authStore'
 import { useToastStore } from '../store/toastStore'
 import { cn } from '../lib/cn'
+import { safeRedirectPath } from '../lib/safeRedirect'
 import Turnstile from './Turnstile'
 
 export type AuthMode = 'login' | 'signup' | 'forgot' | 'reset'
@@ -203,19 +204,13 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
         const data = await res.json()
         if (!res.ok) throw new Error(data.error || 'Password reset failed.')
 
-        // If returned token/user, update store
-        if (data.token) {
-          localStorage.setItem('empirica_token', data.token)
-        }
-        if (data.user) {
-          localStorage.setItem('empirica_user', JSON.stringify(data.user))
-        }
-
         // Initialize store so the user is marked authed
         await useAuthStore.getState().init()
 
         push('Password reset successfully! Welcome back to Empirica 🎉')
-        navigate('/dashboard')
+        // Replace the history entry so the reset token is no longer reachable
+        // via the Back button or browser history.
+        navigate('/dashboard', { replace: true })
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Password reset failed.'
         setError(msg)
@@ -281,12 +276,8 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
         push('Welcome back to Empirica!')
       }
 
-      const rawRedirect = searchParams.get('from') || '/dashboard'
-      // Allow only internal paths to prevent open-redirect phishing.
-      const redirect =
-        rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') && !rawRedirect.includes(':')
-          ? rawRedirect
-          : '/dashboard'
+      // Allow only same-origin paths to prevent open-redirect phishing.
+      const redirect = safeRedirectPath(searchParams.get('from'), window.location.origin)
       navigate(redirect)
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Authentication failed.'
@@ -569,6 +560,21 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
           </div>
         )}
 
+        {/* Terms notice in login mode */}
+        {mode === 'login' && (
+          <p className="text-center text-[11px] text-muted/60">
+            By continuing you agree to the{' '}
+            <a href="/terms/" target="_blank" rel="noopener" className="underline hover:text-text">
+              Terms
+            </a>{' '}
+            and{' '}
+            <a href="/privacy/" target="_blank" rel="noopener" className="underline hover:text-text">
+              Privacy Policy
+            </a>
+            .
+          </p>
+        )}
+
         {/* Primary Action Button */}
         <div className="pt-2">
           <button
@@ -697,18 +703,20 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
           </>
         )}
 
-        {/* Terms footer */}
-        <p className="text-center text-[11px] text-muted/60 pt-1">
-          By continuing you agree to the{' '}
-          <a href="/terms/" target="_blank" rel="noopener" className="underline hover:text-text">
-            Terms
-          </a>{' '}
-          and{' '}
-          <a href="/privacy/" target="_blank" rel="noopener" className="underline hover:text-text">
-            Privacy Policy
-          </a>
-          .
-        </p>
+        {/* Terms footer (login shows this notice above the submit button) */}
+        {mode !== 'login' && (
+          <p className="text-center text-[11px] text-muted/60 pt-1">
+            By continuing you agree to the{' '}
+            <a href="/terms/" target="_blank" rel="noopener" className="underline hover:text-text">
+              Terms
+            </a>{' '}
+            and{' '}
+            <a href="/privacy/" target="_blank" rel="noopener" className="underline hover:text-text">
+              Privacy Policy
+            </a>
+            .
+          </p>
+        )}
       </form>
     </div>
   )
