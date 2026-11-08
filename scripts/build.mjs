@@ -15,7 +15,17 @@ rmSync(dist, { recursive: true, force: true })
 mkdirSync(dist, { recursive: true })
 
 // 1. Landing page (static) + security headers
-for (const item of ['index.html', 'css', 'js', 'img', 'terms', 'privacy']) {
+for (const item of [
+  'index.html',
+  'css',
+  'js',
+  'img',
+  'terms',
+  'privacy',
+  'robots.txt',
+  'sitemap.xml',
+  '.well-known',
+]) {
   cpSync(join(root, item), join(dist, item), { recursive: true })
 }
 writeFileSync(
@@ -23,9 +33,10 @@ writeFileSync(
   `/*
   X-Content-Type-Options: nosniff
   X-Frame-Options: SAMEORIGIN
+  X-Permitted-Cross-Domain-Policies: none
   Referrer-Policy: strict-origin-when-cross-origin
   Strict-Transport-Security: max-age=31536000; includeSubDomains
-  Permissions-Policy: camera=(self), microphone=(self), display-capture=(self), autoplay=(self), fullscreen=(self), geolocation=()
+  Permissions-Policy: camera=(self), microphone=(self), display-capture=(self), autoplay=(self), fullscreen=(self), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()
   Content-Security-Policy: default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' data: https://challenges.cloudflare.com https://*.livekit.cloud wss://*.livekit.cloud; frame-src https://challenges.cloudflare.com https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'; upgrade-insecure-requests
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Resource-Policy: same-origin
@@ -47,6 +58,12 @@ writeFileSync(
   Cache-Control: public, max-age=0, must-revalidate
 /app/
   Cache-Control: public, max-age=0, must-revalidate
+
+# The signed-in app and API have no business in search results.
+/app/*
+  X-Robots-Tag: noindex, nofollow
+/api/*
+  X-Robots-Tag: noindex
 `,
 )
 
