@@ -1,0 +1,7 @@
+Contact: mailto:contact@empirica-igcse.com
+Expires: 2027-11-08T00:00:00Z
+Preferred-Languages: en
+Canonical: https://empirica.pages.dev/.well-known/security.txt
+
+# Please report suspected vulnerabilities privately. Include reproduction
+# steps and give us a reasonable window to fix the issue before disclosure.
