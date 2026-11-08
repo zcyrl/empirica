@@ -28,6 +28,9 @@ export interface Env {
   CANONICAL_HOST?: string
   /* "1" pauses signup, teacher requests and feedback with a 503 */
   LOCKDOWN?: string
+  /* Optional PBKDF2 work factor override (50000–600000). Raise only after
+     load-testing the Workers CPU budget. */
+  PASSWORD_ITERATIONS?: string
   /* LiveKit (set with `wrangler secret put LIVEKIT_API_KEY`, etc.) */
   LIVEKIT_URL?: string
   LIVEKIT_API_KEY?: string
@@ -117,9 +120,14 @@ const HINT_COOKIE = 'empr_hint'
 const SESSION_TTL = 60 * 60 * 24 * 7 // 7 days, sliding
 const PBKDF2_LEGACY_ITERATIONS = 25_000
 /** Default for new hashes. 50k SHA-256 keeps logins inside the Workers free-plan
- *  CPU budget (100k measured ~144ms in Node and risks CPU-exceeded). Versioned
- *  format allows changing this safely. */
+ *  CPU budget (100k measured ~144ms in Node and risks CPU-exceeded). Operators
+ *  on a larger CPU budget can raise this via PASSWORD_ITERATIONS; the versioned
+ *  hash format rehashes transparently on the next successful login. */
 const PBKDF2_DEFAULT_ITERATIONS = 50_000
+const PBKDF2_MIN_ITERATIONS = 50_000
+const PBKDF2_MAX_ITERATIONS = 600_000
+/** Version of /terms/ that is accepted by continuing to use the service. */
+const TERMS_VERSION = '2026-10-31'
 const BAN_RETENTION_DAYS = 90
 const BAN_RETENTION_MS = BAN_RETENTION_DAYS * 24 * 60 * 60 * 1000
 const ANONYMOUS_RETENTION_DAYS = 7
@@ -131,11 +139,38 @@ const encoder = new TextEncoder()
 const DEFAULT_ADMIN_EMAIL = 'contact@empirica-igcse.com'
 const getAdminEmail = (env: Env) => (env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).trim().toLowerCase()
 
+/** PBKDF2 work factor, clamped to a safe range. */
+function passwordIterations(env: Env): number {
+  const configured = Number(env.PASSWORD_ITERATIONS)
+  if (!Number.isFinite(configured)) return PBKDF2_DEFAULT_ITERATIONS
+  return Math.min(PBKDF2_MAX_ITERATIONS, Math.max(PBKDF2_MIN_ITERATIONS, Math.floor(configured)))
+}
+
+/**
+ * Record the user's acceptance of the current Terms/Privacy version.
+ * Best-effort: a missing migration or transient D1 error must never block
+ * authentication. The timestamp is only rewritten when the version changes.
+ */
+async function recordTermsAcceptance(env: Env, userId: string): Promise<void> {
+  try {
+    await env.DB.prepare(
+      `UPDATE users
+       SET terms_accepted_at = ?1, terms_version = ?2
+       WHERE id = ?3 AND (terms_version IS NULL OR terms_version <> ?2)`,
+    )
+      .bind(Date.now(), TERMS_VERSION, userId)
+      .run()
+  } catch (err) {
+    console.error('Could not record terms acceptance:', err)
+  }
+}
+
 const SECURITY_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
   'X-Frame-Options': 'SAMEORIGIN',
+  'X-Permitted-Cross-Domain-Policies': 'none',
   // API returns JSON only: lock down framing / plugins if a browser renders it.
   'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
   'Cross-Origin-Resource-Policy': 'same-origin',
@@ -232,12 +267,19 @@ const isPrivateRequest = (request: Request) =>
 function sameOrigin(request: Request): boolean {
   if (isPrivateRequest(request)) return true
   const origin = request.headers.get('Origin')
-  if (!origin) return true
-  try {
-    return new URL(origin).host === new URL(request.url).host
-  } catch {
-    return false
+  if (origin) {
+    try {
+      return new URL(origin).host === new URL(request.url).host
+    } catch {
+      return false
+    }
   }
+  // Browsers send Sec-Fetch-Site on modern cross-site requests even when they
+  // omit Origin (e.g. some form/navigation cases). Reject anything that is not
+  // same-origin or a direct user navigation; non-browser clients send neither.
+  const fetchSite = request.headers.get('Sec-Fetch-Site')
+  if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') return false
+  return true
 }
 
 const clean = (s: unknown, max = 120) =>
@@ -714,6 +756,8 @@ interface UserRow {
   banned_at: number | null
   is_anonymous: number
   email_verified: number
+  terms_accepted_at: number | null
+  terms_version: string | null
   created_at: number
   last_active: number | null
 }
@@ -1014,6 +1058,11 @@ async function handleSendVerificationCode(request: Request, env: Env): Promise<R
 }
 
 async function handleVerifyCode(request: Request, env: Env): Promise<Response> {
+  // Cap cross-email guessing; per-code attempts are separately limited to 5.
+  if (!(await checkRate(env, `verify:check:ip:${clientIp(request)}`, 20, 15 * 60 * 1000))) {
+    return json({ error: 'Too many verification attempts. Please try again later.' }, 429)
+  }
+
   const body = await readJson<{ email?: string; code?: string }>(request, 4_000)
   const email = clean(body.email, 254).toLowerCase()
   const code = typeof body.code === 'string' ? body.code.replace(/\D/g, '').slice(0, 6) : ''
@@ -1036,7 +1085,8 @@ async function handleVerifyCode(request: Request, env: Env): Promise<Response> {
       attempts: number
       expires_at: number
     }>()
-  if (!row) return json({ error: 'No verification code was sent to this email. Please send a new code.' }, 400)
+  // Generic message: do not reveal whether a pending code exists for an email.
+  if (!row) return json({ error: 'Invalid or expired code. Please send a new code.' }, 400)
   if (row.verified === 1 && row.verification_token) {
     return json({ error: 'This email is already verified. Please continue creating your account.' }, 400)
   }
@@ -1147,7 +1197,7 @@ async function handleSignup(request: Request, env: Env): Promise<Response> {
   }
 
   const id = crypto.randomUUID()
-  const { stored: passwordHash, salt } = await hashPasswordV2(password)
+  const { stored: passwordHash, salt } = await hashPasswordV2(password, passwordIterations(env))
   const isAdmin = email === getAdminEmail(env) ? 1 : 0
 
   await env.DB.prepare(
@@ -1169,6 +1219,10 @@ async function handleSignup(request: Request, env: Env): Promise<Response> {
     )
     .run()
 
+  // Creating the account and continuing to use the service is acceptance of
+  // the current Terms/Privacy version (mirrors the notice on the login form).
+  await recordTermsAcceptance(env, id)
+
   // New accounts created with a teacher email pattern do nothing special; role upgrades are admin-driven.
   void sendWelcomeEmail(env, email, firstName || 'there')
   // No auto-login: requester must log in, so new vs existing are indistinguishable.
@@ -1182,9 +1236,15 @@ async function handleLogin(request: Request, env: Env): Promise<Response> {
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Enter a valid email address.' }, 400)
 
-  // Rate-limit per IP and per email account
-  if (!(await checkRate(env, `login:ip:${clientIp(request)}`, 20, 15 * 60 * 1000)) ||
-      !(await checkRate(env, `login:em:${email || 'blank'}`, 10, 15 * 60 * 1000)))
+  // Rate-limit per IP, per email+IP, and per email. The per-email cap is higher
+  // than the per-email+IP cap so one host cannot lock the real owner out while
+  // still leaving a hard ceiling against distributed brute force.
+  const ip = clientIp(request)
+  if (
+    !(await checkRate(env, `login:ip:${ip}`, 20, 15 * 60 * 1000)) ||
+    !(await checkRate(env, `login:emip:${email}:${ip}`, 10, 15 * 60 * 1000)) ||
+    !(await checkRate(env, `login:em:${email || 'blank'}`, 30, 15 * 60 * 1000))
+  )
     return json({ error: 'Too many login attempts. Try again later.' }, 429)
 
   const row = await env.DB.prepare('SELECT * FROM users WHERE email = ?1').bind(email).first<UserRow>()
@@ -1201,19 +1261,23 @@ async function handleLogin(request: Request, env: Env): Promise<Response> {
     return bannedResponse(env, row)
   }
 
-  // Transparent upgrade: legacy v1 or any non-default iteration count → v2 default.
-  // Verification accepts any stored iteration count, so 100k preview hashes
-  // are brought back to 50k on next successful login.
-  if (parsed.version === 1 || parsed.iterations !== PBKDF2_DEFAULT_ITERATIONS) {
+  // Transparent upgrade: legacy v1 or any stale iteration count → current cost.
+  // Verification accepts any stored iteration count, so older hashes are
+  // brought up to the configured work factor on the next successful login.
+  const iterations = passwordIterations(env)
+  if (parsed.version === 1 || parsed.iterations !== iterations) {
     try {
-      const { stored, salt } = await hashPasswordV2(password)
+      const { stored, salt } = await hashPasswordV2(password, iterations)
       await env.DB.prepare('UPDATE users SET password_hash = ?1, salt = ?2 WHERE id = ?3')
         .bind(stored, salt, row.id)
         .run()
     } catch {
-      /* best-effort: login still succeeds on v1 hash */
+      /* best-effort: login still succeeds on the existing hash */
     }
   }
+
+  // "By continuing you agree…" — record consent for this Terms version.
+  await recordTermsAcceptance(env, row.id)
 
   return json(publicUser(row), 200, {}, await createSession(env, row, request))
 }
@@ -1307,8 +1371,10 @@ async function handleResetPassword(request: Request, env: Env): Promise<Response
   if (!user) {
     return json({ error: 'User account not found.' }, 404)
   }
+  // A suspended account must not obtain a session through a reset link.
+  if (user.banned === 1) return bannedResponse(env, user)
 
-  const { stored: passwordHash, salt } = await hashPasswordV2(password)
+  const { stored: passwordHash, salt } = await hashPasswordV2(password, passwordIterations(env))
 
   await env.DB.prepare('UPDATE users SET password_hash = ?1, salt = ?2 WHERE id = ?3')
     .bind(passwordHash, salt, user.id)
@@ -1318,6 +1384,8 @@ async function handleResetPassword(request: Request, env: Env): Promise<Response
   await env.DB.prepare('DELETE FROM password_resets WHERE id = ?1 OR user_id = ?2').bind(id, user.id).run()
   // Invalidate old sessions
   await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(user.id).run()
+
+  await recordTermsAcceptance(env, user.id)
 
   // Create new session
   const cookies = await createSession(env, user, request)
@@ -1348,6 +1416,14 @@ async function handleMagicLinkRequest(request: Request, env: Env): Promise<Respo
   // Auto-create student user if they don't exist yet so magic link signs them up seamlessly.
   // Apply the same per-IP account-creation cap as the signup form.
   if (!user) {
+    // Magic links must not bypass LOCKDOWN's account-creation freeze. Keep the
+    // response generic so this does not become an account-existence oracle.
+    if (isLockdown(env)) {
+      return json({
+        ok: true,
+        message: 'A secure sign-in link has been sent to your email address.',
+      })
+    }
     if (!(await checkRate(env, `signup:ip:${ip}:day`, 5, 24 * 60 * 60 * 1000))) {
       return json({ error: 'Too many accounts created from this connection today. Try again tomorrow.' }, 429)
     }
@@ -1393,9 +1469,21 @@ async function handleMagicLinkRequest(request: Request, env: Env): Promise<Respo
 async function handleMagicVerify(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url)
   const token = url.searchParams.get('token')?.trim() || ''
+  const htmlHeaders = {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+    // The expired-link page uses style attributes for its minimal styling.
+    'content-security-policy':
+      "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+  }
 
   if (!token) {
-    return new Response('Invalid or missing magic link token.', { status: 400 })
+    return new Response('Invalid or missing magic link token.', {
+      status: 400,
+      headers: { ...htmlHeaders, 'content-type': 'text/plain; charset=utf-8' },
+    })
   }
 
   const id = await sha256Hex(token)
@@ -1410,17 +1498,24 @@ async function handleMagicVerify(request: Request, env: Env): Promise<Response> 
        <h2>Sign-in Link Expired</h2>
        <p style="color:#a8957f;">This sign-in link is invalid or has expired. Please request a new one.</p>
        <a href="/login" style="color:#d4a27a;">Return to Login</a></body></html>`,
-      { status: 400, headers: { 'content-type': 'text/html; charset=utf-8' } },
+      { status: 400, headers: htmlHeaders },
     )
   }
 
   const user = await env.DB.prepare('SELECT * FROM users WHERE id = ?1').bind(row.user_id).first<UserRow>()
   if (!user) {
-    return new Response('User account not found.', { status: 404 })
+    return new Response('User account not found.', {
+      status: 404,
+      headers: { ...htmlHeaders, 'content-type': 'text/plain; charset=utf-8' },
+    })
   }
+  // A suspended account must not obtain a session through a magic link.
+  if (user.banned === 1) return bannedResponse(env, user)
 
   // Delete used magic link
   await env.DB.prepare('DELETE FROM magic_links WHERE id = ?1').bind(id).run()
+
+  await recordTermsAcceptance(env, user.id)
 
   // Create session cookies
   const cookies = await createSession(env, user, request)
@@ -1428,6 +1523,8 @@ async function handleMagicVerify(request: Request, env: Env): Promise<Response> 
   // Redirect to /app/dashboard
   const h = new Headers({
     Location: '/app/dashboard',
+    'cache-control': 'no-store',
+    'referrer-policy': 'no-referrer',
   })
   for (const c of cookies) h.append('Set-Cookie', c)
   return new Response(null, { status: 302, headers: h })
@@ -2434,6 +2531,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   if (path === '/api/auth/profile' && method === 'PUT') {
     const user = await userFromRequest(env, request)
     if (!user) return json({ error: 'Unauthorized' }, 401)
+    if (user.banned === 1) return bannedResponse(env, user)
     const body = await readJson<{
       firstName?: string
       middleName?: string
@@ -2484,6 +2582,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   if (path === '/api/auth/change-password' && method === 'POST') {
     const user = await userFromRequest(env, request)
     if (!user) return json({ error: 'Unauthorized' }, 401)
+    if (user.banned === 1) return bannedResponse(env, user)
     const body = await readJson<{ currentPassword?: string; newPassword?: string }>(request)
     const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : ''
     const newPassword = typeof body.newPassword === 'string' ? body.newPassword : ''
@@ -2494,7 +2593,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     const { ok } = await verifyPassword(currentPassword, user.password_hash, user.salt)
     if (!ok) return json({ error: 'Current password is incorrect.' }, 401)
 
-    const { stored: newHash, salt: newSalt } = await hashPasswordV2(newPassword)
+    const { stored: newHash, salt: newSalt } = await hashPasswordV2(newPassword, passwordIterations(env))
     await env.DB.prepare('UPDATE users SET password_hash = ?1, salt = ?2 WHERE id = ?3')
       .bind(newHash, newSalt, user.id)
       .run()
@@ -2514,6 +2613,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   if (path === '/api/auth/delete-account' && method === 'POST') {
     const user = await userFromRequest(env, request)
     if (!user) return json({ error: 'Unauthorized' }, 401)
+    if (user.banned === 1) return bannedResponse(env, user)
     const body = await readJson<{ password?: string }>(request)
     const password = typeof body.password === 'string' ? body.password : ''
 
@@ -2538,6 +2638,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   if (path === '/api/auth/export-data' && method === 'GET') {
     const user = await userFromRequest(env, request)
     if (!user) return json({ error: 'Unauthorized' }, 401)
+    if (user.banned === 1) return bannedResponse(env, user)
 
     const enrollments = (
       await env.DB.prepare(
@@ -2557,7 +2658,11 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
 
     return json({
       exportedAt: new Date().toISOString(),
-      user: publicUser(user),
+      user: {
+        ...publicUser(user),
+        termsAcceptedAt: user.terms_accepted_at ?? null,
+        termsVersion: user.terms_version ?? null,
+      },
       enrollments: enrollments || [],
       lessonProgress: progress || [],
     })

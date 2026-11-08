@@ -8,6 +8,8 @@
     "deploy": "npm run build && npx wrangler pages deploy dist --project-name empirica",
     "db:migrate": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-01-security-hardening.sql",
     "db:migrate:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-11-01-security-hardening.sql",
+    "db:migrate:terms": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-08-terms-consent.sql",
+    "db:migrate:terms:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-11-08-terms-consent.sql",
     "db:cleanup-anonymous": "npx wrangler d1 execute empirica --remote --file=server/maintenance/cleanup-anonymous.sql",
     "db:cleanup-anonymous:local": "npx wrangler d1 execute empirica --local --file=server/maintenance/cleanup-anonymous.sql",
     "livekit:install": "npm install --prefix server/livekit-express",

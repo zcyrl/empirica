@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS users (
   banned_at     INTEGER,
   is_anonymous  INTEGER NOT NULL DEFAULT 0,         -- guest/trial accounts: read-only
   email_verified INTEGER NOT NULL DEFAULT 1,        -- 0 = unverified/anonymous
+  terms_accepted_at INTEGER,                        -- when current Terms version was accepted
+  terms_version TEXT,                               -- e.g. '2026-10-31'
   created_at    INTEGER NOT NULL,
   last_active   INTEGER
 );

@@ -14,6 +14,9 @@
     "ADMIN_EMAIL": "contact@empirica-igcse.com",
     // Replace with the custom domain (no protocol), e.g. "empirica.com".
     "CANONICAL_HOST": "DOMAIN_HERE",
+    // Optional PBKDF2 work factor (50000–600000). Raise only after load-testing
+    // the Workers CPU budget; existing hashes upgrade on the next login.
+    // "PASSWORD_ITERATIONS": "100000",
     // Set to "1" to pause signup/teacher requests/feedback during an attack.
     "LOCKDOWN": "0"
   }
