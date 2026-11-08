@@ -22,7 +22,10 @@ export function clientIp(request) {
 
 /**
  * Consume one unit from a fixed window. Returns false when the limit is hit.
- * The counter is not incremented once the limit is reached.
+ *
+ * The read-modify-write is done in a single UPSERT so concurrent requests
+ * cannot slip past the limit between a SELECT and an UPDATE. The counter is
+ * capped at `limit + 1` so a sustained flood cannot grow it without bound.
  *
  * @param {{ DB: D1Database }} env
  * @param {string} key
@@ -32,23 +35,24 @@ export function clientIp(request) {
  */
 export async function checkRate(env, key, limit, windowMs) {
   const now = Date.now()
-  const row = await env.DB.prepare('SELECT count, window_start FROM rate_limits WHERE key = ?1')
-    .bind(key)
+  const row = await env.DB.prepare(
+    `INSERT INTO rate_limits (key, count, window_start)
+     VALUES (?1, 1, ?2)
+     ON CONFLICT (key) DO UPDATE SET
+       count = CASE
+         WHEN ?2 - rate_limits.window_start >= ?3 THEN 1
+         ELSE MIN(rate_limits.count + 1, ?4)
+       END,
+       window_start = CASE
+         WHEN ?2 - rate_limits.window_start >= ?3 THEN ?2
+         ELSE rate_limits.window_start
+       END
+     RETURNING count`,
+  )
+    .bind(key, now, windowMs, limit + 1)
     .first()
 
-  if (!row || now - row.window_start >= windowMs) {
-    await env.DB.prepare(
-      `INSERT INTO rate_limits (key, count, window_start) VALUES (?1, 1, ?2)
-       ON CONFLICT (key) DO UPDATE SET count = 1, window_start = ?2`,
-    )
-      .bind(key, now)
-      .run()
-    return true
-  }
-
-  if (row.count >= limit) return false
-  await env.DB.prepare('UPDATE rate_limits SET count = count + 1 WHERE key = ?1').bind(key).run()
-  return true
+  return (row?.count ?? limit + 1) <= limit
 }
 
 /**
