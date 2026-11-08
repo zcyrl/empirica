@@ -12,6 +12,11 @@
 
   var $ = function (s) { return document.querySelector(s); };
   var $$ = function (s) { return [].slice.call(document.querySelectorAll(s)); };
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
 
   function get(k, s) {
     try { return (s ? sessionStorage : localStorage).getItem(k); } catch (e) { return null; }
@@ -375,17 +380,12 @@
         var mData = await mRes.json();
         if (!mRes.ok) throw new Error(mData.error || "Failed to send sign-in link.");
 
-        var extraLink = mData.sandboxLink
-          ? '<div style="margin-top:8px;"><a href="' + mData.sandboxLink + '" style="color:#81c784;font-weight:600;text-decoration:underline;">Click here to sign in now (Direct Link) &rarr;</a></div>'
-          : '';
-
         if (authModalInfo) {
           authModalInfo.innerHTML =
             '<div style="font-weight:600;display:flex;align-items:center;gap:6px;">' +
             '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>' +
             '<span>Sign-in link sent!</span></div>' +
-            '<div style="font-size:12px;margin-top:4px;opacity:0.9;">Check your inbox for a quick sign-in link. Can\'t find it? Check your spam or junk folder.</div>' +
-            extraLink;
+            '<div style="font-size:12px;margin-top:4px;opacity:0.9;">Check your inbox for a quick sign-in link. Can\'t find it? Check your spam or junk folder.</div>';
           authModalInfo.hidden = false;
         }
       } catch (mErr) {
@@ -431,16 +431,12 @@
           });
           var fData = await fRes.json();
           if (!fRes.ok) throw new Error(fData.error || "Failed to send reset link.");
-          var fExtraLink = fData.sandboxResetUrl
-            ? '<div style="margin-top:8px;"><a href="' + fData.sandboxResetUrl + '" style="color:#81c784;font-weight:600;text-decoration:underline;">Click here to reset your password now (Direct Link) &rarr;</a></div>'
-            : '';
           if (authModalInfo) {
             authModalInfo.innerHTML =
               '<div style="font-weight:600;display:flex;align-items:center;gap:6px;">' +
               '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>' +
               '<span>Reset link sent!</span></div>' +
-              '<div style="font-size:12px;margin-top:4px;opacity:0.9;">If an account exists for ' + email + ', check your inbox. Can\'t find it? Please check your spam or junk folder.</div>' +
-              fExtraLink;
+              '<div style="font-size:12px;margin-top:4px;opacity:0.9;">If an account exists for ' + escapeHtml(email) + ', check your inbox. Can\'t find it? Please check your spam or junk folder.</div>';
             authModalInfo.hidden = false;
           }
         } catch (fErr) {
@@ -491,11 +487,7 @@
           throw new Error(data.error || "Authentication failed.");
         }
 
-        // Sessions are cookie-based, so there may be no token in the response.
-        // Cache whatever we can and always continue into the app — otherwise the
-        // visitor stays on the landing page until a manual refresh.
-        if (data.token) set("empirica_token", data.token);
-        if (data.user) set("empirica_user", JSON.stringify(data.user));
+        // Sessions are HttpOnly cookies; never mirror them into localStorage.
         window.location.replace(C.COURSES_URL || "/app/dashboard");
       } catch (err) {
         if (authModalError) {
