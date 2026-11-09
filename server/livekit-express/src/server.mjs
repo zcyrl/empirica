@@ -452,6 +452,18 @@ app.post('/api/livekit/token', requireSession, tokenLimiter, async (req, res) =>
     throw new HttpError(403, 'Identity must match the signed-in user.')
   }
 
+  // Enforce waiting-room approval from the main backend before issuing a token.
+  const joinStatus = await fetchEmpirica(
+    `/api/livekit/join-status?roomName=${encodeURIComponent(roomName)}`,
+    req.sessionCookie,
+  )
+  if (!joinStatus || joinStatus.status !== 'approved') {
+    throw new HttpError(403, 'The teacher has not accepted your request yet.')
+  }
+  if (!joinStatus.teacherPresent) {
+    throw new HttpError(409, 'The teacher has not joined the classroom yet.')
+  }
+
   const token = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
     identity,
     name: displayName(req.user),
