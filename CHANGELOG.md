@@ -13,6 +13,11 @@
 - Added `X-Permitted-Cross-Domain-Policies`, expanded `Permissions-Policy`, changed the canonical redirect to `308`, and stopped reset tokens lingering in browser history.
 - Added `robots.txt`, `sitemap.xml` and `/.well-known/security.txt`.
 - Added an optional `PASSWORD_ITERATIONS` setting (50k–600k) with transparent rehash on login.
+- Restricted profile `avatarUrl`/`bannerUrl` and course `bannerUrl` uploads to validated raster data URLs (`png`, `jpeg`, `webp`, `gif`), `https://` URLs or `/img/` assets (blocking `data:image/svg+xml` and arbitrary schemes).
+- Filtered `GET /api/feedback` to `type = 'general'` only and removed `contact` (email) and `userId` from public feedback responses; deduplicated feedback upvotes per user.
+- Scoped protected HLS video playlist/segment/key endpoints (`/api/video/:id/*`) so teachers can only access videos belonging to their own courses (unless enrolled or admin).
+- Added per-email rate limits to `forgot-password` and `magic-link`, marked auto-created magic-link accounts `email_verified = 0` until verified, and added per-user rate limits + full cleanup (`deleteUserPermanently`) to `change-password` and `delete-account`.
+- Enforced waiting-room approval on student token issuance in the standalone `server/livekit-express` service.
 
 ## 1.4.0 — 2026-10-31
 

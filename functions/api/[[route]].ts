@@ -302,6 +302,41 @@ const safeHttpUrl = (s: unknown) => {
   return null
 }
 
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i
+
+/** Validate an uploaded image data URL (raster only, never SVG) or https/local image path. */
+function sanitizeImageUrl(
+  value: unknown,
+  maxBytes = 1_500_000,
+  allowRemote = true,
+): { value: string | null; error?: string } {
+  if (value === null || value === '') return { value: null }
+  if (typeof value !== 'string') return { value: null, error: 'Invalid image format.' }
+  const trimmed = value.trim()
+  if (!trimmed) return { value: null }
+  if (trimmed.length > maxBytes) {
+    return { value: null, error: 'Image is too large.' }
+  }
+  if (SAFE_DATA_IMAGE_RE.test(trimmed)) {
+    return { value: trimmed }
+  }
+  if (allowRemote && trimmed.length <= 500 && /^https:\/\/[^\s"'<>]+$/i.test(trimmed)) {
+    return { value: trimmed }
+  }
+  if (
+    allowRemote &&
+    trimmed.length <= 200 &&
+    /^\/img\/[A-Za-z0-9._/-]+$/.test(trimmed) &&
+    !trimmed.includes('..')
+  ) {
+    return { value: trimmed }
+  }
+  return {
+    value: null,
+    error: 'Image must be a PNG, JPEG, WebP, or GIF data URL or an https:// image URL.',
+  }
+}
+
 /** Normalize pasted YouTube URLs to the privacy-enhanced nocookie embed host.
  *  Returns the nocookie URL for YouTube inputs, the cleaned https: URL for
  *  other videos, or '' when the value is not a usable video link. */
@@ -1305,6 +1340,9 @@ async function handleForgotPassword(request: Request, env: Env): Promise<Respons
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return json({ error: 'Please enter a valid email address.' }, 400)
   }
+  if (!(await checkRate(env, `forgot:em:${email}`, 3, 60 * 60 * 1000))) {
+    return json({ error: 'Too many reset requests. Please wait a few minutes.' }, 429)
+  }
 
   const user = await env.DB.prepare(
     'SELECT id, email, first_name, display_name FROM users WHERE email = ?1 COLLATE NOCASE',
@@ -1352,6 +1390,7 @@ async function handleResetPassword(request: Request, env: Env): Promise<Response
 
   if (!token) return json({ error: 'Reset token is required.' }, 400)
   if (password.length < 8) return json({ error: 'Password must be at least 8 characters long.' }, 400)
+  if (password.length > 200) return json({ error: 'Password must be 200 characters or fewer.' }, 400)
 
   const id = await sha256Hex(token)
   const row = await env.DB.prepare('SELECT * FROM password_resets WHERE id = ?1')
@@ -1376,7 +1415,9 @@ async function handleResetPassword(request: Request, env: Env): Promise<Response
 
   const { stored: passwordHash, salt } = await hashPasswordV2(password, passwordIterations(env))
 
-  await env.DB.prepare('UPDATE users SET password_hash = ?1, salt = ?2 WHERE id = ?3')
+  await env.DB.prepare(
+    'UPDATE users SET password_hash = ?1, salt = ?2, email_verified = 1, is_anonymous = 0 WHERE id = ?3',
+  )
     .bind(passwordHash, salt, user.id)
     .run()
 
@@ -1406,6 +1447,9 @@ async function handleMagicLinkRequest(request: Request, env: Env): Promise<Respo
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return json({ error: 'Please enter a valid email address.' }, 400)
   }
+  if (!(await checkRate(env, `magic:em:${email}`, 3, 60 * 60 * 1000))) {
+    return json({ error: 'You have reached the limit of 3 sign-in links per hour for this email.' }, 429)
+  }
 
   let user = await env.DB.prepare(
     'SELECT id, email, first_name, display_name FROM users WHERE email = ?1 COLLATE NOCASE',
@@ -1431,8 +1475,8 @@ async function handleMagicLinkRequest(request: Request, env: Env): Promise<Respo
     const now = Date.now()
     const { stored: dummyHash, salt: dummySalt } = await hashPasswordV2(randomToken())
     await env.DB.prepare(
-      `INSERT INTO users (id, email, password_hash, salt, first_name, role, created_at, last_active)
-       VALUES (?1, ?2, ?3, ?4, ?5, 'student', ?6, ?7)`,
+      `INSERT INTO users (id, email, password_hash, salt, first_name, role, email_verified, created_at, last_active)
+       VALUES (?1, ?2, ?3, ?4, ?5, 'student', 0, ?6, ?7)`,
     )
       .bind(id, email, dummyHash, dummySalt, email.split('@')[0], now, now)
       .run()
@@ -1514,6 +1558,11 @@ async function handleMagicVerify(request: Request, env: Env): Promise<Response> 
 
   // Delete used magic link
   await env.DB.prepare('DELETE FROM magic_links WHERE id = ?1').bind(id).run()
+  await env.DB.prepare(
+    'UPDATE users SET email_verified = 1, is_anonymous = 0 WHERE id = ?1 AND (email_verified = 0 OR is_anonymous = 1)',
+  )
+    .bind(user.id)
+    .run()
 
   await recordTermsAcceptance(env, user.id)
 
@@ -2548,8 +2597,18 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         : ((user as unknown as { middle_name?: string | null }).middle_name ?? null)
     const lastName = body.lastName !== undefined ? clean(body.lastName, 60) : user.last_name
     const displayName = body.displayName !== undefined ? clean(body.displayName, 80) : user.display_name
-    const avatarUrl = body.avatarUrl !== undefined ? body.avatarUrl : user.avatar_url
-    const bannerUrl = body.bannerUrl !== undefined ? body.bannerUrl : user.banner_url
+    let avatarUrl = user.avatar_url
+    if (body.avatarUrl !== undefined) {
+      const avatarCheck = sanitizeImageUrl(body.avatarUrl, 1_500_000, true)
+      if (avatarCheck.error) return json({ error: `Avatar: ${avatarCheck.error}` }, 400)
+      avatarUrl = avatarCheck.value
+    }
+    let bannerUrl = user.banner_url
+    if (body.bannerUrl !== undefined) {
+      const bannerCheck = sanitizeImageUrl(body.bannerUrl, 1_800_000, true)
+      if (bannerCheck.error) return json({ error: `Banner: ${bannerCheck.error}` }, 400)
+      bannerUrl = bannerCheck.value
+    }
     const newsletterOptIn =
       body.newsletterOptIn !== undefined ? (body.newsletterOptIn ? 1 : 0) : user.newsletter_opt_in
 
@@ -2583,12 +2642,16 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     const user = await userFromRequest(env, request)
     if (!user) return json({ error: 'Unauthorized' }, 401)
     if (user.banned === 1) return bannedResponse(env, user)
+    if (!(await checkRate(env, `change-pw:${user.id}`, 10, 15 * 60 * 1000))) {
+      return json({ error: 'Too many password change attempts. Please wait a few minutes.' }, 429)
+    }
     const body = await readJson<{ currentPassword?: string; newPassword?: string }>(request)
     const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : ''
     const newPassword = typeof body.newPassword === 'string' ? body.newPassword : ''
 
     if (!currentPassword || !newPassword) return json({ error: 'Both current and new password are required.' }, 400)
     if (newPassword.length < 8) return json({ error: 'New password must be at least 8 characters long.' }, 400)
+    if (newPassword.length > 200) return json({ error: 'New password must be 200 characters or fewer.' }, 400)
 
     const { ok } = await verifyPassword(currentPassword, user.password_hash, user.salt)
     if (!ok) return json({ error: 'Current password is incorrect.' }, 401)
@@ -2614,19 +2677,17 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     const user = await userFromRequest(env, request)
     if (!user) return json({ error: 'Unauthorized' }, 401)
     if (user.banned === 1) return bannedResponse(env, user)
+    if (user.is_admin === 1) return json({ error: 'Admin accounts cannot be deleted.' }, 403)
+    if (!(await checkRate(env, `delete-account:${user.id}`, 5, 15 * 60 * 1000))) {
+      return json({ error: 'Too many attempts. Please wait a few minutes.' }, 429)
+    }
     const body = await readJson<{ password?: string }>(request)
     const password = typeof body.password === 'string' ? body.password : ''
 
     const { ok } = await verifyPassword(password, user.password_hash, user.salt)
     if (!ok) return json({ error: 'Incorrect password.' }, 401)
 
-    // Delete cascading user data
-    await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(user.id).run()
-    await env.DB.prepare('DELETE FROM enrollments WHERE user_id = ?1').bind(user.id).run()
-    await env.DB.prepare('DELETE FROM lesson_progress WHERE user_id = ?1').bind(user.id).run()
-    await env.DB.prepare('DELETE FROM watch_positions WHERE user_id = ?1').bind(user.id).run()
-    await env.DB.prepare('DELETE FROM feedback WHERE user_id = ?1').bind(user.id).run()
-    await env.DB.prepare('DELETE FROM users WHERE id = ?1').bind(user.id).run()
+    await deleteUserPermanently(env, user)
 
     const secure = !isPrivateRequest(request)
     return json({ ok: true }, 200, {}, [
@@ -2939,8 +3000,10 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         return json({ error: 'Name, subject and level are required.' }, 400)
 
       const bannerUrl =
-        typeof body.bannerUrl === 'string' && body.bannerUrl.startsWith('data:image/')
-          ? body.bannerUrl.slice(0, 1_500_000)
+        typeof body.bannerUrl === 'string' &&
+        body.bannerUrl.length <= 1_500_000 &&
+        SAFE_DATA_IMAGE_RE.test(body.bannerUrl.trim())
+          ? body.bannerUrl.trim()
           : null
       const res = await env.DB.prepare(
         'INSERT INTO courses (teacher_id, name, subject, subject_code, board, level, exam_session, price, description, banner_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)',
@@ -4538,8 +4601,10 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       const level = clean(body.level, 60)
       if (!name || !subject || !level) return json({ error: 'Name, subject and level are required.' }, 400)
       const bannerUrl =
-        typeof body.bannerUrl === 'string' && body.bannerUrl.startsWith('data:image/')
-          ? body.bannerUrl.slice(0, 1_500_000)
+        typeof body.bannerUrl === 'string' &&
+        body.bannerUrl.length <= 1_500_000 &&
+        SAFE_DATA_IMAGE_RE.test(body.bannerUrl.trim())
+          ? body.bannerUrl.trim()
           : null
       const res = await env.DB.prepare(
         'INSERT INTO courses (teacher_id, name, subject, subject_code, board, level, exam_session, price, description, banner_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)',
@@ -5525,23 +5590,22 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   /* ---------- feedback & community ---------- */
   if (path === '/api/feedback' && method === 'GET') {
     const { results } = await env.DB.prepare(
-      `SELECT f.id, f.user_id, f.target_type, f.target_teacher, f.category, f.subject, f.message, f.contact, f.rating, f.upvotes, f.status, f.created_at,
+      `SELECT f.id, f.target_type, f.target_teacher, f.category, f.subject, f.message, f.rating, f.upvotes, f.status, f.created_at,
               COALESCE(u.display_name, u.first_name, 'Student') AS author_name,
               u.avatar_url AS author_avatar
        FROM feedback f
        LEFT JOIN users u ON u.id = f.user_id
+       WHERE f.type = 'general'
        ORDER BY f.created_at DESC LIMIT 100`,
     ).all()
     return json(
       (results || []).map((r: Record<string, unknown>) => ({
         id: String(r.id),
-        userId: r.user_id,
         targetType: r.target_type || 'platform',
         targetTeacher: r.target_teacher,
         category: r.category || 'Feature',
-        subject: r.subject || r.type || 'Feedback',
+        subject: r.subject || 'Feedback',
         message: r.message,
-        contact: r.contact,
         rating: r.rating,
         upvotes: r.upvotes || 1,
         status: r.status || 'Under Review',
@@ -5560,9 +5624,15 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     const body = await readJson<{ id?: string | number }>(request, 4_000)
     const id = Number(body.id)
     if (!Number.isInteger(id) || id <= 0) return json({ error: 'Missing feedback id.' }, 400)
-    await env.DB.prepare('UPDATE feedback SET upvotes = COALESCE(upvotes, 0) + 1 WHERE id = ?1')
+    if (!(await checkRate(env, `upvote:fb:${id}:u:${user.id}`, 1, 3650 * 24 * 60 * 60 * 1000))) {
+      return json({ error: 'You already upvoted this item.' }, 409)
+    }
+    const res = await env.DB.prepare(
+      "UPDATE feedback SET upvotes = COALESCE(upvotes, 0) + 1 WHERE id = ?1 AND type = 'general'",
+    )
       .bind(id)
       .run()
+    if (!res.meta.changes) return json({ error: 'Feedback not found.' }, 404)
     return json({ ok: true })
   }
 
@@ -5771,6 +5841,15 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   }
 
   /* ---------- protected video (HLS playlist, segments, key) ---------- */
+  const canAccessLessonVideo = async (courseId: number): Promise<boolean> => {
+    if (await isEnrolled(env, user.id, courseId, user.is_admin === 1)) return true
+    if (user.role === 'teacher') {
+      const room = await myTeacherRow(env, user.id)
+      if (room && (await ownsCourse(env, room.id, courseId))) return true
+    }
+    return false
+  }
+
   const videoPlaylist = path.match(/^\/api\/video\/(\d+)\/playlist$/)
   if (videoPlaylist && method === 'GET') {
     if (!env.VIDEO) return json({ error: 'Video storage is not configured yet.' }, 503)
@@ -5781,8 +5860,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       .bind(lessonId)
       .first<{ id: number; course_id: number; storage_path: string }>()
     if (!lesson) return json({ error: 'Video not found.' }, 404)
-    const enrolled = await isEnrolled(env, user.id, lesson.course_id, user.is_admin === 1)
-    if (!enrolled && !teacher) return json({ error: 'Enroll in this course first.' }, 403)
+    if (!(await canAccessLessonVideo(lesson.course_id)))
+      return json({ error: 'Enroll in this course first.' }, 403)
     const obj = await env.VIDEO.get(`${lesson.storage_path}/index.m3u8`)
     if (!obj) return json({ error: 'Video assets missing.' }, 404)
     // Rewrite every URI (segments + AES key) to same-origin authenticated endpoints
@@ -5796,6 +5875,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     })
     return new Response(lines.join('\n'), {
       headers: {
+        ...SECURITY_HEADERS,
         'content-type': 'application/vnd.apple.mpegurl',
         'cache-control': 'no-store',
       },
@@ -5813,22 +5893,30 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       .bind(lessonId)
       .first<{ id: number; course_id: number; storage_path: string; video_key_enc: string | null }>()
     if (!lesson) return json({ error: 'Video not found.' }, 404)
-    const enrolled = await isEnrolled(env, user.id, lesson.course_id, user.is_admin === 1)
-    if (!enrolled && !teacher) return json({ error: 'Enroll in this course first.' }, 403)
+    if (!(await canAccessLessonVideo(lesson.course_id)))
+      return json({ error: 'Enroll in this course first.' }, 403)
 
     if (name === 'enc.key') {
       if (!lesson.video_key_enc) return json({ error: 'Key not registered.' }, 404)
       const hex = await decryptAtRest(env, lesson.video_key_enc)
       if (!hex) return json({ error: 'Key decryption failed.' }, 500)
       return new Response(hexToBytes(hex.trim()), {
-        headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' },
+        headers: {
+          ...SECURITY_HEADERS,
+          'content-type': 'application/octet-stream',
+          'cache-control': 'no-store',
+        },
       })
     }
     if (!name.endsWith('.ts')) return json({ error: 'Not found.' }, 404)
     const seg = await env.VIDEO.get(`${lesson.storage_path}/${name}`)
     if (!seg) return json({ error: 'Segment missing.' }, 404)
     return new Response(seg.body, {
-      headers: { 'content-type': 'video/mp2t', 'cache-control': 'private, max-age=86400' },
+      headers: {
+        ...SECURITY_HEADERS,
+        'content-type': 'video/mp2t',
+        'cache-control': 'private, max-age=86400',
+      },
     })
   }
 
