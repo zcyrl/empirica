@@ -10,6 +10,8 @@ export interface AuthUser {
   middleName?: string | null
   lastName?: string | null
   displayName?: string | null
+  /** Stable public ID shown in the profile and video watermark. */
+  studentCode?: string | null
   avatarUrl?: string | null
   bannerUrl?: string | null
   newsletterOptIn?: boolean
@@ -66,7 +68,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     firstName,
     middleName,
     lastName,
-    newsletterOptIn = true,
+    newsletterOptIn = false,
     confirmPassword,
     turnstileToken,
     verificationToken,

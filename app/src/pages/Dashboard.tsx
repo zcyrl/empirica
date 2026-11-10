@@ -76,7 +76,11 @@ export default function Dashboard() {
           {data.continueWatching.map((c) => {
             const pct = c.lessonsTotal > 0 ? Math.round((c.lessonsDone / c.lessonsTotal) * 100) : 0
             return (
-              <div key={c.id} className="rounded-card border border-border bg-surface/80 p-6">
+              <Link
+                key={c.id}
+                to={c.nextLesson ? `/lesson/${c.nextLesson.id}` : '/manage-courses'}
+                className="rounded-card border border-border block bg-surface/80 p-6 transition-colors hover:border-accent/60"
+              >
                 <div className="font-ui flex items-center justify-between text-[11.5px] font-bold tracking-[0.1em] text-muted uppercase">
                   <span>
                     {c.subject} · {c.level}
@@ -108,7 +112,7 @@ export default function Dashboard() {
                   <PlayCircle size={15} />
                   {c.nextLesson ? `Next: ${c.nextLesson.title}` : 'All lessons finished — great job!'}
                 </p>
-              </div>
+              </Link>
             )
           })}
         </div>

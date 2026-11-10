@@ -5,6 +5,7 @@ import { api } from '../lib/api'
 import { useAuthStore } from '../store/authStore'
 import { useToastStore } from '../store/toastStore'
 import Splash from '../components/Splash'
+import SecurityWatermark from '../components/SecurityWatermark'
 import { ArrowLeft, CheckCircle2, ShieldOff } from 'lucide-react'
 
 interface LessonData {
@@ -27,41 +28,6 @@ const youtubeEmbed = (url: string): string | null => {
     /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/|youtube-nocookie\.com\/embed\/)([\w-]{6,20})/,
   )
   return m ? `https://www.youtube-nocookie.com/embed/${m[1]}?rel=0&modestbranding=1` : null
-}
-
-/** Anti-capture watermark: alias + timestamp, drifting every 8–12 s at ~18% opacity. */
-function Watermark({ alias }: { alias: string }) {
-  const [pos, setPos] = useState({ x: 10, y: 70, rot: -8 })
-  useEffect(() => {
-    let alive = true
-    const tick = () => {
-      if (!alive) return
-      setPos({
-        x: 5 + Math.random() * 80,
-        y: 8 + Math.random() * 76,
-        rot: -14 + Math.random() * 28,
-      })
-      timer = window.setTimeout(tick, 8000 + Math.random() * 4000)
-    }
-    let timer = window.setTimeout(tick, 500)
-    return () => {
-      alive = false
-      window.clearTimeout(timer)
-    }
-  }, [])
-  return (
-    <div
-      aria-hidden
-      className="pointer-events-none absolute inset-0 z-10 select-none overflow-hidden"
-    >
-      <span
-        className="absolute text-[13px] font-bold whitespace-nowrap text-white/20 dark:text-white/25"
-        style={{ left: `${pos.x}%`, top: `${pos.y}%`, transform: `rotate(${pos.rot}deg)` }}
-      >
-        {alias} · {new Date().toLocaleDateString()} {new Date().toLocaleTimeString()}
-      </span>
-    </div>
-  )
 }
 
 export default function LessonPlayer() {
@@ -191,8 +157,6 @@ export default function LessonPlayer() {
     )
   if (!lesson) return <Splash />
 
-  const alias = user?.alias || 'Empirica'
-
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_280px]">
       <div>
@@ -218,7 +182,7 @@ export default function LessonPlayer() {
               ref={videoRef}
               src={lesson.storagePath ? undefined : lesson.videoUrl ?? undefined}
               controls
-              controlsList="nodownload"
+              controlsList="nodownload nofullscreen noremoteplayback"
               disablePictureInPicture
               className="h-full w-full"
               onLoadedMetadata={(e) => {
@@ -233,7 +197,10 @@ export default function LessonPlayer() {
               <p className="text-[14px]">No video attached to this lesson yet.</p>
             </div>
           )}
-          <Watermark alias={alias} />
+          <SecurityWatermark
+            code={user?.studentCode || user?.alias || 'Empirica'}
+            context={`Lesson ${lesson.id}`}
+          />
           {blurred && (
             <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/95">
               <p className="font-ui text-[14px] font-semibold text-white/80">
@@ -274,7 +241,7 @@ export default function LessonPlayer() {
               <button
                 key={l.id}
                 type="button"
-                onClick={() => navigate(`/app/lesson/${l.id}`)}
+                onClick={() => navigate(`/lesson/${l.id}`)}
                 className={
                   'font-ui flex w-full items-start gap-2 px-1 py-2.5 text-left text-[13px] leading-snug transition-colors ' +
                   (active ? 'text-accent font-semibold' : 'text-muted hover:text-text')

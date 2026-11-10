@@ -17,6 +17,7 @@ interface StudentSession {
   teacherId: number
   teacherName: string
   roomName: string
+  meetUrl: string | null
 }
 
 const fmt = (ts: number) =>
@@ -115,6 +116,16 @@ export default function StudentLiveSessions() {
                     </p>
                   ) : (
                     <p className="font-ui text-[12px] text-muted">This session has ended.</p>
+                  )}
+                  {s.meetUrl && (
+                    <a
+                      href={s.meetUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-ui mt-2 inline-flex items-center gap-1.5 text-[12px] font-semibold text-accent hover:underline"
+                    >
+                      <Video size={13} /> Open Google Meet
+                    </a>
                   )}
                 </div>
               </div>

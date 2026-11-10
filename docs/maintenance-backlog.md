@@ -38,7 +38,7 @@ Two things are blocked by the missing domain even though the code works:
 
 ## Now — no domain needed
 
-### 1. Fix signup from the landing page — P0
+### 1. [x] Fix signup from the landing page — P0
 
 **Problem:** the API now requires a 6-digit `verificationToken` on signup, but
 the landing-page auth modal (`index.html`, `js/main.js`) has no code field and
@@ -56,7 +56,7 @@ step and Turnstile flow used by `app/src/components/AuthWindow.tsx`.
 **Done when:** a logged-out visitor can create an account end to end from `/`,
 and `grep -n "sandboxLink\|sandboxResetUrl" js/main.js` returns nothing.
 
-### 2. Send email with `ctx.waitUntil`, not `void` — P0
+### 2. [x] Send email with `ctx.waitUntil`, not `void` — P0
 
 **Problem:** `void sendWelcomeEmail(...)` and `void sendAccountExistsEmail(...)`
 start work that is not tied to the request lifetime. Cloudflare may cancel it
@@ -75,7 +75,7 @@ the background on both branches. Do not await the email on only one branch.
 **Done when:** no `void send...` remains, both branches return in comparable
 time, and test emails still arrive.
 
-### 3. Do not burn the email code when CAPTCHA fails — P1
+### 3. [x] Do not burn the email code when CAPTCHA fails — P1
 
 **Problem:** `handleSignup` calls `consumeVerificationToken` before Turnstile
 and the IP rate-limit check. A user whose CAPTCHA expired loses the verified
@@ -137,7 +137,7 @@ Stub D1 and `fetch`; do not hit the network.
 **Done when:** `npm test` passes and fails if a limit or the fail-closed branch
 is changed.
 
-### 7. Stop caching unhashed CSS for a week — P1
+### 7. [x] Stop caching unhashed CSS/JS for a week — P1
 
 **Problem:** `scripts/build.mjs` writes `Cache-Control: public, max-age=604800`
 for `/css/*` and 3600 for `/js/*`, but the filenames never change between
@@ -154,7 +154,7 @@ see a broken layout.
 **Done when:** deploy a CSS change, reload in a normal browser, and the new
 style appears without a hard refresh.
 
-### 8. Make the docs match the code — P2
+### 8. [x] Make the docs match the code — P2
 
 **Problem:** `README.md` says version 1.3.0 while `package.json` says 1.4.0.
 The changelog stops at 1.4.0 and does not mention the anti-enumeration,

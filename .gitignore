@@ -11,6 +11,7 @@ app/node_modules/
 .env.*
 !.env.example
 app/.env.local
+worker-configuration.d.ts
 
 # Python caches
 __pycache__/

@@ -63,8 +63,15 @@ export default function TeacherRoom() {
   const choose = async (plan: string) => {
     setBusy(plan)
     try {
-      await api('/api/teacher/room/plan', { method: 'POST', body: JSON.stringify({ plan }) })
-      push('Plan selected — your room is live. Payment is confirmed by the admin.')
+      const res = await api<{ ok: boolean; plan: string; pending?: boolean }>(
+        '/api/teacher/room/plan',
+        { method: 'POST', body: JSON.stringify({ plan }) },
+      )
+      push(
+        res.pending
+          ? 'Plan requested — the admin will confirm payment and activate your room.'
+          : 'Free trial started — your room is live.',
+      )
       reload()
     } catch (e) {
       push(e instanceof Error ? e.message : 'Could not select plan', 'err')
@@ -158,7 +165,11 @@ export default function TeacherRoom() {
                         : 'border border-border hover:border-accent hover:text-accent',
                     )}
                   >
-                    {busy === p.key ? 'Activating…' : p.priceEgp === 0 ? 'Start free trial' : `Choose ${p.label}`}
+                    {busy === p.key
+                      ? 'Sending…'
+                      : p.priceEgp === 0
+                        ? 'Start free trial'
+                        : `Request ${p.label}`}
                   </button>
                 </div>
               )

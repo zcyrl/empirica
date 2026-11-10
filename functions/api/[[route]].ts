@@ -12,6 +12,7 @@
 
 import { HttpError, MAX_JSON_BYTES, readJson as readJsonBody, textField } from './_http.js'
 import { checkRate, clientIp } from './_rate-limit.js'
+import { studentCodeForId } from './_student-id.js'
 import { verifyTurnstile } from './_turnstile.js'
 
 export interface Env {
@@ -383,7 +384,7 @@ async function sendWelcomeEmail(env: Env, to: string, name: string): Promise<voi
           `<div style="font-family:Inter,Segoe UI,sans-serif;max-width:540px;margin:0 auto;padding:28px 20px;color:#2c2119;background:#fdfaf5;border:1px solid #e4d9c9;border-radius:12px;">` +
           `<h2 style="font-family:Georgia,serif;font-size:20px;margin:0 0 12px;">Welcome to Empirica, ${safeName} 👋</h2>` +
           `<p style="font-size:14.5px;line-height:1.6;color:#6e5b4e;">Pick a teacher, follow clear self-paced courses, and know exactly where you stand before exam day.</p>` +
-          `<p style="font-size:14px;line-height:1.6;"><a href="https://empirica.pages.dev/courses" style="background:#8a6242;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-weight:600;display:inline-block;">Browse courses</a></p>` +
+          `<p style="font-size:14px;line-height:1.6;"><a href="https://empirica.pages.dev/app/courses" style="background:#8a6242;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-weight:600;display:inline-block;">Browse courses</a></p>` +
           `</div>`,
       }),
     })
@@ -780,6 +781,7 @@ interface UserRow {
   middle_name: string | null
   last_name: string | null
   display_name: string | null
+  student_code: string | null
   avatar_url: string | null
   banner_url: string | null
   newsletter_opt_in: number
@@ -897,6 +899,8 @@ const publicUser = (u: UserRow) => ({
   middleName: (u as { middle_name?: string | null }).middle_name ?? null,
   lastName: u.last_name,
   displayName: u.display_name,
+  /** Stable public ID used for support lookup and the video watermark. */
+  studentCode: u.student_code ?? null,
   avatarUrl: u.avatar_url,
   bannerUrl: u.banner_url,
   newsletterOptIn: u.newsletter_opt_in === 1,
@@ -913,6 +917,46 @@ const publicUser = (u: UserRow) => ({
   banDeleteAt: u.banned_at ? u.banned_at + BAN_RETENTION_MS : null,
   createdAt: u.created_at,
 })
+
+/**
+ * Assign the stable public ID on first use and persist it. The ID is derived
+ * from the user's UUID, so it is deterministic; the unique index is the final
+ * guard. A missing migration must not block authentication.
+ */
+async function ensureStudentCode(env: Env, user: UserRow): Promise<string> {
+  if (user.student_code) return user.student_code
+  const code = await studentCodeForId(user.id)
+  user.student_code = code
+  try {
+    await env.DB.prepare(
+      'UPDATE users SET student_code = ?1 WHERE id = ?2 AND student_code IS NULL',
+    )
+      .bind(code, user.id)
+      .run()
+  } catch (err) {
+    console.error('Could not persist student code:', err)
+  }
+  return code
+}
+
+/** Best-effort audit write. A missing migration must not block the admin action. */
+async function auditAdmin(
+  env: Env,
+  actorId: string,
+  action: string,
+  target?: string | null,
+  detail?: string | null,
+): Promise<void> {
+  try {
+    await env.DB.prepare(
+      'INSERT INTO admin_audit_log (actor_id, action, target, detail, created_at) VALUES (?1, ?2, ?3, ?4, ?5)',
+    )
+      .bind(actorId, action, target ?? null, detail ?? null, Date.now())
+      .run()
+  } catch (err) {
+    console.error('Could not write admin audit log:', err)
+  }
+}
 
 /** 403 that the app turns into a "suspended account" notice with the admin contact. */
 const bannedResponse = (env: Env, u: UserRow) => {
@@ -1031,7 +1075,13 @@ async function consumeVerificationToken(env: Env, email: string, token: string):
   await env.DB.prepare('DELETE FROM email_verification_codes WHERE email = ?1').bind(email.toLowerCase()).run()
 }
 
-async function handleSendVerificationCode(request: Request, env: Env): Promise<Response> {
+async function handleSendVerificationCode(
+  request: Request,
+  env: Env,
+  background: (promise: Promise<unknown>) => void = (promise) => {
+    void promise
+  },
+): Promise<Response> {
   if (isLockdown(env)) return lockdownResponse()
   const ip = clientIp(request)
   if (
@@ -1067,7 +1117,7 @@ async function handleSendVerificationCode(request: Request, env: Env): Promise<R
     json({ ok: true, message: 'If this email is new, a 6-digit verification code has been sent. Check your inbox (and spam folder).' })
   const exists = await env.DB.prepare('SELECT id FROM users WHERE email = ?1').bind(email).first()
   if (exists) {
-    void sendAccountExistsEmail(env, email)
+    background(sendAccountExistsEmail(env, email))
     return genericOk()
   }
 
@@ -1155,7 +1205,13 @@ async function handleVerifyCode(request: Request, env: Env): Promise<Response> {
 
 /* ──────────────────────────── auth handlers ──────────────────────── */
 
-async function handleSignup(request: Request, env: Env): Promise<Response> {
+async function handleSignup(
+  request: Request,
+  env: Env,
+  background: (promise: Promise<unknown>) => void = (promise) => {
+    void promise
+  },
+): Promise<Response> {
   if (isLockdown(env)) return lockdownResponse()
 
   const body = await readJson<{
@@ -1181,7 +1237,8 @@ async function handleSignup(request: Request, env: Env): Promise<Response> {
   const firstName = firstNameField.value
   const middleName = middleNameField.value
   const lastName = lastNameField.value
-  const newsletterOptIn = body.newsletterOptIn !== false ? 1 : 0
+  // Marketing consent must be explicit; do not opt anyone in by default.
+  const newsletterOptIn = body.newsletterOptIn === true ? 1 : 0
   const turnstileToken =
     typeof body.turnstileToken === 'string'
       ? body.turnstileToken
@@ -1203,14 +1260,9 @@ async function handleSignup(request: Request, env: Env): Promise<Response> {
   if (!verificationToken) {
     return json({ error: 'Please verify your email with the 6-digit code first.' }, 400)
   }
-  try {
-    await consumeVerificationToken(env, email, verificationToken)
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : 'Email verification required.'
-    return json({ error: msg }, 403)
-  }
 
-  // CAPTCHA before any account lookup / write.
+  // CAPTCHA before any account lookup / write. Consume the verified email
+  // token only after this check, so a failed CAPTCHA does not burn the code.
   const captcha = await verifyTurnstile(request, env, turnstileToken, 'signup')
   if (!captcha.success) return json({ error: captcha.error }, 403)
 
@@ -1222,22 +1274,32 @@ async function handleSignup(request: Request, env: Env): Promise<Response> {
     return json({ error: 'Too many accounts created from this connection today. Try again tomorrow.' }, 429)
   }
 
+  // Still prove email ownership before the existence check, so this response
+  // cannot be used as an account-existence oracle.
+  try {
+    await consumeVerificationToken(env, email, verificationToken)
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : 'Email verification required.'
+    return json({ error: msg }, 403)
+  }
+
   const exists = await env.DB.prepare('SELECT id FROM users WHERE email = ?1').bind(email).first()
   // Anti-enumeration: identical 200 whether the address is new or registered.
   const genericSignupOk = () =>
     json({ ok: true, message: 'If this email is new, your account has been created. Please log in to continue.' })
   if (exists) {
-    void sendAccountExistsEmail(env, email)
+    background(sendAccountExistsEmail(env, email))
     return genericSignupOk()
   }
 
   const id = crypto.randomUUID()
+  const studentCode = await studentCodeForId(id)
   const { stored: passwordHash, salt } = await hashPasswordV2(password, passwordIterations(env))
   const isAdmin = email === getAdminEmail(env) ? 1 : 0
 
   await env.DB.prepare(
-    `INSERT INTO users (id, email, password_hash, salt, first_name, middle_name, last_name, display_name, role, is_admin, newsletter_opt_in, email_verified, created_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'student', ?9, ?10, 1, ?11)`,
+    `INSERT INTO users (id, email, password_hash, salt, first_name, middle_name, last_name, display_name, student_code, role, is_admin, newsletter_opt_in, email_verified, created_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'student', ?10, ?11, 1, ?12)`,
   )
     .bind(
       id,
@@ -1248,6 +1310,7 @@ async function handleSignup(request: Request, env: Env): Promise<Response> {
       middleName || null,
       lastName || null,
       firstName ? `${firstName}${middleName ? ' ' + middleName : ''}${lastName ? ' ' + lastName : ''}` : null,
+      studentCode,
       isAdmin,
       newsletterOptIn,
       Date.now(),
@@ -1259,7 +1322,7 @@ async function handleSignup(request: Request, env: Env): Promise<Response> {
   await recordTermsAcceptance(env, id)
 
   // New accounts created with a teacher email pattern do nothing special; role upgrades are admin-driven.
-  void sendWelcomeEmail(env, email, firstName || 'there')
+  background(sendWelcomeEmail(env, email, firstName || 'there'))
   // No auto-login: requester must log in, so new vs existing are indistinguishable.
   return genericSignupOk()
 }
@@ -1295,6 +1358,8 @@ async function handleLogin(request: Request, env: Env): Promise<Response> {
     }
     return bannedResponse(env, row)
   }
+
+  await ensureStudentCode(env, row)
 
   // Transparent upgrade: legacy v1 or any stale iteration count → current cost.
   // Verification accepts any stored iteration count, so older hashes are
@@ -1413,6 +1478,8 @@ async function handleResetPassword(request: Request, env: Env): Promise<Response
   // A suspended account must not obtain a session through a reset link.
   if (user.banned === 1) return bannedResponse(env, user)
 
+  await ensureStudentCode(env, user)
+
   const { stored: passwordHash, salt } = await hashPasswordV2(password, passwordIterations(env))
 
   await env.DB.prepare(
@@ -1472,13 +1539,14 @@ async function handleMagicLinkRequest(request: Request, env: Env): Promise<Respo
       return json({ error: 'Too many accounts created from this connection today. Try again tomorrow.' }, 429)
     }
     const id = crypto.randomUUID()
+    const studentCode = await studentCodeForId(id)
     const now = Date.now()
     const { stored: dummyHash, salt: dummySalt } = await hashPasswordV2(randomToken())
     await env.DB.prepare(
-      `INSERT INTO users (id, email, password_hash, salt, first_name, role, email_verified, created_at, last_active)
-       VALUES (?1, ?2, ?3, ?4, ?5, 'student', 0, ?6, ?7)`,
+      `INSERT INTO users (id, email, password_hash, salt, first_name, student_code, role, newsletter_opt_in, email_verified, created_at, last_active)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'student', 0, 0, ?7, ?8)`,
     )
-      .bind(id, email, dummyHash, dummySalt, email.split('@')[0], now, now)
+      .bind(id, email, dummyHash, dummySalt, email.split('@')[0], studentCode, now, now)
       .run()
     user = { id, email, first_name: email.split('@')[0], display_name: email.split('@')[0] }
   }
@@ -1555,6 +1623,8 @@ async function handleMagicVerify(request: Request, env: Env): Promise<Response> 
   }
   // A suspended account must not obtain a session through a magic link.
   if (user.banned === 1) return bannedResponse(env, user)
+
+  await ensureStudentCode(env, user)
 
   // Delete used magic link
   await env.DB.prepare('DELETE FROM magic_links WHERE id = ?1').bind(id).run()
@@ -2392,8 +2462,10 @@ async function roomState(env: Env, row: NonNullable<Awaited<ReturnType<typeof my
   )
     .bind(row.id)
     .first<{ n: number }>()
-  const sessions = await env.DB.prepare('SELECT COUNT(*) AS n FROM teacher_sessions WHERE teacher_id = ?1')
-    .bind(row.id)
+  const sessions = await env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM teacher_sessions WHERE teacher_id = ?1 AND starts_at >= ?2',
+  )
+    .bind(row.id, startedAt ?? 0)
     .first<{ n: number }>()
 
   const maxCourses = unlimited ? null : (row.override_max_courses ?? plan?.maxCourses ?? 0)
@@ -2512,6 +2584,8 @@ function mapCourse(r: CourseRow, enrolled?: boolean) {
 
 async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise<Response> {
   const { request, env } = context
+  /** Keep background emails alive after the response is sent. */
+  const background = (promise: Promise<unknown>) => context.waitUntil(promise)
   const url = new URL(request.url)
   const path = url.pathname.replace(/\/+$/, '') || '/api'
   const method = request.method
@@ -2541,8 +2615,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   }
 
   /* ---------- public / auth ---------- */
-  if (path === '/api/auth/signup' && method === 'POST') return handleSignup(request, env)
-  if (path === '/api/auth/send-code' && method === 'POST') return handleSendVerificationCode(request, env)
+  if (path === '/api/auth/signup' && method === 'POST') return handleSignup(request, env, background)
+  if (path === '/api/auth/send-code' && method === 'POST') return handleSendVerificationCode(request, env, background)
   if (path === '/api/auth/verify-code' && method === 'POST') return handleVerifyCode(request, env)
   if (path === '/api/auth/login' && method === 'POST') return handleLogin(request, env)
   if (path === '/api/auth/logout' && method === 'POST') return handleLogout(request, env)
@@ -2574,6 +2648,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     const user = await userFromRequest(env, request)
     if (!user) return json({ error: 'Unauthorized' }, 401)
     if (user.banned === 1) return bannedResponse(env, user)
+    await ensureStudentCode(env, user)
     return json(publicUser(user))
   }
 
@@ -2635,6 +2710,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     }
 
     const row = await env.DB.prepare('SELECT * FROM users WHERE id = ?1').bind(user.id).first<UserRow>()
+    await ensureStudentCode(env, row!)
     return json(publicUser(row!))
   }
 
@@ -2717,6 +2793,29 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         .all()
     ).results
 
+    const feedback = (
+      await env.DB.prepare(
+        `SELECT id, type, target_type, target_teacher, category, subject, message, contact, rating,
+                status, review_note, created_at, reviewed_at
+         FROM feedback WHERE user_id = ?1 ORDER BY created_at DESC`,
+      )
+        .bind(user.id)
+        .all()
+    ).results
+
+    const therapyRequests = (
+      await env.DB.prepare(
+        `SELECT id, therapist_id, status, reason, goals, preferred_times, contact_note,
+                starts_at, ends_at, price_egp, payment_note, payment_reference, decline_reason,
+                paid_at, payment_confirmed_at, created_at, updated_at
+         FROM therapy_requests WHERE user_id = ?1 ORDER BY created_at DESC`,
+      )
+        .bind(user.id)
+        .all()
+    ).results
+
+    await ensureStudentCode(env, user)
+
     return json({
       exportedAt: new Date().toISOString(),
       user: {
@@ -2726,6 +2825,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       },
       enrollments: enrollments || [],
       lessonProgress: progress || [],
+      feedback: feedback || [],
+      therapyRequests: therapyRequests || [],
     })
   }
 
@@ -2739,7 +2840,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     if (path === '/api/admin/users' && method === 'GET') {
       await purgeExpiredBans(env)
       const { results } = await env.DB.prepare(
-        `SELECT u.id, u.email, u.first_name, u.last_name, u.display_name, u.role, u.is_admin,
+        `SELECT u.id, u.email, u.first_name, u.last_name, u.display_name, u.student_code, u.role, u.is_admin,
                 u.banned, u.ban_reason, u.banned_at, u.created_at, u.last_active, u.avatar_url, u.banner_url,
                 u.newsletter_opt_in,
                 t.id AS teacher_id, t.plan, t.plan_started_at, t.room_status, t.override_unlimited
@@ -2782,6 +2883,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         return json({ error: 'No account with that email — ask them to sign up first.' }, 404)
 
       await env.DB.prepare('UPDATE users SET role = ?1 WHERE id = ?2').bind(role, target.id).run()
+      if (role === 'student') await ensureStudentCode(env, target)
+      await auditAdmin(env, user.id, 'user.role', target.id, `${target.role} -> ${role}`)
 
       const name =
         target.display_name ||
@@ -2820,6 +2923,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       if (body.action === 'revoke_session') {
         await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(target.id).run()
         await env.DB.prepare('UPDATE users SET active_session = NULL WHERE id = ?1').bind(target.id).run()
+        await auditAdmin(env, user.id, 'user.revoke_session', target.id)
         return json({ ok: true, action: 'revoke_session', email: target.email })
       }
 
@@ -2833,6 +2937,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         // kick every device immediately
         await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(target.id).run()
         await env.DB.prepare('UPDATE users SET active_session = NULL WHERE id = ?1').bind(target.id).run()
+        await auditAdmin(env, user.id, 'user.ban', target.id, reason)
         return json({ ok: true, action: 'ban', email: target.email })
       }
 
@@ -2840,6 +2945,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         await env.DB.prepare('UPDATE users SET banned = 0, ban_reason = NULL, banned_at = NULL WHERE id = ?1')
           .bind(target.id)
           .run()
+        await auditAdmin(env, user.id, 'user.unban', target.id)
         return json({ ok: true, action: 'unban', email: target.email })
       }
 
@@ -2850,6 +2956,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         if ((body.confirmEmail ?? '').trim().toLowerCase() !== target.email.toLowerCase())
           return json({ error: 'Type the account email to confirm permanent deletion.' }, 400)
         await deleteUserPermanently(env, target)
+        await auditAdmin(env, user.id, 'user.delete', target.email)
         return json({ ok: true, action: 'delete', email: target.email })
       }
 
@@ -2870,6 +2977,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         await env.DB.prepare('INSERT INTO enrollments (user_id, course_id, price_paid, created_at) VALUES (?1, ?2, 0, ?3)')
           .bind(target.id, courseId, Date.now())
           .run()
+        await auditAdmin(env, user.id, 'user.enroll', target.id, String(courseId))
       } catch {
         return json({ error: 'Already enrolled.' }, 409)
       }
@@ -2916,6 +3024,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         await env.DB.prepare('UPDATE feedback SET status = ?1, review_note = ?2, reviewed_at = ?3 WHERE id = ?4')
           .bind('rejected', clean(body.note, 500) || null, Date.now(), fb.id)
           .run()
+        await auditAdmin(env, user.id, 'feedback.reject', String(fb.id), clean(body.note, 500) || null)
         return json({ ok: true, status: 'rejected' })
       }
       if (body.action === 'approve' && fb.type === 'room_request') {
@@ -2929,12 +3038,14 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         await env.DB.prepare('UPDATE feedback SET status = ?1, review_note = ?2, reviewed_at = ?3 WHERE id = ?4')
           .bind('approved', clean(body.note, 500) || null, Date.now(), fb.id)
           .run()
+        await auditAdmin(env, user.id, 'feedback.approve_room', String(fb.id), fb.user_id)
         return json({ ok: true, status: 'approved' })
       }
       if (body.action === 'approve') {
         await env.DB.prepare('UPDATE feedback SET status = ?1, review_note = ?2, reviewed_at = ?3 WHERE id = ?4')
           .bind('approved', clean(body.note, 500) || null, Date.now(), fb.id)
           .run()
+        await auditAdmin(env, user.id, 'feedback.approve', String(fb.id))
         return json({ ok: true, status: 'approved' })
       }
       return json({ error: 'Unknown action.' }, 400)
@@ -3022,6 +3133,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           Date.now(),
         )
         .run()
+      await auditAdmin(env, user.id, 'course.create', String(res.meta.last_row_id), String(teacherId))
       return json({ ok: true, id: res.meta.last_row_id, teacherId, teacherName: teacher.name })
     }
 
@@ -3056,6 +3168,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           env.DB.prepare('UPDATE courses SET teacher_id = ?1 WHERE id = ?2').bind(teacherId, id),
         ),
       )
+      await auditAdmin(env, user.id, 'course.assign', courseIds.join(','), String(teacherId))
       return json({
         ok: true,
         teacherId,
@@ -3104,6 +3217,15 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           .bind(body.roomStatus, Number(teacherPlan[1]))
           .run()
       }
+      await auditAdmin(
+        env,
+        user.id,
+        'teacher.plan',
+        String(Number(teacherPlan[1])),
+        [body.plan ? `plan=${body.plan}` : '', body.roomStatus ? `status=${body.roomStatus}` : '']
+          .filter(Boolean)
+          .join(' '),
+      )
       return json({ ok: true })
     }
 
@@ -3249,6 +3371,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           id,
         )
         .run()
+      await auditAdmin(env, user.id, 'teacher.limits', String(id), JSON.stringify(body))
       return json({ ok: true })
     }
 
@@ -3265,6 +3388,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       await env.DB.prepare('UPDATE lessons SET storage_path = ?1, video_key_enc = ?2 WHERE id = ?3')
         .bind(storagePath, keyEnc, Number(lessonVideo[1]))
         .run()
+      await auditAdmin(env, user.id, 'lesson.video', String(Number(lessonVideo[1])), storagePath)
       return json({ ok: true })
     }
 
@@ -3332,6 +3456,13 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           Date.now(),
         )
         .run()
+      await auditAdmin(
+        env,
+        user.id,
+        'announcement.broadcast',
+        announcementId,
+        `${emails.length} recipients`,
+      )
 
       return json({
         ok: true,
@@ -4188,7 +4319,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     const now = Date.now()
     const { results } = await env.DB.prepare(
       `SELECT DISTINCT ts.id, ts.title, ts.starts_at, ts.ends_at, ts.started_at, ts.ended_at,
-              t.id AS teacher_id, t.name AS teacher_name
+              ts.meet_url_enc, t.id AS teacher_id, t.name AS teacher_name
        FROM teacher_sessions ts
        JOIN teachers t ON t.id = ts.teacher_id
        JOIN courses c ON c.teacher_id = t.id
@@ -4207,22 +4338,29 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         ends_at: number
         started_at: number | null
         ended_at: number | null
+        meet_url_enc: string | null
         teacher_id: number
         teacher_name: string
       }>()
-    return json(
-      (results || []).map((r) => ({
+    const out = []
+    for (const r of results || []) {
+      // The optional Meet link is only for enrolled students, and only from
+      // 10 minutes before the session until it ends.
+      const revealable = now >= r.starts_at - 10 * 60 * 1000 && now <= r.ends_at
+      out.push({
         id: r.id,
         title: r.title,
         startsAt: r.starts_at,
         endsAt: r.ends_at,
         startedAt: r.started_at,
         endedAt: r.ended_at,
+        meetUrl: revealable && r.meet_url_enc ? await decryptAtRest(env, r.meet_url_enc) : null,
         teacherId: r.teacher_id,
         teacherName: r.teacher_name,
         roomName: liveRoomName(r.teacher_id),
-      })),
-    )
+      })
+    }
+    return json(out)
   }
 
   /* ---------- student data ---------- */
@@ -4563,13 +4701,24 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       if (!p) return json({ error: 'Unknown plan.' }, 400)
       if (state.plan?.active && state.plan.key !== 'free')
         return json({ error: 'Plan still active — ask admin to change it.' }, 409)
-      await env.DB.prepare('UPDATE teachers SET plan = ?1, plan_started_at = ?2 WHERE id = ?3')
-        .bind(p.key, Date.now(), room.id)
+      // A free trial is a one-time offer. Paid plans are activated by the
+      // admin after payment; the teacher can request one, but not self-grant it.
+      if (p.key === 'free' && room.plan_started_at)
+        return json(
+          { error: 'Your free trial has already been used. Ask the admin to activate a plan.' },
+          409,
+        )
+      const pending = p.key !== 'free'
+      const now = Date.now()
+      await env.DB.prepare(
+        'UPDATE teachers SET plan = ?1, plan_started_at = ?2, room_status = ?3 WHERE id = ?4',
+      )
+        .bind(p.key, now, pending ? 'pending' : 'active', room.id)
         .run()
       await env.DB.prepare('INSERT INTO teacher_plan_history (teacher_id, plan, started_at, created_at) VALUES (?1, ?2, ?3, ?4)')
-        .bind(room.id, p.key, Date.now(), Date.now())
+        .bind(room.id, p.key, now, now)
         .run()
-      return json({ ok: true, plan: p.key })
+      return json({ ok: true, plan: p.key, pending })
     }
 
     if (path === '/api/teacher/my-courses' && method === 'GET') {
@@ -4837,9 +4986,14 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     }
 
     if (path === '/api/teacher/students' && method === 'GET') {
+      // One query instead of one-per-student: a full class stays well under
+      // D1's 50-query free-plan limit.
       const { results } = await env.DB.prepare(
         `SELECT e.id AS enrollment_id, u.id, u.email, u.display_name, u.first_name, u.last_name,
-                c.name AS course_name, e.course_id, e.created_at AS enrolled_at
+                u.student_code, c.name AS course_name, e.course_id, e.created_at AS enrolled_at,
+                (SELECT COUNT(*) FROM lesson_progress p
+                 JOIN lessons l ON l.id = p.lesson_id
+                 WHERE p.user_id = u.id AND l.course_id = e.course_id) AS lessons_done
          FROM enrollments e
          JOIN users u ON u.id = e.user_id
          JOIN courses c ON c.id = e.course_id
@@ -4848,37 +5002,31 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       )
         .bind(room.id)
         .all<{
-        enrollment_id: number
-        id: string
-        email: string
-        display_name: string | null
-        first_name: string | null
-        last_name: string | null
-        course_name: string
-        course_id: number
-        enrolled_at: number
-      }>()
-      const out = []
-      for (const r of results || []) {
-        const doneRow = await env.DB.prepare(
-          `SELECT COUNT(*) AS n FROM lesson_progress p
-           JOIN lessons l ON l.id = p.lesson_id
-           WHERE p.user_id = ?1 AND l.course_id = ?2`,
-        )
-          .bind(r.id, r.course_id)
-          .first<{ n: number }>()
-        out.push({
+          enrollment_id: number
+          id: string
+          email: string
+          display_name: string | null
+          first_name: string | null
+          last_name: string | null
+          student_code: string | null
+          course_name: string
+          course_id: number
+          enrolled_at: number
+          lessons_done: number
+        }>()
+      return json(
+        (results || []).map((r) => ({
           enrollmentId: r.enrollment_id,
           id: r.id,
           email: r.email,
+          studentCode: r.student_code,
           displayName: r.display_name || [r.first_name, r.last_name].filter(Boolean).join(' ') || null,
           courseName: r.course_name,
           courseId: r.course_id,
           enrolledAt: r.enrolled_at,
-          lessonsDone: doneRow?.n ?? 0,
-        })
-      }
-      return json(out)
+          lessonsDone: r.lessons_done ?? 0,
+        })),
+      )
     }
 
     // Teachers can revoke a student's access to one of their own courses.

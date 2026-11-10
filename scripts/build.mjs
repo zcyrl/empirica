@@ -47,11 +47,13 @@ writeFileSync(
 /app/assets/*
   Cache-Control: public, max-age=31536000, immutable
 
-# Public styles and scripts can be cached briefly so floods hit the edge.
+# Landing CSS/JS filenames are not hashed, so revalidate on every page load.
+# A long cache served stale layouts/scripts after a deploy. The hashed app
+# bundle under /app/assets/* is still cached immutably above.
 /css/*
-  Cache-Control: public, max-age=604800
+  Cache-Control: public, max-age=0, must-revalidate
 /js/*
-  Cache-Control: public, max-age=3600
+  Cache-Control: public, max-age=0, must-revalidate
 
 # HTML entry points must revalidate so deploys are picked up immediately.
 /
@@ -69,12 +71,22 @@ writeFileSync(
 
 writeFileSync(
   join(dist, '_redirects'),
-  `/login          /app/login          302
-/signup         /app/signup         302
-/register       /app/signup         302
-/feedback       /app/feedback       302
-/profile        /app/profile        302
-/reset-password /app/reset-password 302
+  `/login           /app/login           302
+/signup          /app/signup          302
+/register        /app/signup          302
+/feedback        /app/feedback        302
+/profile         /app/profile         302
+/reset-password  /app/reset-password  302
+/courses         /app/courses         302
+/dashboard       /app/dashboard       302
+/manage-courses  /app/manage-courses  302
+/live-sessions   /app/live-sessions   302
+/homework        /app/homework        302
+/history         /app/history         302
+/therapy         /app/therapy         302
+/users           /app/users           302
+/requests        /app/requests        302
+/teacher         /app/teacher         302
 `,
 )
 

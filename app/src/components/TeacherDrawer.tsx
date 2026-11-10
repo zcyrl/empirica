@@ -93,9 +93,11 @@ export default function TeacherDrawer({
     try {
       await api(`/api/admin/teachers/${teacherId}/plan`, {
         method: 'POST',
-        body: JSON.stringify({ plan }),
+        // Setting a plan is the admin's confirmation step: activate the room
+        // at the same time so a pending request becomes usable.
+        body: JSON.stringify({ plan, roomStatus: 'active' }),
       })
-      push('Plan updated and recorded in the subscription history.')
+      push('Plan activated and recorded in the subscription history.')
       const d = await api<TeacherDetail>(`/api/admin/teachers/${teacherId}`)
       setData(d)
       onChanged()

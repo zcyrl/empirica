@@ -8,6 +8,7 @@ interface StudentRow {
   enrollmentId: number
   id: string
   email: string
+  studentCode: string | null
   displayName: string | null
   courseName: string
   courseId: number
@@ -67,6 +68,9 @@ export default function Students() {
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[14px] font-semibold">{s.displayName || s.email.split('@')[0]}</p>
                 <p className="font-ui truncate text-[12px] text-muted">{s.email}</p>
+                {s.studentCode && (
+                  <p className="font-mono text-[11px] tracking-wide text-muted/80">{s.studentCode}</p>
+                )}
               </div>
               <span className="font-ui rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300">
                 {s.courseName}
