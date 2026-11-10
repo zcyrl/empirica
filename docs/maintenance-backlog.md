@@ -438,3 +438,4 @@ Add one line per finished task: date, task number, commit hash. This makes it
 obvious when the list is stale.
 
 - 2026-11-03 — repo cleanup, security commits, backlog created (`7e977d0`)
+- 2026-11-11 — tasks 1, 2, 3, 7, 8; student IDs + video watermarks; admin audit; plan/session/lesson-nav/dashboard fixes (`6b3820d`)
