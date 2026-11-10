@@ -409,7 +409,7 @@
       var password = (authModalPassword ? authModalPassword.value : "");
       var firstName = (authModalFirstName ? authModalFirstName.value : "").trim();
       var lastName = (authModalLastName ? authModalLastName.value : "").trim();
-      var newsletter = authModalNewsletter ? authModalNewsletter.checked : true;
+      var newsletter = authModalNewsletter ? authModalNewsletter.checked : false;
 
       if (!email) {
         if (authModalError) {
@@ -502,25 +502,15 @@
     };
   }
 
-  // Intercept all data-login and data-signup clicks
+  // The landing no longer owns a duplicate auth form. The app's /app/login and
+  // /app/signup forms are the single source of truth; signup needs the 6-digit
+  // email verification step that only the app implements.
   $$("[data-login]").forEach(function (a) {
-    a.href = "#login";
-    a.onclick = function (e) {
-      e.preventDefault();
-      var d = $("#auth");
-      if (d && typeof d.close === "function" && d.open) d.close();
-      openAuthModal("login");
-    };
+    a.href = C.LOGIN_URL || "/app/login";
   });
 
   $$("[data-signup]").forEach(function (a) {
-    a.href = "#signup";
-    a.onclick = function (e) {
-      e.preventDefault();
-      var d = $("#auth");
-      if (d && typeof d.close === "function" && d.open) d.close();
-      openAuthModal("signup");
-    };
+    a.href = C.SIGNUP_URL || "/app/signup";
   });
 
   /* ==========================================================================
@@ -914,7 +904,7 @@
   function openAuth() {
     if (typeof dlg.close === "function" && dlg.open) dlg.close();
     else dlg.removeAttribute("open");
-    openAuthModal("signup");
+    window.location.href = C.SIGNUP_URL || "/app/signup";
   }
 
   function closeAuth() {

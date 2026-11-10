@@ -15,6 +15,7 @@ import {
   CheckCircle2,
   Download,
   FileSpreadsheet,
+  Copy,
   Eye,
   EyeOff,
   Bell,
@@ -43,6 +44,18 @@ export default function ProfilePage() {
   // Uploading state
   const [isUploadingBanner, setIsUploadingBanner] = useState(false)
   const [isUploadingPfp, setIsUploadingPfp] = useState(false)
+  const [idCopied, setIdCopied] = useState(false)
+
+  const copyStudentCode = async () => {
+    if (!user?.studentCode) return
+    try {
+      await navigator.clipboard.writeText(user.studentCode)
+      setIdCopied(true)
+      window.setTimeout(() => setIdCopied(false), 1800)
+    } catch {
+      push('Could not copy your ID.', 'err')
+    }
+  }
 
   // Edit personal info state
   const [isEditingInfo, setIsEditingInfo] = useState(false)
@@ -623,6 +636,26 @@ export default function ProfilePage() {
                 </div>
                 <span className="font-mono text-[12.5px] font-semibold text-text">
                   {maskEmail(user?.email, hideEmail)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3 py-1.5 border-b border-border/50">
+                <span className="text-muted">
+                  {user?.role === 'student' ? 'Student ID' : 'Account ID'}
+                </span>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="font-mono text-[12px] font-semibold text-text truncate">
+                    {user?.studentCode || 'Assigned on next sign-in'}
+                  </span>
+                  {user?.studentCode && (
+                    <button
+                      type="button"
+                      onClick={() => void copyStudentCode()}
+                      className="inline-flex shrink-0 items-center justify-center rounded p-1 text-muted transition-colors hover:bg-surface-2 hover:text-text"
+                      title="Copy ID"
+                    >
+                      {idCopied ? <CheckCircle2 size={13} /> : <Copy size={13} />}
+                    </button>
+                  )}
                 </span>
               </div>
               <div className="flex items-center justify-between py-1.5">

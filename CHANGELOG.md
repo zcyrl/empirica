@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.4.1 — 2026-11-11
+
+### Student IDs and video security
+
+- Added a stable public student ID (`EMP-XXXX-XXXX-XXXX`) derived from the user UUID with SHA-256 + Crockford Base32, stored in `users.student_code` with a unique index.
+- Added the ID to the profile (copyable), the teacher's student list, lesson video playback, and the student live classroom.
+- Added a moving timestamped watermark plus a static corner badge to lesson video and the student live room. It is a traceability deterrent, not DRM. See `docs/student-ids.md`.
+- Added `functions/api/_student-id.js`, tests, the migration, and `scripts/backfill-student-codes.mjs`.
+
+### Fixes
+
+- Landing-page sign-up and log-in now go to the app's `/app/signup` and `/app/login` flows instead of the stale duplicate modal. Signup keeps the 6-digit email verification step.
+- Paid teacher plans are now requested and left `pending` for admin activation; the free trial is one-time. Teachers can no longer self-grant a paid plan.
+- Live-session usage now counts sessions since `plan_started_at`, so monthly/yearly caps reset with the plan period.
+- Fixed the lesson-player sidebar navigating to `/app/app/lesson/...` and bouncing to the dashboard.
+- Welcome email and default announcement CTA now point to `/app/courses`; old app routes redirect to `/app/*`.
+- Dashboard "Continue watching" cards now link to the next lesson.
+- Student live sessions now expose the optional teacher Meet link within 10 minutes of the start.
+- Newsletter opt-in is off by default (landing, app, and API).
+- `/privacy/` and `/terms/` theme initialisation moved to `js/theme-init.js`, so the static CSP no longer blocks it.
+- `/css/*` now revalidates instead of caching a week without a content hash.
+- Teacher student list uses one aggregate query instead of one per student.
+- Welcome and "account exists" emails use `context.waitUntil`, and a failed CAPTCHA no longer consumes the email verification token.
+- Account data export now includes feedback and therapy requests.
+- R2 video docs corrected: the bucket is not enabled yet; the optional binding is documented in `wrangler.jsonc`.
+
 ## Unreleased — 2026-11-08
 
 ### Security

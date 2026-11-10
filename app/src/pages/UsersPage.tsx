@@ -69,7 +69,7 @@ export default function UsersPage() {
   const [bannerUrl, setBannerUrl] = useState('https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=1200&auto=format&fit=crop&q=80')
   const [description, setDescription] = useState('')
   const [actionText, setActionText] = useState('Explore New Features')
-  const [actionUrl, setActionUrl] = useState('https://empirica.pages.dev/courses')
+  const [actionUrl, setActionUrl] = useState('https://empirica.pages.dev/app/courses')
   const [sendingBroadcast, setSendingBroadcast] = useState(false)
 
   const reload = () => {
@@ -1002,7 +1002,7 @@ export default function UsersPage() {
                       type="url"
                       value={actionUrl}
                       onChange={(e) => setActionUrl(e.target.value)}
-                      placeholder="https://empirica.pages.dev/courses"
+                      placeholder="https://empirica.pages.dev/app/courses"
                       className="w-full rounded-xl border border-border bg-bg px-3.5 py-2 text-[13px] text-text outline-none focus:border-accent"
                     />
                   </div>

@@ -1,7 +1,7 @@
 {
   "name": "empirica",
   "private": true,
-  "version": "1.4.0",
+  "version": "1.4.1",
   "type": "module",
   "scripts": {
     "build": "npm run build --prefix app && node scripts/build.mjs",
@@ -10,8 +10,16 @@
     "db:migrate:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-11-01-security-hardening.sql",
     "db:migrate:terms": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-08-terms-consent.sql",
     "db:migrate:terms:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-11-08-terms-consent.sql",
+    "db:migrate:student-codes": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-11-student-codes.sql",
+    "db:migrate:student-codes:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-11-11-student-codes.sql",
+    "db:migrate:admin-audit": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-11-admin-audit.sql",
+    "db:migrate:admin-audit:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-11-11-admin-audit.sql",
+    "db:student-codes": "node scripts/backfill-student-codes.mjs --remote",
+    "db:student-codes:local": "node scripts/backfill-student-codes.mjs --local",
     "db:cleanup-anonymous": "npx wrangler d1 execute empirica --remote --file=server/maintenance/cleanup-anonymous.sql",
     "db:cleanup-anonymous:local": "npx wrangler d1 execute empirica --local --file=server/maintenance/cleanup-anonymous.sql",
+    "test": "node --test functions/api/*.test.mjs",
+    "typecheck:api": "npx wrangler types worker-configuration.d.ts && app/node_modules/.bin/tsc -p functions/tsconfig.json",
     "livekit:install": "npm install --prefix server/livekit-express",
     "livekit:api": "npm run dev --prefix server/livekit-express"
   }

@@ -8,7 +8,9 @@ only to students enrolled in that course. The playlist file by itself is useless
 ## One-time setup
 
 1. Enable **R2** in the Cloudflare dashboard (Storage & Databases → R2 → Enable,
-   free tier is 10 GB). The bucket `empirica-videos` is already bound to the app.
+   free tier is 10 GB), create the `empirica-videos` bucket, then uncomment the
+   `r2_buckets` binding in `wrangler.jsonc` and redeploy. Until then
+   `/api/video/*` returns 503 by design; YouTube lesson links still work.
 2. Export your token for uploads: `set -x CLOUDFLARE_API_TOKEN ...`
 3. Make sure `ffmpeg`, `openssl`, `rclone`, and `wrangler` are installed (they are on this machine).
 

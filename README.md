@@ -2,13 +2,13 @@
 
 Empirica is a learning platform for IGCSE and national-curriculum teachers and students. It combines course delivery, homework, live online classes, and private therapy sessions in one application.
 
-**Version:** 1.3.0
+**Version:** 1.4.1
 
 **Production:** https://empirica.pages.dev
 
 ## What the platform does
 
-- Students browse courses, enroll, follow lessons, submit homework, and track progress.
+- Students browse courses, enroll, follow lessons, review homework assignments, and track progress.
 - Teachers manage courses, lessons, students, live sessions, and their own room plan.
 - Admins manage accounts, roles, teacher room plans, course-to-teacher assignment, feedback, and email announcements. Banned accounts are removed automatically after 90 days and can be deleted permanently sooner.
 - Therapists review private session requests, confirm dates and prices, and release Google Meet links after payment.
@@ -68,6 +68,15 @@ LiveKit Ingress must be enabled on the project. The stream key is treated as a s
 
 See [docs/live-classroom.md](docs/live-classroom.md) for the full implementation notes and manual test checklist.
 
+## Student IDs and video watermarks
+
+Every account gets a stable public ID such as `EMP-7K4Q-9M2X-8A3F`. It is
+derived from the user's UUID (SHA-256 + Crockford Base32), stored in
+`users.student_code`, and shown in the profile and the teacher's student list.
+Lesson videos and the student live classroom show it with a timestamp in a
+moving watermark, so a re-shared recording identifies the account it came from.
+The watermark is a deterrent, not DRM. See [docs/student-ids.md](docs/student-ids.md).
+
 ## Therapy sessions and Google Meet
 
 Therapy is request-based. A client submits a request with their reason, goals, preferred times, and an optional contact note. The therapist confirms a date, duration, price, and payment instructions. After the client marks the payment as sent and the therapist confirms it, the API creates a private Google Calendar event with a Meet conference and stores the join link encrypted in D1. The client sees the link only from 10 minutes before the session until it ends; the therapist can copy it from the therapy portal.
@@ -80,7 +89,7 @@ Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REFRESH_TOKEN`
 - Zustand for auth, theme, and toast state
 - Cloudflare Pages Functions for the API
 - Cloudflare D1 for application data
-- Cloudflare R2 for hosted video
+- Cloudflare R2 for hosted video (optional; see [docs/INGEST.md](docs/INGEST.md))
 - LiveKit for real-time classrooms
 - Resend for transactional and announcement email
 
@@ -89,13 +98,16 @@ Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REFRESH_TOKEN`
 ```text
 app/                         React SPA (served at /app)
 functions/api/[[route]].ts   Cloudflare Pages API
+functions/api/_student-id.js  Stable student ID algorithm
 functions/app/[[path]].ts    SPA fallback
 server/schema.sql            D1 schema
 server/migrations/           One-off schema migrations for existing databases
-server/livekit-express/      Optional Node/Express LiveKit API reference
+server/livekit-express/      Optional Node/Express LiveKit API reference (not deployed)
 docs/live-classroom.md       Live classroom architecture and test plan
 docs/google-meet.md          Therapy Google Meet setup and test plan
+docs/student-ids.md          Student ID and video watermark design
 scripts/build.mjs            Builds dist/ for Pages
+scripts/backfill-student-codes.mjs  Backfills IDs for existing accounts
 wrangler.jsonc               Pages project and D1 binding
 ```
 
@@ -147,9 +159,13 @@ The Vite development server proxies `/api` to `127.0.0.1:8787`.
 | `LIVEKIT_API_KEY` | Yes, for live classes | LiveKit API key |
 | `LIVEKIT_API_SECRET` | Yes, for live classes | LiveKit API secret |
 | `RESEND_API_TOKEN` | For email | Resend API token |
-| `EMAIL_FROM` | No | Sender for outbound email |
+| `EMAIL_FROM` | Yes, for real email | Sender on a Resend-verified domain |
 | `ADMIN_EMAIL` | No | Admin contact address |
+| `TURNSTILE_SECRET` | Yes, in production | Server-side Turnstile secret; signup/feedback fail closed without it |
 | `TOKEN_ENC_KEY` | For encrypted links | 32-byte (64 hex chars) key for stored meeting links |
+| `PASSWORD_ITERATIONS` | No | PBKDF2 work factor, 50,000–600,000 (default 50,000) |
+| `CANONICAL_HOST` | No | Custom domain for the `*.pages.dev` redirect; leave `DOMAIN_HERE` until it exists |
+| `LOCKDOWN` | No | `1` pauses signup, teacher requests and feedback |
 | `GOOGLE_CLIENT_ID` | For auto Meet links | Google OAuth client ID |
 | `GOOGLE_CLIENT_SECRET` | For auto Meet links | Google OAuth client secret |
 | `GOOGLE_REFRESH_TOKEN` | For auto Meet links | Refresh token with the `calendar.events` scope |
@@ -163,6 +179,7 @@ npx wrangler pages secret put LIVEKIT_URL --project-name empirica
 npx wrangler pages secret put LIVEKIT_API_KEY --project-name empirica
 npx wrangler pages secret put LIVEKIT_API_SECRET --project-name empirica
 npx wrangler pages secret put RESEND_API_TOKEN --project-name empirica
+npx wrangler pages secret put TURNSTILE_SECRET --project-name empirica
 npx wrangler pages secret put TOKEN_ENC_KEY --project-name empirica
 npx wrangler pages secret put GOOGLE_CLIENT_ID --project-name empirica
 npx wrangler pages secret put GOOGLE_CLIENT_SECRET --project-name empirica
@@ -187,6 +204,10 @@ npx wrangler d1 execute empirica --remote --file=server/schema.sql
 
 The `live_join_requests` table is required by the classroom waiting room. Apply the schema change before deploying the waiting-room code.
 
+The student-code and admin-audit migrations are additive and can be applied
+before deploying code that uses them. Run the backfill after the student-code
+migration (commands below).
+
 For an existing database, apply the Google Meet migration before deploying the auto-created Meet links:
 
 ```bash
@@ -210,6 +231,31 @@ npx wrangler d1 execute empirica --local  --file=server/migrations/2026-11-01-li
 npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-01-live-session-class.sql
 ```
 
+Apply the student-code migration before deploying the student ID and watermark,
+then backfill existing accounts:
+
+```bash
+npm run db:migrate:student-codes:local
+npm run db:student-codes:local
+
+npm run db:migrate:student-codes
+npm run db:student-codes
+```
+
+Apply the admin audit migration before deploying the admin audit trail:
+
+```bash
+npm run db:migrate:admin-audit:local
+npm run db:migrate:admin-audit
+```
+
+Run the unit tests and the API typecheck:
+
+```bash
+npm test
+npm run typecheck:api
+```
+
 ## Build and deploy
 
 ```bash
@@ -221,10 +267,11 @@ npx wrangler pages deploy dist --project-name empirica
 
 ## Versioning
 
-Versions follow semantic versioning. The current release is **1.3.0**. See [CHANGELOG.md](CHANGELOG.md) for release notes.
+Versions follow semantic versioning. The current release is **1.4.1**. See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## Security
 
+- Every student has a stable public ID (`EMP-…`) shown in the profile and used in the lesson/live video watermark. The watermark is a deterrent, not DRM; see [docs/student-ids.md](docs/student-ids.md).
 - Do not commit `.dev.vars`, `.env` files, API tokens, or LiveKit secrets.
 - Use Cloudflare secrets for production credentials.
 - Rotate any credential that has been pasted into chat, a commit, or an issue.

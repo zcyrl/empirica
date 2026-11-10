@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS users (
   middle_name   TEXT,
   last_name     TEXT,
   display_name  TEXT,
+  student_code  TEXT,                              -- stable public ID for support & video watermarks
   avatar_url    TEXT,
   banner_url    TEXT,
   newsletter_opt_in INTEGER NOT NULL DEFAULT 1,
@@ -59,6 +60,9 @@ CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start);
 
 CREATE INDEX IF NOT EXISTS idx_users_anonymous_last_active
   ON users(is_anonymous, last_active);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_student_code
+  ON users(student_code) WHERE student_code IS NOT NULL;
 
 -- Email verification (6-digit code). Code stored as SHA-256; after the code
 -- is confirmed a single-use verification token is issued for signup.
@@ -301,4 +305,19 @@ CREATE TABLE IF NOT EXISTS announcements (
   created_at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_announcements_created ON announcements(created_at DESC);
+
+-- ── Admin audit trail ────────────────────────────────────────────────
+-- High-risk admin mutations (roles, bans, deletion, plans, broadcasts).
+-- The actor is linked to users; the target is stored as text so the record
+-- survives the target account being deleted.
+CREATE TABLE IF NOT EXISTS admin_audit_log (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor_id   TEXT REFERENCES users(id) ON DELETE SET NULL,
+  action     TEXT NOT NULL,
+  target     TEXT,
+  detail     TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_log(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_actor ON admin_audit_log(actor_id, created_at DESC);
 

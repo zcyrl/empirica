@@ -47,6 +47,8 @@ import {
 import { isTeacherScreenParticipant } from '../../lib/livekitHelpers'
 import { useSessionTimer } from '../../lib/useSessionTimer'
 import { cn } from '../../lib/cn'
+import { useAuthStore } from '../../store/authStore'
+import SecurityWatermark from '../SecurityWatermark'
 import ConnectionBadge from './ConnectionBadge'
 import DeviceIssueBanner from './DeviceIssueBanner'
 import LiveStage from './LiveStage'
@@ -62,6 +64,7 @@ export default function StudentLiveRoom() {
   const [connectionError, setConnectionError] = useState<string | null>(null)
   const [leaveReason, setLeaveReason] = useState<number | null>(null)
   const navigate = useNavigate()
+  const user = useAuthStore((s) => s.user)
 
   const requestAccess = useCallback(async () => {
     if (!roomName) {
@@ -190,32 +193,35 @@ export default function StudentLiveRoom() {
   }
 
   return (
-    <LiveKitRoom
-      token={session.token}
-      serverUrl={session.wsUrl}
-      connect
-      audio={false}
-      video={false}
-      options={{
-        adaptiveStream: true,
-        dynacast: true,
-        disconnectOnPageLeave: true,
-      }}
-      onMediaDeviceFailure={(failure, kind) =>
-        setDeviceIssue(describeMediaDeviceFailure(failure, mediaKindToIssueKind(kind)))
-      }
-      onError={(error) => setConnectionError(error.message)}
-      onDisconnected={(reason) => setLeaveReason(reason ?? -1)}
-      className="min-h-[100dvh]"
-    >
-      <RoomAudioRenderer />
-      <StudentRoomInner
-        session={session}
-        deviceIssue={deviceIssue}
-        setDeviceIssue={setDeviceIssue}
-        connectionError={connectionError}
-      />
-    </LiveKitRoom>
+    <div className="relative min-h-[100dvh]">
+      <LiveKitRoom
+        token={session.token}
+        serverUrl={session.wsUrl}
+        connect
+        audio={false}
+        video={false}
+        options={{
+          adaptiveStream: true,
+          dynacast: true,
+          disconnectOnPageLeave: true,
+        }}
+        onMediaDeviceFailure={(failure, kind) =>
+          setDeviceIssue(describeMediaDeviceFailure(failure, mediaKindToIssueKind(kind)))
+        }
+        onError={(error) => setConnectionError(error.message)}
+        onDisconnected={(reason) => setLeaveReason(reason ?? -1)}
+        className="min-h-[100dvh]"
+      >
+        <RoomAudioRenderer />
+        <StudentRoomInner
+          session={session}
+          deviceIssue={deviceIssue}
+          setDeviceIssue={setDeviceIssue}
+          connectionError={connectionError}
+          studentCode={user?.studentCode || user?.alias || 'Empirica'}
+        />
+      </LiveKitRoom>
+    </div>
   )
 }
 
@@ -360,11 +366,13 @@ function StudentRoomInner({
   deviceIssue,
   setDeviceIssue,
   connectionError,
+  studentCode,
 }: {
   session: LiveTokenResponse
   deviceIssue: DeviceIssue | null
   setDeviceIssue: (issue: DeviceIssue | null) => void
   connectionError: string | null
+  studentCode: string
 }) {
   const room = useRoomContext()
   const connectionState = useConnectionState()
@@ -558,7 +566,9 @@ function StudentRoomInner({
         </div>
       )}
 
-      <main className="flex min-h-0 flex-1 flex-col p-2.5 sm:p-4" ref={stageRef}>
+      <main className="relative flex min-h-0 flex-1 flex-col p-2.5 sm:p-4" ref={stageRef}>
+        {/* Inside the fullscreen stage, so the traceability mark survives fullscreen. */}
+        <SecurityWatermark code={studentCode} context="LIVE" />
         {(deviceIssue || connectionError || handError) && (
           <div className="mb-2.5 space-y-2">
             {connectionError && (
