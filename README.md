@@ -106,6 +106,7 @@ server/livekit-express/      Optional Node/Express LiveKit API reference (not de
 docs/live-classroom.md       Live classroom architecture and test plan
 docs/google-meet.md          Therapy Google Meet setup and test plan
 docs/student-ids.md          Student ID and video watermark design
+main-domain/README.md        Domain purchase and launch plan (waiting on purchase)
 scripts/build.mjs            Builds dist/ for Pages
 scripts/backfill-student-codes.mjs  Backfills IDs for existing accounts
 wrangler.jsonc               Pages project and D1 binding
