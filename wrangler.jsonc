@@ -9,6 +9,11 @@
       "database_id": "d5478f66-4f65-488a-8998-ea7728bafec3"
     }
   ],
+  // Realtime board sessions. The BoardRoom Durable Object lives in the
+  // separate `empirica-board` worker (board-worker/); deploy it first.
+  "durable_objects": {
+    "bindings": [{ "name": "BOARD", "class_name": "BoardRoom", "script_name": "empirica-board" }]
+  },
   // Hosted HLS video is optional. Enable R2 in the Cloudflare dashboard,
   // create the `empirica-videos` bucket, then uncomment this binding.
   // "r2_buckets": [

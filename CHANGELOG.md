@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — 2026-11-12
+
+### Board sessions
+
+- Added live board sessions: a teacher-only writing board scheduled like a live class. **Start board session** sits next to **Start live class**; the schedule form has a Live class / Board session switch.
+- Board page (`/app/board/:id`) with header tabs for every opened item, a right-edge semicircle launcher (Whiteboard, Notes, Past papers, Graph paper), and a toolbar with pen, highlighter, eraser, laser pointer, zoom, undo/redo, add page and clear.
+- Notes accept PDF, images and TXT/Markdown; past papers accept PDF only (signature checked). Files are rendered to page images on the teacher's device; students never download pdf.js or the original file.
+- Students watch read-only, follow the teacher's tab and viewport, and can browse freely with **Back to teacher**.
+- Board colour (8 presets + custom) and grid options (plain, squares, ruled lines, dots; three spacings) per tab.
+- Waiting room: students must be admitted by the teacher; approval is remembered per board. Nothing on the board, including page images and voice, reaches a waiting student.
+- Teacher-only student list on a snapping left bar: admit/decline, mute/unmute, lower hands, remove; ✋ on raised hands with a chime and toast. Only the teacher sees the student count.
+- Board voice over the existing LiveKit project: teacher mic to the class, students hidden and listen-only, unmuted students speak privately to the teacher.
+- Realtime relay on a Cloudflare Durable Object (`board-worker/`, hibernatable WebSockets, SQLite storage). Requires `server/migrations/2026-11-12-board-sessions.sql` and `npm run board:deploy` before the Pages deploy.
+
 ## 1.4.1 — 2026-11-11
 
 ### Student IDs and video security

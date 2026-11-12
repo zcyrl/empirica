@@ -68,6 +68,19 @@ LiveKit Ingress must be enabled on the project. The stream key is treated as a s
 
 See [docs/live-classroom.md](docs/live-classroom.md) for the full implementation notes and manual test checklist.
 
+## Board sessions
+
+A live writing board that only the teacher can write on, scheduled like a live
+class (**Teacher → Live Sessions → Start board session**, or the **Board session**
+switch in the schedule form). Enrolled students watch in real time and follow
+the teacher's tab and view. The teacher opens a clean whiteboard, notes (PDF,
+images, TXT/Markdown), past papers (PDF only) or graph paper from the
+semicircle launcher; each opens as a tab in the board header.
+
+Realtime sync runs on a Cloudflare Durable Object in a separate worker
+(`board-worker/`), which must be deployed before the Pages project. See
+[docs/board-sessions.md](docs/board-sessions.md).
+
 ## Student IDs and video watermarks
 
 Every account gets a stable public ID such as `EMP-7K4Q-9M2X-8A3F`. It is
@@ -99,6 +112,8 @@ Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REFRESH_TOKEN`
 app/                         React SPA (served at /app)
 functions/api/[[route]].ts   Cloudflare Pages API
 functions/api/_student-id.js  Stable student ID algorithm
+functions/api/_board.ts      Board session auth + forwarding to the Durable Object
+board-worker/                Board relay worker (BoardRoom Durable Object)
 functions/app/[[path]].ts    SPA fallback
 server/schema.sql            D1 schema
 server/migrations/           One-off schema migrations for existing databases
@@ -106,6 +121,7 @@ server/livekit-express/      Optional Node/Express LiveKit API reference (not de
 docs/live-classroom.md       Live classroom architecture and test plan
 docs/google-meet.md          Therapy Google Meet setup and test plan
 docs/student-ids.md          Student ID and video watermark design
+docs/board-sessions.md       Board sessions: design, deploy and test plan
 main-domain/README.md        Domain purchase and launch plan (waiting on purchase)
 scripts/build.mjs            Builds dist/ for Pages
 scripts/backfill-student-codes.mjs  Backfills IDs for existing accounts
@@ -150,7 +166,14 @@ In a second terminal, run the SPA:
 npm run dev --prefix app
 ```
 
-The Vite development server proxies `/api` to `127.0.0.1:8787`.
+The Vite development server proxies `/api` (including the board WebSocket) to `127.0.0.1:8787`.
+
+For board sessions, also run the Durable Object worker in a third terminal
+before starting `wrangler pages dev`:
+
+```bash
+npm run board:dev
+```
 
 ## Environment variables
 
@@ -241,6 +264,15 @@ npm run db:student-codes:local
 
 npm run db:migrate:student-codes
 npm run db:student-codes
+```
+
+Apply the board-session migration and deploy the board worker before deploying
+the board feature (see [docs/board-sessions.md](docs/board-sessions.md)):
+
+```bash
+npm run db:migrate:boards:local
+npm run db:migrate:boards
+npm run board:deploy
 ```
 
 Apply the admin audit migration before deploying the admin audit trail:

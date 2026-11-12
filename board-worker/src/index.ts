@@ -1,0 +1,818 @@
+/**
+ * Empirica board relay — one Durable Object per board session.
+ *
+ * The Pages API (functions/api/_board.ts) authenticates every request and then
+ * forwards it to `BOARD.get(idFromName("board-<sessionId>"))`. This worker has
+ * no public route, so the `x-board-*` headers set by the Pages API are trusted.
+ *
+ * Latency choices
+ *  - Messages are relayed to viewers *before* anything is written to storage,
+ *    so the Durable Object output gate never holds a broadcast back.
+ *  - In-progress strokes are streamed point-by-point and kept in memory only;
+ *    a stroke is persisted once, when the teacher lifts the pen.
+ *  - Hibernatable WebSockets: an idle board costs nothing, and a wake-up
+ *    restores the per-socket role from the socket attachment.
+ *
+ * Waiting room
+ *  - A student socket starts "pending": it receives only `wait`/`me`/`teacher`
+ *    messages and none of the board until the teacher admits them.
+ *  - Approval is remembered per student for this board, so a reconnect or a
+ *    reload does not ask again. Students never learn about other students.
+ *
+ * Protocol (JSON text frames, short keys)
+ *   teacher → server
+ *     s0 {id, tab, tool, c, w}       stroke start
+ *     sp {id, p:[x,y,…]}             stroke points (appended)
+ *     s1 {id}                        stroke end (persisted)
+ *     add {s:[stroke…]}              re-add strokes (redo / paste)
+ *     del {ids:[…]}                  erase strokes
+ *     clear {tab}                    erase every stroke on a tab
+ *     tab+ {tab}  tabu {tab}  tab- {id}  act {id}
+ *     page {tab, i, a}               page i of tab now has asset hash a
+ *     view {tab, r:[x,y,w,h]}        teacher viewport, board units
+ *     ptr {tab, x, y} | {tab:null}   laser pointer
+ *     admit {u} | {all}              let a waiting student in
+ *     deny {u}                       decline a waiting student
+ *     remove {u}                     remove an admitted student
+ *     mute {u, m} | {all, m}         mute (m=true) / unmute a student
+ *     lower {u} | {all}              lower a raised hand
+ *   student → server
+ *     hand {up}                      raise / lower own hand
+ *   any → server
+ *     ping {n}                       → pong {n}
+ *   server → client
+ *     init {tabs, active, view, live, teacher, role}
+ *     sb {s:[stroke…]}               stroke batch (initial sync)
+ *     ready {}                       initial sync complete
+ *     pres {n}                       admitted students online (teacher only)
+ *     roster {p:[…]}                 students and requests (teacher only)
+ *     hand {u, n, up}                a student raised/lowered a hand (teacher only)
+ *     me {s, m, h}                   a student's own status (that student only)
+ *     wait {}                        waiting for the teacher to admit you
+ *     teacher {on}                   teacher connected? (students)
+ *     end {}                         session ended
+ *     … plus every teacher board message above, relayed verbatim.
+ */
+
+import { DurableObject } from 'cloudflare:workers'
+
+export interface Env {
+  BOARD: DurableObjectNamespace<BoardRoom>
+}
+
+type Role = 'teacher' | 'viewer'
+interface Attachment {
+  role: Role
+  uid: string
+  name: string
+  code: string
+  /** Student admitted to the board (always true for the teacher). */
+  ok: boolean
+}
+
+export interface Stroke {
+  id: string
+  tab: string
+  tool: 'pen' | 'hl'
+  c: string
+  w: number
+  p: number[]
+}
+
+interface Page {
+  w: number
+  h: number
+  a?: string | null
+}
+interface Tab {
+  id: string
+  kind: 'whiteboard' | 'notes' | 'paper' | 'graph'
+  title: string
+  /** Background pattern: none | grid | lines | dots */
+  bg?: string
+  /** Pattern spacing in board units. */
+  gs?: number
+  /** Page colour. */
+  pc?: string
+  pages: Page[]
+}
+
+type Status = 'pending' | 'approved' | 'denied' | 'removed'
+type Person = {
+  uid: string
+  name: string
+  code: string
+  status: Status
+  muted: number
+  hand: number
+}
+
+const MAX_MSG_BYTES = 512 * 1024
+const MAX_POINTS = 40_000
+const MAX_TABS = 24
+const MAX_PAGES = 150
+const MAX_ASSET_BYTES = 2_000_000
+const MAX_STROKES = 50_000
+const INIT_CHUNK_BYTES = 200_000
+const HAND_COOLDOWN_MS = 2_000
+const ID_RE = /^[A-Za-z0-9_-]{1,40}$/
+const UID_RE = /^[A-Za-z0-9-]{1,64}$/
+const HASH_RE = /^[a-f0-9]{64}$/
+const COLOR_RE = /^#[0-9a-fA-F]{6}$/
+const BG_PATTERNS = new Set(['none', 'grid', 'lines', 'dots'])
+const ASSET_TYPES = new Set(['image/webp', 'image/png', 'image/jpeg'])
+
+const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n)
+
+function cleanPoints(p: unknown): number[] | null {
+  if (!Array.isArray(p) || p.length % 2 !== 0 || p.length > MAX_POINTS) return null
+  const out: number[] = new Array(p.length)
+  for (let i = 0; i < p.length; i++) {
+    const v = p[i]
+    if (!finite(v) || Math.abs(v) > 1e6) return null
+    out[i] = Math.round(v * 10) / 10
+  }
+  return out
+}
+
+function cleanStroke(s: unknown, tabs: Map<string, Tab>): Stroke | null {
+  if (!s || typeof s !== 'object') return null
+  const o = s as Record<string, unknown>
+  if (typeof o.id !== 'string' || !ID_RE.test(o.id)) return null
+  if (typeof o.tab !== 'string' || !tabs.has(o.tab)) return null
+  if (o.tool !== 'pen' && o.tool !== 'hl') return null
+  if (typeof o.c !== 'string' || !COLOR_RE.test(o.c)) return null
+  if (!finite(o.w) || o.w <= 0 || o.w > 200) return null
+  const p = cleanPoints(o.p ?? [])
+  if (!p) return null
+  return { id: o.id, tab: o.tab, tool: o.tool, c: o.c, w: o.w, p }
+}
+
+function cleanTab(t: unknown): Tab | null {
+  if (!t || typeof t !== 'object') return null
+  const o = t as Record<string, unknown>
+  if (typeof o.id !== 'string' || !ID_RE.test(o.id)) return null
+  if (o.kind !== 'whiteboard' && o.kind !== 'notes' && o.kind !== 'paper' && o.kind !== 'graph') return null
+  const title = typeof o.title === 'string' ? o.title.replace(/[<>]/g, '').slice(0, 120) : ''
+  if (!Array.isArray(o.pages) || o.pages.length > MAX_PAGES) return null
+  const pages: Page[] = []
+  for (const pg of o.pages) {
+    if (!pg || typeof pg !== 'object') return null
+    const q = pg as Record<string, unknown>
+    if (!finite(q.w) || !finite(q.h) || q.w <= 0 || q.h <= 0 || q.w > 10000 || q.h > 20000) return null
+    const a = typeof q.a === 'string' && HASH_RE.test(q.a) ? q.a : null
+    pages.push({ w: q.w, h: q.h, a })
+  }
+  const tab: Tab = { id: o.id, kind: o.kind, title, pages }
+  if (typeof o.bg === 'string' && BG_PATTERNS.has(o.bg)) tab.bg = o.bg
+  if (finite(o.gs) && o.gs >= 10 && o.gs <= 100) tab.gs = Math.round(o.gs)
+  if (typeof o.pc === 'string' && COLOR_RE.test(o.pc)) tab.pc = o.pc.toLowerCase()
+  return tab
+}
+
+export class BoardRoom extends DurableObject<Env> {
+  private sql: SqlStorage
+  private tabs = new Map<string, Tab>()
+  private tabOrder: string[] = []
+  private active: string | null = null
+  private view: { tab: string; r: number[] } | null = null
+  /** Strokes being drawn right now (not yet persisted). */
+  private live = new Map<string, Stroke>()
+  private seq = 0
+  private ended = false
+  /** Socket → attachment cache (rebuilt lazily after hibernation). */
+  private atts = new WeakMap<WebSocket, Attachment>()
+  private lastHand = new Map<string, number>()
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env)
+    this.sql = ctx.storage.sql
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`)
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS strokes (id TEXT PRIMARY KEY, tab TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL)`,
+    )
+    this.sql.exec(`CREATE INDEX IF NOT EXISTS strokes_tab ON strokes(tab)`)
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS assets (hash TEXT PRIMARY KEY, mime TEXT NOT NULL, size INTEGER NOT NULL, data BLOB NOT NULL, created INTEGER NOT NULL)`,
+    )
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS people (uid TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT NOT NULL, status TEXT NOT NULL, muted INTEGER NOT NULL DEFAULT 1, hand INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL)`,
+    )
+    for (const row of this.sql.exec<{ k: string; v: string }>(`SELECT k, v FROM meta`)) {
+      if (row.k === 'tabs') {
+        const list = JSON.parse(row.v) as Tab[]
+        for (const t of list) this.tabs.set(t.id, t)
+        this.tabOrder = list.map((t) => t.id)
+      } else if (row.k === 'active') this.active = row.v
+      else if (row.k === 'ended') this.ended = row.v === '1'
+    }
+    const top = this.sql.exec<{ s: number | null }>(`SELECT MAX(seq) AS s FROM strokes`).one()
+    this.seq = top.s ?? 0
+    // Respond to keepalive pings without waking the object.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ka"}', '{"t":"ka"}'))
+  }
+
+  /* ───────────── HTTP (reached only through the Pages API binding) ───────────── */
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url)
+    const role = request.headers.get('x-board-role') as Role | null
+    const uid = request.headers.get('x-board-user') || ''
+
+    if (url.pathname === '/ws') {
+      if (request.headers.get('Upgrade') !== 'websocket') return new Response('Expected websocket', { status: 426 })
+      if (role !== 'teacher' && role !== 'viewer') return new Response('Forbidden', { status: 403 })
+      if (!UID_RE.test(uid)) return new Response('Forbidden', { status: 403 })
+      if (role === 'teacher' && this.ended) this.setEnded(false)
+      const name = safeHeader(request.headers.get('x-board-name'), 80) || 'Student'
+      const code = safeHeader(request.headers.get('x-board-code'), 32)
+      const pair = new WebSocketPair()
+      const [client, server] = Object.values(pair) as [WebSocket, WebSocket]
+      this.ctx.acceptWebSocket(server, [role])
+
+      if (role === 'teacher') {
+        this.setAtt(server, { role, uid, name, code, ok: true })
+        this.sendInit(server, role)
+        this.sendRoster(server)
+        this.broadcast({ t: 'teacher', on: true }, 'viewer')
+      } else {
+        const person = this.upsertPerson(uid, name, code)
+        const ok = person.status === 'approved'
+        this.setAtt(server, { role, uid, name, code, ok })
+        server.send(JSON.stringify({ t: 'teacher', on: this.teacherOnline() }))
+        this.sendMe(server, person)
+        if (ok) this.sendInit(server, role)
+        else server.send('{"t":"wait"}')
+        this.sendRoster()
+      }
+      this.sendPresence()
+      return new Response(null, { status: 101, webSocket: client })
+    }
+
+    if (url.pathname === '/person' && request.method === 'GET') {
+      const who = url.searchParams.get('u') || ''
+      const p = this.person(who)
+      return Response.json(p ? { status: p.status, muted: p.muted === 1 } : { status: 'none', muted: true })
+    }
+
+    if (url.pathname === '/assets' && request.method === 'POST') {
+      if (role !== 'teacher') return new Response('Forbidden', { status: 403 })
+      const mime = (request.headers.get('content-type') || '').split(';')[0].trim()
+      if (!ASSET_TYPES.has(mime)) return Response.json({ error: 'Unsupported image type.' }, { status: 415 })
+      const buf = await request.arrayBuffer()
+      if (buf.byteLength === 0 || buf.byteLength > MAX_ASSET_BYTES)
+        return Response.json({ error: 'Page image is too large.' }, { status: 413 })
+      const digest = await crypto.subtle.digest('SHA-256', buf)
+      const hash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+      this.sql.exec(
+        `INSERT OR IGNORE INTO assets (hash, mime, size, data, created) VALUES (?, ?, ?, ?, ?)`,
+        hash,
+        mime,
+        buf.byteLength,
+        buf,
+        Date.now(),
+      )
+      return Response.json({ hash })
+    }
+
+    const assetMatch = url.pathname.match(/^\/assets\/([a-f0-9]{64})$/)
+    if (assetMatch && request.method === 'GET') {
+      // Page images are only for the teacher and admitted students.
+      if (role !== 'teacher' && this.person(uid)?.status !== 'approved')
+        return new Response('Forbidden', { status: 403 })
+      const rows = this.sql
+        .exec<{ mime: string; data: ArrayBuffer }>(`SELECT mime, data FROM assets WHERE hash = ?`, assetMatch[1])
+        .toArray()
+      if (!rows.length) return new Response('Not found', { status: 404 })
+      return new Response(rows[0].data, {
+        headers: {
+          'content-type': rows[0].mime,
+          // Content-addressed, so a hash never changes meaning.
+          'cache-control': 'private, max-age=31536000, immutable',
+        },
+      })
+    }
+
+    if (url.pathname === '/end' && request.method === 'POST') {
+      this.setEnded(true)
+      this.live.clear()
+      this.sql.exec(`UPDATE people SET hand = 0, muted = 1`)
+      this.broadcast({ t: 'end' })
+      for (const ws of this.ctx.getWebSockets('viewer')) {
+        try {
+          ws.close(4000, 'Session ended')
+        } catch {
+          /* already closed */
+        }
+      }
+      this.sendRoster()
+      return Response.json({ ok: true })
+    }
+
+    if (url.pathname === '/wipe' && request.method === 'POST') {
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.close(4001, 'Session deleted')
+        } catch {
+          /* already closed */
+        }
+      }
+      await this.ctx.storage.deleteAll()
+      this.tabs.clear()
+      this.tabOrder = []
+      this.active = null
+      this.live.clear()
+      return Response.json({ ok: true })
+    }
+
+    if (url.pathname === '/info' && request.method === 'GET') {
+      return Response.json({
+        tabs: this.tabOrder.length,
+        viewers: this.admittedOnline(),
+        teacher: this.teacherOnline(),
+      })
+    }
+
+    return new Response('Not found', { status: 404 })
+  }
+
+  /* ───────────── WebSocket handlers ───────────── */
+
+  async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
+    if (typeof raw !== 'string' || raw.length > MAX_MSG_BYTES) return
+    let msg: Record<string, unknown>
+    try {
+      msg = JSON.parse(raw)
+    } catch {
+      return
+    }
+    if (!msg || typeof msg !== 'object') return
+    const att = this.att(ws)
+    if (msg.t === 'ping') {
+      ws.send(JSON.stringify({ t: 'pong', n: msg.n }))
+      return
+    }
+    if (!att) return
+    if (att.role === 'teacher') return this.handleTeacher(ws, msg)
+    // Students may only raise or lower their own hand, once admitted.
+    if (msg.t === 'hand' && att.ok) this.handleHand(att, msg.up === true)
+  }
+
+  async webSocketClose(ws: WebSocket, code: number) {
+    try {
+      ws.close(code === 1005 || code === 1006 ? 1000 : code, 'closing')
+    } catch {
+      /* already closed */
+    }
+    this.afterDisconnect(ws)
+  }
+
+  async webSocketError(ws: WebSocket) {
+    this.afterDisconnect(ws)
+  }
+
+  private afterDisconnect(ws: WebSocket) {
+    const att = this.att(ws)
+    if (att?.role === 'teacher') {
+      const stillThere = this.ctx
+        .getWebSockets('teacher')
+        .some((s) => s !== ws && s.readyState === WebSocket.OPEN)
+      if (!stillThere) {
+        // Persist anything that was mid-stroke so it is not lost.
+        for (const s of this.live.values()) if (s.p.length >= 2) this.persistStroke(s)
+        this.live.clear()
+        this.broadcast({ t: 'teacher', on: false }, 'viewer')
+        this.broadcast({ t: 'ptr', tab: null }, 'viewer')
+      }
+    }
+    this.sendPresence(ws)
+    if (att?.role === 'viewer') this.sendRoster(undefined, ws)
+  }
+
+  /* ───────────── students ───────────── */
+
+  private handleHand(att: Attachment, up: boolean) {
+    const now = Date.now()
+    if (up && now - (this.lastHand.get(att.uid) ?? 0) < HAND_COOLDOWN_MS) return
+    if (up) this.lastHand.set(att.uid, now)
+    const p = this.person(att.uid)
+    if (!p || p.status !== 'approved') return
+    if (!!p.hand === up) return
+    this.sql.exec(`UPDATE people SET hand = ?, updated = ? WHERE uid = ?`, up ? now : 0, now, att.uid)
+    this.broadcast({ t: 'hand', u: att.uid, n: p.name, up }, 'teacher')
+    this.sendMeTo(att.uid)
+    this.sendRoster()
+  }
+
+  private handlePeople(m: Record<string, unknown>) {
+    const all = m.all === true
+    const target = typeof m.u === 'string' && UID_RE.test(m.u) ? m.u : null
+    if (!all && !target) return
+    const now = Date.now()
+    switch (m.t) {
+      case 'admit': {
+        const uids = all
+          ? this.sql
+              .exec<{ uid: string }>(`SELECT uid FROM people WHERE status = 'pending'`)
+              .toArray()
+              .map((r) => r.uid)
+          : [target!]
+        for (const u of uids) {
+          const res = this.sql.exec(
+            `UPDATE people SET status = 'approved', muted = 1, hand = 0, updated = ? WHERE uid = ? AND status = 'pending'`,
+            now,
+            u,
+          )
+          if (!res.rowsWritten) continue
+          for (const ws of this.socketsOf(u)) {
+            const a = this.att(ws)!
+            this.setAtt(ws, { ...a, ok: true })
+            this.sendMe(ws, this.person(u)!)
+            this.sendInit(ws, 'viewer')
+          }
+        }
+        break
+      }
+      case 'deny':
+      case 'remove': {
+        if (!target) return
+        const status: Status = m.t === 'deny' ? 'denied' : 'removed'
+        this.sql.exec(
+          `UPDATE people SET status = ?, muted = 1, hand = 0, updated = ? WHERE uid = ?`,
+          status,
+          now,
+          target,
+        )
+        for (const ws of this.socketsOf(target)) {
+          try {
+            ws.send(JSON.stringify({ t: 'me', s: status, m: true, h: 0 }))
+            ws.close(4002, m.t === 'deny' ? 'Request declined' : 'Removed by the teacher')
+          } catch {
+            /* closing */
+          }
+        }
+        break
+      }
+      case 'mute': {
+        const muted = m.m !== false
+        if (all) this.sql.exec(`UPDATE people SET muted = ?, updated = ? WHERE status = 'approved'`, muted ? 1 : 0, now)
+        else
+          this.sql.exec(
+            // Unmuting answers a raised hand, so lower it too.
+            `UPDATE people SET muted = ?, hand = CASE WHEN ? = 0 THEN 0 ELSE hand END, updated = ? WHERE uid = ? AND status = 'approved'`,
+            muted ? 1 : 0,
+            muted ? 1 : 0,
+            now,
+            target,
+          )
+        if (all) for (const p of this.people()) this.sendMeTo(p.uid)
+        else this.sendMeTo(target!)
+        break
+      }
+      case 'lower': {
+        if (all) this.sql.exec(`UPDATE people SET hand = 0, updated = ? WHERE hand <> 0`, now)
+        else this.sql.exec(`UPDATE people SET hand = 0, updated = ? WHERE uid = ?`, now, target)
+        if (all) for (const p of this.people()) this.sendMeTo(p.uid)
+        else this.sendMeTo(target!)
+        break
+      }
+    }
+    this.sendRoster()
+    this.sendPresence()
+  }
+
+  private person(uid: string): Person | null {
+    const rows = this.sql.exec<Person>(`SELECT uid, name, code, status, muted, hand FROM people WHERE uid = ?`, uid).toArray()
+    return rows[0] ?? null
+  }
+
+  private people(): Person[] {
+    return this.sql
+      .exec<Person>(`SELECT uid, name, code, status, muted, hand FROM people ORDER BY updated DESC LIMIT 500`)
+      .toArray()
+  }
+
+  /** Record a student's arrival; a declined/removed student asks again. */
+  private upsertPerson(uid: string, name: string, code: string): Person {
+    const now = Date.now()
+    const existing = this.person(uid)
+    if (!existing) {
+      this.sql.exec(
+        `INSERT INTO people (uid, name, code, status, muted, hand, updated) VALUES (?, ?, ?, 'pending', 1, 0, ?)`,
+        uid,
+        name,
+        code,
+        now,
+      )
+    } else {
+      const status = existing.status === 'approved' ? 'approved' : 'pending'
+      this.sql.exec(
+        `UPDATE people SET name = ?, code = ?, status = ?, updated = ? WHERE uid = ?`,
+        name,
+        code,
+        status,
+        now,
+        uid,
+      )
+    }
+    return this.person(uid)!
+  }
+
+  private socketsOf(uid: string): WebSocket[] {
+    return this.ctx.getWebSockets('viewer').filter((ws) => this.att(ws)?.uid === uid)
+  }
+
+  private sendMe(ws: WebSocket, p: Person) {
+    try {
+      ws.send(JSON.stringify({ t: 'me', s: p.status, m: p.muted === 1, h: p.hand }))
+    } catch {
+      /* closing */
+    }
+  }
+
+  private sendMeTo(uid: string) {
+    const p = this.person(uid)
+    if (!p) return
+    for (const ws of this.socketsOf(uid)) this.sendMe(ws, p)
+  }
+
+  /** Roster for the teacher: waiting requests and admitted students. */
+  private sendRoster(to?: WebSocket, closing?: WebSocket) {
+    const online = new Map<string, boolean>()
+    for (const ws of this.ctx.getWebSockets('viewer')) {
+      if (ws === closing || ws.readyState !== WebSocket.OPEN) continue
+      const a = this.att(ws)
+      if (a) online.set(a.uid, true)
+    }
+    const p = this.people()
+      .filter((x) => x.status === 'approved' || (x.status === 'pending' && online.has(x.uid)))
+      .map((x) => ({ u: x.uid, n: x.name, c: x.code, s: x.status, on: online.has(x.uid), m: x.muted === 1, h: x.hand }))
+    const data = JSON.stringify({ t: 'roster', p })
+    for (const ws of to ? [to] : this.ctx.getWebSockets('teacher')) {
+      try {
+        ws.send(data)
+      } catch {
+        /* closing */
+      }
+    }
+  }
+
+  /* ───────────── teacher operations ───────────── */
+
+  private handleTeacher(sender: WebSocket, m: Record<string, unknown>) {
+    switch (m.t) {
+      case 'admit':
+      case 'deny':
+      case 'remove':
+      case 'mute':
+      case 'lower':
+        return this.handlePeople(m)
+      case 's0': {
+        const s = cleanStroke({ ...m, p: [] }, this.tabs)
+        if (!s) return
+        this.live.set(s.id, s)
+        this.relay(sender, { t: 's0', id: s.id, tab: s.tab, tool: s.tool, c: s.c, w: s.w })
+        return
+      }
+      case 'sp': {
+        const s = typeof m.id === 'string' ? this.live.get(m.id) : undefined
+        const p = cleanPoints(m.p)
+        if (!s || !p || s.p.length + p.length > MAX_POINTS) return
+        for (const v of p) s.p.push(v)
+        this.relay(sender, { t: 'sp', id: s.id, p })
+        return
+      }
+      case 's1': {
+        const s = typeof m.id === 'string' ? this.live.get(m.id) : undefined
+        if (!s) return
+        this.live.delete(s.id)
+        this.relay(sender, { t: 's1', id: s.id })
+        if (s.p.length >= 2) this.persistStroke(s)
+        return
+      }
+      case 'add': {
+        if (!Array.isArray(m.s) || m.s.length > 2000) return
+        const list: Stroke[] = []
+        for (const raw of m.s) {
+          const s = cleanStroke(raw, this.tabs)
+          if (s && s.p.length >= 2) list.push(s)
+        }
+        if (!list.length) return
+        this.relay(sender, { t: 'add', s: list })
+        for (const s of list) this.persistStroke(s)
+        return
+      }
+      case 'del': {
+        if (!Array.isArray(m.ids) || m.ids.length > 5000) return
+        const ids = m.ids.filter((x): x is string => typeof x === 'string' && ID_RE.test(x))
+        if (!ids.length) return
+        this.relay(sender, { t: 'del', ids })
+        for (const id of ids) {
+          this.live.delete(id)
+          this.sql.exec(`DELETE FROM strokes WHERE id = ?`, id)
+        }
+        return
+      }
+      case 'clear': {
+        if (typeof m.tab !== 'string' || !this.tabs.has(m.tab)) return
+        this.relay(sender, { t: 'clear', tab: m.tab })
+        for (const [id, s] of this.live) if (s.tab === m.tab) this.live.delete(id)
+        this.sql.exec(`DELETE FROM strokes WHERE tab = ?`, m.tab)
+        return
+      }
+      case 'tab+':
+      case 'tabu': {
+        const tab = cleanTab(m.tab)
+        if (!tab) return
+        const exists = this.tabs.has(tab.id)
+        if (m.t === 'tab+' && !exists && this.tabs.size >= MAX_TABS) return
+        if (m.t === 'tabu' && !exists) return
+        this.tabs.set(tab.id, tab)
+        if (!exists) this.tabOrder.push(tab.id)
+        this.relay(sender, { t: m.t, tab })
+        this.saveTabs()
+        return
+      }
+      case 'tab-': {
+        if (typeof m.id !== 'string' || !this.tabs.has(m.id)) return
+        const id = m.id
+        this.relay(sender, { t: 'tab-', id })
+        this.tabs.delete(id)
+        this.tabOrder = this.tabOrder.filter((x) => x !== id)
+        for (const [sid, s] of this.live) if (s.tab === id) this.live.delete(sid)
+        this.sql.exec(`DELETE FROM strokes WHERE tab = ?`, id)
+        if (this.active === id) this.setActive(this.tabOrder[0] ?? null)
+        this.saveTabs()
+        return
+      }
+      case 'act': {
+        if (typeof m.id !== 'string' || !this.tabs.has(m.id)) return
+        this.relay(sender, { t: 'act', id: m.id })
+        this.setActive(m.id)
+        return
+      }
+      case 'page': {
+        const tab = typeof m.tab === 'string' ? this.tabs.get(m.tab) : undefined
+        const i = m.i
+        if (!tab || typeof i !== 'number' || !Number.isInteger(i) || i < 0 || i >= tab.pages.length) return
+        if (typeof m.a !== 'string' || !HASH_RE.test(m.a)) return
+        tab.pages[i].a = m.a
+        this.relay(sender, { t: 'page', tab: tab.id, i, a: m.a })
+        this.saveTabs()
+        return
+      }
+      case 'view': {
+        if (typeof m.tab !== 'string' || !this.tabs.has(m.tab)) return
+        const r = cleanPoints(m.r)
+        if (!r || r.length !== 4) return
+        this.view = { tab: m.tab, r }
+        this.relay(sender, { t: 'view', tab: m.tab, r })
+        return
+      }
+      case 'ptr': {
+        if (m.tab === null) return this.relay(sender, { t: 'ptr', tab: null })
+        if (typeof m.tab !== 'string' || !finite(m.x) || !finite(m.y)) return
+        this.relay(sender, { t: 'ptr', tab: m.tab, x: Math.round(m.x), y: Math.round(m.y) })
+        return
+      }
+    }
+  }
+
+  /* ───────────── helpers ───────────── */
+
+  private att(ws: WebSocket): Attachment | null {
+    let a = this.atts.get(ws)
+    if (!a) {
+      a = (ws.deserializeAttachment() as Attachment | null) ?? undefined
+      if (a) this.atts.set(ws, a)
+    }
+    return a ?? null
+  }
+
+  private setAtt(ws: WebSocket, a: Attachment) {
+    ws.serializeAttachment(a)
+    this.atts.set(ws, a)
+  }
+
+  private teacherOnline() {
+    return this.ctx.getWebSockets('teacher').some((s) => s.readyState === WebSocket.OPEN)
+  }
+
+  private admittedOnline(closing?: WebSocket) {
+    const uids = new Set<string>()
+    for (const ws of this.ctx.getWebSockets('viewer')) {
+      if (ws === closing || ws.readyState !== WebSocket.OPEN) continue
+      const a = this.att(ws)
+      if (a?.ok) uids.add(a.uid)
+    }
+    return uids.size
+  }
+
+  private persistStroke(s: Stroke) {
+    const count = this.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM strokes`).one().n
+    if (count >= MAX_STROKES) return
+    this.seq += 1
+    this.sql.exec(
+      `INSERT OR REPLACE INTO strokes (id, tab, seq, data) VALUES (?, ?, ?, ?)`,
+      s.id,
+      s.tab,
+      this.seq,
+      JSON.stringify(s),
+    )
+  }
+
+  private saveTabs() {
+    const list = this.tabOrder.map((id) => this.tabs.get(id)).filter(Boolean)
+    this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('tabs', ?)`, JSON.stringify(list))
+  }
+
+  private setActive(id: string | null) {
+    this.active = id
+    if (id) this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('active', ?)`, id)
+    else this.sql.exec(`DELETE FROM meta WHERE k = 'active'`)
+  }
+
+  private setEnded(v: boolean) {
+    this.ended = v
+    this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('ended', ?)`, v ? '1' : '0')
+  }
+
+  private sendInit(ws: WebSocket, role: Role) {
+    const tabs = this.tabOrder.map((id) => this.tabs.get(id)).filter(Boolean)
+    ws.send(
+      JSON.stringify({
+        t: 'init',
+        role,
+        tabs,
+        active: this.active,
+        view: this.view,
+        live: [...this.live.values()],
+        teacher: this.teacherOnline(),
+      }),
+    )
+    // Stream persisted strokes in bounded chunks so one frame never gets huge.
+    let batch: string[] = []
+    let bytes = 0
+    for (const row of this.sql.exec<{ data: string }>(`SELECT data FROM strokes ORDER BY seq`)) {
+      batch.push(row.data)
+      bytes += row.data.length
+      if (bytes >= INIT_CHUNK_BYTES) {
+        ws.send(`{"t":"sb","s":[${batch.join(',')}]}`)
+        batch = []
+        bytes = 0
+      }
+    }
+    if (batch.length) ws.send(`{"t":"sb","s":[${batch.join(',')}]}`)
+    ws.send('{"t":"ready"}')
+  }
+
+  /** Send to the teacher's other tabs and to admitted students (not the sender). */
+  private relay(sender: WebSocket, msg: unknown) {
+    const data = JSON.stringify(msg)
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === sender) continue
+      const a = this.att(ws)
+      if (!a?.ok) continue
+      try {
+        ws.send(data)
+      } catch {
+        /* closing */
+      }
+    }
+  }
+
+  /** Broadcast to a role; board content only ever reaches admitted students. */
+  private broadcast(msg: unknown, tag?: Role) {
+    const data = JSON.stringify(msg)
+    const t = (msg as { t?: string }).t
+    const toPending = t === 'teacher' || t === 'end'
+    for (const ws of this.ctx.getWebSockets(tag)) {
+      if (!toPending && !this.att(ws)?.ok) continue
+      try {
+        ws.send(data)
+      } catch {
+        /* closing */
+      }
+    }
+  }
+
+  private sendPresence(closing?: WebSocket) {
+    this.broadcast({ t: 'pres', n: this.admittedOnline(closing) }, 'teacher')
+  }
+}
+
+function safeHeader(v: string | null, max: number) {
+  if (!v) return ''
+  try {
+    return decodeURIComponent(v).replace(/[<>\u0000-\u001f]/g, '').trim().slice(0, max)
+  } catch {
+    return ''
+  }
+}
+
+export default {
+  async fetch(): Promise<Response> {
+    // No public surface: the Pages API talks to BoardRoom through its binding.
+    return new Response('Not found', { status: 404 })
+  },
+} satisfies ExportedHandler<Env>

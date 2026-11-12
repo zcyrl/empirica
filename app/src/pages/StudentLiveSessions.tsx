@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Clock, Video } from 'lucide-react'
+import { Clock, PenLine, Video } from 'lucide-react'
 import { api } from '../lib/api'
 import { useToastStore } from '../store/toastStore'
 import { useNow, useTabRefresh } from '../lib/useNow'
@@ -18,6 +18,7 @@ interface StudentSession {
   teacherName: string
   roomName: string
   meetUrl: string | null
+  kind?: 'live' | 'board'
 }
 
 const fmt = (ts: number) =>
@@ -69,6 +70,8 @@ export default function StudentLiveSessions() {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {rows.map((s) => {
             const live = s.startedAt !== null && s.endedAt === null
+            const board = s.kind === 'board'
+            const KindIcon = board ? PenLine : Video
             return (
               <div
                 key={s.id}
@@ -83,11 +86,14 @@ export default function StudentLiveSessions() {
                           : 'flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent/10 text-accent'
                       }
                     >
-                      <Video size={18} />
+                      <KindIcon size={18} />
                     </span>
                     <div className="min-w-0">
                       <h3 className="text-[16px] leading-tight font-semibold">{s.title}</h3>
-                      <p className="font-ui mt-0.5 text-[12px] text-muted">{s.teacherName}</p>
+                      <p className="font-ui mt-0.5 text-[12px] text-muted">
+                        {s.teacherName}
+                        {board ? ' · Board session' : ''}
+                      </p>
                     </div>
                   </div>
                   <SessionTimeBadge startsAt={s.startsAt} endsAt={s.endsAt} now={now} />
@@ -103,16 +109,16 @@ export default function StudentLiveSessions() {
                 <div className="mt-4 border-t border-border/60 pt-3">
                   {live ? (
                     <Link
-                      to={`/live/student/${encodeURIComponent(s.roomName)}`}
+                      to={board ? `/board/${s.id}` : `/live/student/${encodeURIComponent(s.roomName)}`}
                       className="bg-accent hover:bg-accent-hover font-ui inline-flex w-full items-center justify-center gap-2 rounded-lg py-2.5 text-[13px] font-semibold text-white transition-colors dark:text-bg"
                     >
-                      <Video size={15} />
-                      Join class
+                      <KindIcon size={15} />
+                      {board ? 'Watch board' : 'Join class'}
                     </Link>
                   ) : now < s.endsAt ? (
                     <p className="font-ui flex items-center gap-2 text-[12px] font-medium text-amber-700 dark:text-amber-300">
                       <Clock size={13} />
-                      Waiting for {s.teacherName} to start the class.
+                      Waiting for {s.teacherName} to start the {board ? 'board' : 'class'}.
                     </p>
                   ) : (
                     <p className="font-ui text-[12px] text-muted">This session has ended.</p>

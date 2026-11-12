@@ -1,0 +1,958 @@
+/**
+ * Board session page (/board/:id) — full screen, no app chrome.
+ *
+ * The teacher writes; enrolled students watch live and follow the teacher's
+ * tab and viewport (they may browse freely and jump back with "Follow").
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import {
+  ArrowLeft,
+  Check,
+  Clock,
+  Copy,
+  Crosshair,
+  Hand,
+  Loader2,
+  Maximize2,
+  Mic,
+  MicOff,
+  Minimize2,
+  PenLine,
+  Power,
+  Users,
+  Volume2,
+  WifiOff,
+} from 'lucide-react'
+import { api } from '../lib/api'
+import { cn } from '../lib/cn'
+import { useToastStore } from '../store/toastStore'
+import { useThemeStore } from '../store/themeStore'
+import Splash from '../components/Splash'
+import BoardCanvas, { type BoardCanvasHandle } from '../components/board/BoardCanvas'
+import BoardToolbar, {
+  ERASER_SIZES,
+  HL_COLORS,
+  HL_SIZES,
+  PEN_COLORS,
+  PEN_SIZES,
+  ViewerZoom,
+  type PageLook,
+} from '../components/board/BoardToolbar'
+import StudentsPanel from '../components/board/StudentsPanel'
+import { BoardVoice } from '../components/board/voice'
+import { chime } from '../components/board/chime'
+import BoardTabs from '../components/board/BoardTabs'
+import RadialMenu, { type LaunchKind } from '../components/board/RadialMenu'
+import { BoardModel, PAGE_W, SLIDE_H, isDark, pageStyle, uid, type Tab, type Tool } from '../components/board/model'
+import { BoardSocket, type LinkStatus } from '../components/board/socket'
+import { BoardOps } from '../components/board/ops'
+import { NOTES_ACCEPT, PAPER_ACCEPT, planImport } from '../components/board/importers'
+
+interface BoardMeta {
+  id: number
+  title: string
+  startsAt: number
+  endsAt: number
+  startedAt: number | null
+  endedAt: number | null
+  teacherName: string
+  role: 'teacher' | 'viewer'
+  status: 'waiting' | 'live' | 'ended'
+  configured: boolean
+  /** LiveKit is configured, so the board has voice. */
+  voice: boolean
+}
+
+const fmt = (ts: number) =>
+  new Date(ts).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+
+async function sha256Hex(blob: Blob) {
+  const d = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())
+  return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+export default function BoardRoom() {
+  const { id: idParam } = useParams()
+  const id = Number(idParam)
+  const push = useToastStore((s) => s.push)
+  const [meta, setMeta] = useState<BoardMeta | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    try {
+      let m = await api<BoardMeta>(`/api/boards/${id}`)
+      // Opening your own board starts (or resumes) it.
+      if (m.role === 'teacher' && m.status !== 'live') {
+        await api(`/api/teacher/sessions/${id}/start`, { method: 'POST' })
+        m = { ...m, status: 'live', startedAt: Date.now(), endedAt: null }
+      }
+      setMeta(m)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not open this board.')
+    }
+  }, [id])
+
+  useEffect(() => {
+    if (!Number.isInteger(id) || id <= 0) setError('Board not found.')
+    else void load()
+  }, [id, load])
+
+  // Students wait here until the teacher starts the board.
+  useEffect(() => {
+    if (!meta || meta.role !== 'viewer' || meta.status !== 'waiting') return
+    const t = window.setInterval(() => void load(), 4000)
+    return () => clearInterval(t)
+  }, [meta, load])
+
+  if (error) return <Notice title="Board unavailable" text={error} />
+  if (!meta) return <Splash />
+  if (!meta.configured)
+    return <Notice title="Board service offline" text="The realtime board is not configured on this deployment yet." />
+  if (meta.status === 'waiting')
+    return (
+      <Notice
+        title={meta.title}
+        text={`Waiting for ${meta.teacherName} to open the board. Scheduled ${fmt(meta.startsAt)}. This page opens it automatically.`}
+        waiting
+      />
+    )
+  if (meta.status === 'ended') return <Notice title={meta.title} text="This board session has ended." />
+  return <LiveBoard meta={meta} onEnded={() => setMeta({ ...meta, status: 'ended' })} push={push} />
+}
+
+/* ─────────────────────────────── live board ─────────────────────────────── */
+
+function LiveBoard({
+  meta,
+  onEnded,
+  push,
+}: {
+  meta: BoardMeta
+  onEnded: () => void
+  push: (t: string, k?: 'ok' | 'err') => void
+}) {
+  const teacher = meta.role === 'teacher'
+  const navigate = useNavigate()
+  const theme = useThemeStore((s) => s.resolvedTheme)
+  const dark = theme === 'dark' || theme === 'midnight'
+
+  const conn = useMemo(() => {
+    const model = new BoardModel(meta.role)
+    const socket = new BoardSocket(meta.id, model)
+    const ops = teacher ? new BoardOps(model, socket) : null
+    const voice = meta.voice ? new BoardVoice(meta.id, meta.role) : null
+    return { model, socket, ops, voice }
+  }, [meta.id, meta.role, meta.voice, teacher])
+  const { model, socket, ops, voice } = conn
+
+  const canvasRef = useRef<BoardCanvasHandle>(null)
+  const [, setTick] = useState(0)
+  const rerender = useCallback(() => setTick((n) => n + 1), [])
+  const [link, setLink] = useState<{ status: LinkStatus; rtt: number | null }>({ status: 'connecting', rtt: null })
+
+  // Tools (teacher)
+  const [tool, setToolState] = useState<Tool>('pen')
+  const [colors, setColors] = useState({ pen: PEN_COLORS[0], hl: HL_COLORS[0] })
+  const [sizes, setSizes] = useState({ pen: PEN_SIZES[1], hl: HL_SIZES[1], eraser: ERASER_SIZES[1] })
+  const [zoom, setZoom] = useState(100)
+  const [importing, setImporting] = useState<{ title: string; done: number; total: number } | null>(null)
+  const [closing, setClosing] = useState<Tab | null>(null)
+  const [confirmEnd, setConfirmEnd] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [fullscreen, setFullscreen] = useState(false)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const fileMode = useRef<'notes' | 'paper'>('notes')
+
+  // Students
+  const [follow, setFollow] = useState(true)
+  const [localTab, setLocalTab] = useState<string | null>(null)
+
+  // Teacher: student list
+  const [panelOpen, setPanelOpen] = useState(false)
+  const knownWaiting = useRef<Set<string> | null>(null)
+
+  /* ---- connection lifecycle ---- */
+  useEffect(() => {
+    const offs = [
+      model.on('tabs', rerender),
+      model.on('pres', rerender),
+      model.on('teacher', rerender),
+      model.on('ready', () => {
+        // A brand-new board starts with one clean whiteboard.
+        if (teacher && model.tabs.length === 0) addBlank('whiteboard')
+        rerender()
+      }),
+      model.on('end', () => {
+        if (!teacher) onEnded()
+      }),
+      socket.onChange(() => setLink({ status: socket.status, rtt: socket.rtt })),
+      ops ? ops.onHistory(rerender) : () => {},
+      voice ? voice.onChange(rerender) : () => {},
+      model.on('roster', () => {
+        // Tell the teacher about new join requests.
+        const waiting = model.roster.filter((r) => r.s === 'pending')
+        const seen = knownWaiting.current
+        const fresh = seen ? waiting.filter((r) => !seen.has(r.u)) : []
+        knownWaiting.current = new Set(waiting.map((r) => r.u))
+        if (fresh.length) {
+          chime('join')
+          push(
+            fresh.length === 1 ? `${fresh[0].n} is asking to join the board.` : `${fresh.length} students are asking to join.`,
+          )
+        }
+        rerender()
+      }),
+      model.on('hand', () => {
+        const h = model.lastHand
+        if (h?.up) {
+          chime('hand')
+          push(`✋ ${h.n} raised their hand`)
+        }
+      }),
+      model.on('me', () => {
+        const prev = lastMe.current
+        const me = model.me
+        lastMe.current = me ? { ...me } : null
+        if (prev && me && prev.s === 'approved' && me.s === 'approved' && prev.m !== me.m) {
+          if (me.m) {
+            void voice?.leaveSpeaker()
+            push('Your teacher muted your microphone.')
+          } else push(voice ? 'Your teacher unmuted you — tap “Unmute” to speak.' : 'Your teacher unmuted you.')
+        }
+        rerender()
+      }),
+    ]
+    socket.start()
+    return () => {
+      offs.forEach((f) => f())
+      socket.stop()
+      voice?.stop()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conn])
+
+  useEffect(() => {
+    if (link.status === 'ended' && !teacher) onEnded()
+  }, [link.status, teacher, onEnded])
+
+  const lastMe = useRef<typeof model.me>(null)
+  const me = model.me
+  const admitted = teacher || me?.s === 'approved'
+
+  /* ---- voice ---- */
+  // Teacher listens to every unmuted, online student (each in a private room).
+  const unmutedKey = model.roster
+    .filter((r) => r.s === 'approved' && r.on && !r.m)
+    .map((r) => r.u)
+    .sort()
+    .join(',')
+  useEffect(() => {
+    if (teacher && voice) void voice.syncListeners(unmutedKey ? unmutedKey.split(',') : [])
+  }, [teacher, voice, unmutedKey])
+  // Students hear the teacher as soon as they are admitted.
+  useEffect(() => {
+    if (!teacher && voice && admitted && model.ready) void voice.joinAudience()
+  }, [teacher, voice, admitted, model.ready])
+
+  const raiseHand = (up: boolean) => {
+    socket.send({ t: 'hand', up }, { volatile: true })
+    if (model.me) {
+      model.me = { ...model.me, h: up ? Date.now() : 0 }
+      rerender()
+    }
+  }
+
+  /* ---- which tab is on screen ---- */
+  const teacherTab = model.active
+  const shownTab = teacher ? model.active : follow ? model.active : (localTab ?? model.active)
+  const currentTab = model.tab(shownTab)
+
+  const selectTab = (tabId: string) => {
+    if (teacher) ops!.op({ t: 'act', id: tabId })
+    else if (tabId === model.active) {
+      setFollow(true)
+      setLocalTab(null)
+    } else {
+      setFollow(false)
+      setLocalTab(tabId)
+    }
+    rerender()
+  }
+
+  /* ---- teacher viewport broadcast (throttled) ---- */
+  const lastView = useRef<{ tab: string; r: number[] } | null>(null)
+  const viewTimer = useRef<number | null>(null)
+  const onView = useCallback(
+    (tab: string, r: number[]) => {
+      if (!ops) return
+      lastView.current = { tab, r: r.map((n) => Math.round(n * 10) / 10) }
+      if (viewTimer.current) return
+      viewTimer.current = window.setTimeout(() => {
+        viewTimer.current = null
+        if (lastView.current) ops.op({ t: 'view', ...lastView.current }, { volatile: true, local: false })
+      }, 40)
+    },
+    [ops],
+  )
+  // Re-announce the viewport after a reconnect.
+  useEffect(() => {
+    if (link.status === 'open' && ops && lastView.current)
+      ops.op({ t: 'view', ...lastView.current }, { volatile: true, local: false })
+  }, [link.status, ops])
+
+  /* ---- tools ---- */
+  const setTool = (t: Tool) => setToolState(t)
+  const color = tool === 'hl' ? colors.hl : colors.pen
+  const size = tool === 'hl' ? sizes.hl : tool === 'eraser' ? sizes.eraser : sizes.pen
+  const setColor = (c: string) => setColors((s) => (tool === 'hl' ? { ...s, hl: c } : { ...s, pen: c }))
+  const setSize = (n: number) =>
+    setSizes((s) => (tool === 'hl' ? { ...s, hl: n } : tool === 'eraser' ? { ...s, eraser: n } : { ...s, pen: n }))
+
+  /* ---- board colour / grid (blank tabs only) ---- */
+  const blankTab = currentTab && (currentTab.kind === 'whiteboard' || currentTab.kind === 'graph') ? currentTab : null
+  const look: PageLook | null = blankTab
+    ? (() => {
+        const st = pageStyle(blankTab)
+        return { color: st.color, grid: st.grid, size: st.size }
+      })()
+    : null
+  const changePage = (patch: Partial<PageLook>) => {
+    if (!ops || !blankTab || !look) return
+    const next = { ...look, ...patch }
+    ops.op({ t: 'tabu', tab: { ...blankTab, pc: next.color, bg: next.grid, gs: next.size } })
+    // Keep the pen visible when switching between light and dark boards.
+    if (patch.color) {
+      const dark = isDark(patch.color)
+      setColors((c) =>
+        dark && isDark(c.pen) ? { ...c, pen: '#ffffff' } : !dark && c.pen === '#ffffff' ? { ...c, pen: PEN_COLORS[0] } : c,
+      )
+    }
+  }
+
+  /* ---- tabs: create / close ---- */
+  function addBlank(kind: 'whiteboard' | 'graph') {
+    if (!ops) return
+    const count = model.tabs.filter((t) => t.kind === kind).length
+    const base = kind === 'graph' ? 'Graph paper' : 'Whiteboard'
+    const tab: Tab = {
+      id: uid(8),
+      kind,
+      title: count ? `${base} ${count + 1}` : base,
+      bg: kind === 'graph' ? 'grid' : undefined,
+      pages: [{ w: PAGE_W, h: SLIDE_H }],
+    }
+    ops.op({ t: 'tab+', tab })
+    ops.op({ t: 'act', id: tab.id })
+  }
+
+  const addPage = () => {
+    if (!ops || !currentTab) return
+    if (currentTab.pages.length >= 150) return push('A tab can hold up to 150 pages.', 'err')
+    const tab = { ...currentTab, pages: [...currentTab.pages, { w: PAGE_W, h: SLIDE_H }] }
+    ops.op({ t: 'tabu', tab })
+    requestAnimationFrame(() => canvasRef.current?.scrollToPage(tab.pages.length - 1))
+  }
+
+  const uploadPage = async (tabId: string, i: number, blob: Blob) => {
+    const hash = await sha256Hex(blob)
+    // Show it on the teacher's screen immediately from local memory.
+    model.localAssets.set(hash, URL.createObjectURL(blob))
+    model.apply({ t: 'page', tab: tabId, i, a: hash })
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const res = await fetch(`/api/boards/${meta.id}/assets`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'content-type': blob.type },
+          body: blob,
+        })
+        if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || `Upload failed (${res.status})`)
+        break
+      } catch (e) {
+        if (attempt >= 3) throw e
+        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)))
+      }
+    }
+    // The tab may have been closed while uploading.
+    if (model.tab(tabId)) ops!.op({ t: 'page', tab: tabId, i, a: hash }, { local: false })
+  }
+
+  const importFiles = async (files: File[], mode: 'notes' | 'paper') => {
+    if (!ops || !files.length) return
+    let plans
+    try {
+      setImporting({ title: files[0].name, done: 0, total: 0 })
+      plans = await planImport(files, mode)
+    } catch (e) {
+      setImporting(null)
+      return push(e instanceof Error ? e.message : 'Could not open that file.', 'err')
+    }
+    for (const plan of plans) {
+      if (model.tabs.length >= 24) {
+        push('You can have up to 24 tabs open. Close one first.', 'err')
+        break
+      }
+      const tab: Tab = { id: uid(8), kind: mode, title: plan.title, pages: plan.pages.map((p) => ({ ...p, a: null })) }
+      ops.op({ t: 'tab+', tab })
+      ops.op({ t: 'act', id: tab.id })
+      setImporting({ title: plan.title, done: 0, total: plan.pages.length })
+      // Render sequentially (CPU) while uploads run in parallel (network).
+      const uploads: Promise<void>[] = []
+      let failed = false
+      for (let i = 0; i < plan.pages.length; i++) {
+        if (!model.tab(tab.id)) break
+        try {
+          const blob = await plan.render(i)
+          uploads.push(
+            uploadPage(tab.id, i, blob).catch(() => {
+              failed = true
+            }),
+          )
+          if (uploads.length >= 3) await uploads.shift()
+        } catch {
+          failed = true
+        }
+        setImporting({ title: plan.title, done: i + 1, total: plan.pages.length })
+      }
+      await Promise.all(uploads)
+      plan.dispose()
+      if (failed) push(`Some pages of “${plan.title}” could not be shared. Check your connection and try again.`, 'err')
+    }
+    setImporting(null)
+  }
+
+  const onLaunch = (k: LaunchKind) => {
+    if (k === 'whiteboard' || k === 'graph') return addBlank(k)
+    fileMode.current = k
+    const input = fileRef.current!
+    input.accept = k === 'paper' ? PAPER_ACCEPT : NOTES_ACCEPT
+    input.multiple = k === 'notes'
+    input.value = ''
+    input.click()
+  }
+
+  const closeTab = (tab: Tab) => {
+    if (!ops) return
+    ops.op({ t: 'tab-', id: tab.id })
+    ops.dropHistory(tab.id)
+    setClosing(null)
+  }
+
+  /* ---- keyboard shortcuts ---- */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target instanceof Element ? e.target : null
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
+      const mod = e.ctrlKey || e.metaKey
+      const k = e.key.toLowerCase()
+      if (e.altKey && /^[1-9]$/.test(e.key)) {
+        const t = model.tabs[Number(e.key) - 1]
+        if (t) {
+          e.preventDefault()
+          selectTab(t.id)
+        }
+        return
+      }
+      if (mod && k === 'z' && ops) {
+        e.preventDefault()
+        if (e.shiftKey) ops.redo(model.active)
+        else ops.undo(model.active)
+        return
+      }
+      if (mod && k === 'y' && ops) {
+        e.preventDefault()
+        ops.redo(model.active)
+        return
+      }
+      if (mod) return
+      if (k === '+' || k === '=') canvasRef.current?.zoomBy(1.2)
+      else if (k === '-') canvasRef.current?.zoomBy(1 / 1.2)
+      else if (k === '0') canvasRef.current?.fit()
+      else if (ops) {
+        const map: Record<string, Tool> = { h: 'hand', p: 'pen', m: 'hl', e: 'eraser', l: 'laser' }
+        if (map[k]) setToolState(map[k])
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  /* ---- misc ---- */
+  useEffect(() => {
+    const onFs = () => setFullscreen(!!document.fullscreenElement)
+    document.addEventListener('fullscreenchange', onFs)
+    return () => document.removeEventListener('fullscreenchange', onFs)
+  }, [])
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) void document.exitFullscreen()
+    else void document.documentElement.requestFullscreen?.().catch(() => {})
+  }
+
+  const copyInvite = async () => {
+    const url = `${location.origin}/app/board/${meta.id}`
+    try {
+      await navigator.clipboard.writeText(url)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1600)
+    } catch {
+      push(url)
+    }
+  }
+
+  const endSession = async () => {
+    try {
+      await api(`/api/teacher/sessions/${meta.id}/end`, { method: 'POST' })
+      push('Board session ended.')
+      navigate('/teacher/live')
+    } catch (e) {
+      push(e instanceof Error ? e.message : 'Could not end the session.', 'err')
+    }
+  }
+
+  // Warn before closing the tab mid-import.
+  useEffect(() => {
+    if (!importing) return
+    const h = (e: BeforeUnloadEvent) => e.preventDefault()
+    window.addEventListener('beforeunload', h)
+    return () => window.removeEventListener('beforeunload', h)
+  }, [importing])
+
+  const offline = link.status === 'closed' || (link.status === 'connecting' && model.ready)
+  const latencyTone =
+    link.rtt === null ? 'bg-muted' : link.rtt < 120 ? 'bg-emerald-500' : link.rtt < 300 ? 'bg-amber-500' : 'bg-red-500'
+
+  return (
+    <div className="bg-bg text-text fixed inset-0 flex flex-col">
+      {/* ── Header ── */}
+      <header className="border-border bg-surface/90 relative z-30 flex h-14 shrink-0 items-center gap-2 border-b px-2 backdrop-blur sm:px-3">
+        <Link
+          to={teacher ? '/teacher/live' : '/live-sessions'}
+          aria-label="Leave board"
+          title={teacher ? 'Back to sessions (the board stays open for students)' : 'Leave board'}
+          className="hover:bg-surface-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+        >
+          <ArrowLeft size={18} />
+        </Link>
+        <div className="hidden min-w-0 shrink-0 flex-col md:flex md:max-w-[200px]">
+          <span className="truncate text-[14px] leading-tight font-semibold">{meta.title}</span>
+          <span className="font-ui text-muted flex items-center gap-1.5 text-[11px]">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-500" /> Live board · {meta.teacherName}
+          </span>
+        </div>
+        <span className="bg-border mx-1 hidden h-7 w-px shrink-0 md:block" />
+
+        <BoardTabs
+          tabs={model.tabs}
+          current={shownTab}
+          teacherTab={teacherTab}
+          canClose={teacher}
+          onSelect={selectTab}
+          onClose={(tid) => {
+            const t = model.tab(tid)
+            if (t) setClosing(t)
+          }}
+        />
+
+        <div className="flex shrink-0 items-center gap-1">
+          <span
+            className="font-ui text-muted hidden items-center gap-1.5 px-1.5 text-[11.5px] tabular-nums sm:flex"
+            title={link.rtt !== null ? `Round trip to the board server: ${link.rtt} ms` : 'Measuring latency…'}
+            data-testid="board-latency"
+          >
+            <span className={cn('h-2 w-2 rounded-full', latencyTone)} />
+            {link.rtt !== null ? `${link.rtt} ms` : '—'}
+          </span>
+          {teacher && voice && (
+            <button
+              type="button"
+              onClick={() => void voice.setTeacherMic(!voice.micOn)}
+              disabled={voice.busy}
+              aria-pressed={voice.micOn}
+              data-testid="teacher-mic"
+              title={voice.micOn ? 'Mute your microphone' : 'Talk to your students'}
+              className={cn(
+                'font-ui flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-semibold transition-colors disabled:opacity-60',
+                voice.micOn ? 'bg-emerald-600 text-white' : 'border-border hover:bg-surface-2 border',
+              )}
+            >
+              {voice.micOn ? <Mic size={14} /> : <MicOff size={14} />}
+              <span className="hidden sm:inline">{voice.busy ? 'Connecting…' : voice.micOn ? 'Mic on' : 'Mic off'}</span>
+            </button>
+          )}
+          {teacher && (
+            <button
+              type="button"
+              onClick={() => setPanelOpen((v) => !v)}
+              className="font-ui border-border hover:bg-surface-2 flex h-8 items-center gap-1.5 rounded-lg border px-2 text-[12px] font-semibold tabular-nums"
+              title="Students in the board (only you can see this)"
+              data-testid="board-viewers"
+            >
+              <Users size={14} /> {model.viewers}
+            </button>
+          )}
+          {!teacher && admitted && (
+            <button
+              type="button"
+              onClick={() => {
+                setFollow((f) => !f)
+                setLocalTab(null)
+              }}
+              aria-pressed={follow}
+              className={cn(
+                'font-ui flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-semibold transition-colors',
+                follow ? 'bg-emerald-600 text-white' : 'border-border hover:bg-surface-2 border',
+              )}
+              title="Follow the teacher's tab and view"
+            >
+              <Crosshair size={14} />
+              <span className="hidden sm:inline">{follow ? 'Following' : 'Follow teacher'}</span>
+            </button>
+          )}
+          {teacher && (
+            <button
+              type="button"
+              onClick={copyInvite}
+              className="font-ui hover:bg-surface-2 hidden h-8 items-center gap-1.5 rounded-lg px-2 text-[12px] font-semibold sm:flex"
+              title="Copy the student link"
+            >
+              {copied ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
+              {copied ? 'Copied' : 'Invite'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            aria-label={fullscreen ? 'Exit full screen' : 'Full screen'}
+            className="hover:bg-surface-2 hidden h-8 w-8 items-center justify-center rounded-lg sm:flex"
+          >
+            {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+          </button>
+          {teacher && (
+            <button
+              type="button"
+              onClick={() => setConfirmEnd(true)}
+              className="font-ui bg-danger/90 hover:bg-danger flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-semibold text-white"
+            >
+              <Power size={14} /> <span className="hidden sm:inline">End</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* ── Board ── */}
+      <div className="relative flex-1 overflow-clip">
+        <BoardCanvas
+          ref={canvasRef}
+          boardId={meta.id}
+          model={model}
+          tabId={shownTab}
+          ops={ops}
+          tool={teacher ? tool : 'hand'}
+          color={color}
+          size={size}
+          follow={!teacher && follow}
+          dark={dark}
+          onUserNavigate={teacher ? undefined : () => setFollow(false)}
+          onView={teacher ? onView : undefined}
+          onZoom={setZoom}
+        />
+
+        {!teacher && !admitted && link.status !== 'ended' && (me || link.status === 'denied') && (
+          <div className="bg-bg absolute inset-0 z-40 flex items-center justify-center p-6" data-testid="waiting-screen">
+            <div className="border-border bg-surface rounded-card w-full max-w-sm border p-7 text-center shadow-xl">
+              {me?.s === 'denied' || me?.s === 'removed' || link.status === 'denied' ? (
+                <>
+                  <PenLine size={28} className="text-muted mx-auto mb-3" />
+                  <h2 className="text-[19px] font-semibold">
+                    {me?.s === 'removed' ? 'You were removed from the board' : 'Your request was declined'}
+                  </h2>
+                  <p className="font-ui text-muted mt-2 text-[13px]">
+                    {me?.s === 'removed'
+                      ? `${meta.teacherName} removed you from this board. You can ask to join again.`
+                      : `${meta.teacherName} didn't let you in this time. You can ask again.`}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => socket.askAgain()}
+                    className="font-ui bg-accent hover:bg-accent-hover dark:text-bg mt-5 inline-flex rounded-lg px-4 py-2 text-[13px] font-semibold text-white"
+                  >
+                    Ask to join again
+                  </button>
+                </>
+              ) : (
+                <>
+                  <Loader2 size={28} className="text-accent mx-auto mb-3 animate-spin" />
+                  <h2 className="text-[19px] font-semibold">Waiting for {meta.teacherName} to let you in</h2>
+                  <p className="font-ui text-muted mt-2 text-[13px]">
+                    {model.teacherOnline
+                      ? 'Your teacher has been notified. This page opens the board as soon as you are admitted.'
+                      : `${meta.teacherName} isn't on the board right now — your request will be waiting for them.`}
+                  </p>
+                  <span
+                    className={cn(
+                      'font-ui mt-4 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] font-semibold',
+                      model.teacherOnline
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-surface-2 text-muted',
+                    )}
+                  >
+                    <span className={cn('h-1.5 w-1.5 rounded-full', model.teacherOnline ? 'bg-emerald-500' : 'bg-muted')} />
+                    {model.teacherOnline ? 'Teacher is on the board' : 'Teacher is away'}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {!model.ready && link.status !== 'ended' && admitted && (
+          <div className="bg-bg/70 absolute inset-0 z-10 flex items-center justify-center backdrop-blur-sm">
+            <div className="font-ui text-muted flex items-center gap-2 text-[13px]">
+              <Loader2 size={16} className="animate-spin" /> Connecting to the board…
+            </div>
+          </div>
+        )}
+
+        {model.ready && !currentTab && (
+          <div className="absolute inset-0 flex items-center justify-center p-6 text-center">
+            <div>
+              <PenLine size={30} className="text-muted/60 mx-auto mb-3" />
+              <p className="text-[16px] font-semibold">
+                {teacher ? 'Open something to start teaching' : `${meta.teacherName} hasn't opened anything yet`}
+              </p>
+              <p className="font-ui text-muted mt-1 text-[13px]">
+                {teacher ? 'Use the green tab on the right to open a whiteboard, notes or a past paper.' : 'The board will appear here.'}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {offline && (
+          <div className="font-ui absolute top-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-[12px] font-semibold text-amber-700 backdrop-blur dark:text-amber-300">
+            <WifiOff size={14} /> Reconnecting… {teacher ? 'your writing is saved and will sync.' : ''}
+          </div>
+        )}
+
+        {!teacher && model.ready && !model.teacherOnline && (
+          <div className="font-ui border-border bg-surface/90 absolute top-3 left-1/2 z-20 -translate-x-1/2 rounded-full border px-3 py-1.5 text-[12px] font-medium backdrop-blur">
+            {meta.teacherName} is away — the board will update when they return.
+          </div>
+        )}
+
+        {!teacher && !follow && model.ready && (
+          <button
+            type="button"
+            onClick={() => {
+              setFollow(true)
+              setLocalTab(null)
+            }}
+            className="font-ui absolute bottom-[calc(14px+env(safe-area-inset-bottom))] left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2.5 text-[12.5px] font-semibold text-white shadow-lg hover:bg-emerald-500"
+          >
+            <Crosshair size={15} /> Back to teacher
+          </button>
+        )}
+
+        {voice?.needsUnlock && admitted && (
+          <button
+            type="button"
+            onClick={() => void voice.unlock()}
+            className="font-ui absolute top-14 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full bg-emerald-600 px-3.5 py-2 text-[12.5px] font-semibold text-white shadow-lg"
+          >
+            <Volume2 size={15} /> Tap to turn on sound
+          </button>
+        )}
+        {voice?.error && (
+          <div className="font-ui absolute top-14 left-1/2 z-20 max-w-[min(92%,420px)] -translate-x-1/2 rounded-xl border border-red-500/40 bg-red-500/12 px-3 py-2 text-center text-[12px] font-medium text-red-700 backdrop-blur dark:text-red-300">
+            {voice.error}
+          </div>
+        )}
+
+        {!teacher && model.ready && admitted && me && (
+          <div className="absolute right-3 bottom-[calc(14px+env(safe-area-inset-bottom))] z-20 flex items-center gap-2">
+            {voice && (
+              <button
+                type="button"
+                data-testid="student-mic"
+                disabled={me.m || voice.busy}
+                onClick={() => void voice.setStudentMic(!voice.micOn)}
+                title={me.m ? 'Raise your hand to ask to speak' : voice.micOn ? 'Mute yourself' : 'Unmute and speak'}
+                className={cn(
+                  'font-ui flex h-11 items-center gap-1.5 rounded-xl px-3 text-[12.5px] font-semibold shadow-lg transition-colors disabled:cursor-not-allowed',
+                  me.m
+                    ? 'border-border bg-surface/95 text-muted border opacity-80'
+                    : voice.micOn
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                      : 'animate-pulse bg-emerald-600 text-white hover:bg-emerald-500',
+                  voice.speaking.has('me') && 'ring-2 ring-emerald-300',
+                )}
+              >
+                {voice.micOn ? <Mic size={16} /> : <MicOff size={16} />}
+                {me.m ? 'Muted' : voice.micOn ? 'Mute' : 'Unmute'}
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="raise-hand"
+              aria-pressed={me.h > 0}
+              onClick={() => raiseHand(!me.h)}
+              className={cn(
+                'font-ui flex h-11 items-center gap-1.5 rounded-xl px-3 text-[12.5px] font-semibold shadow-lg transition-colors',
+                me.h ? 'bg-amber-500 text-white hover:bg-amber-400' : 'border-border bg-surface/95 hover:bg-surface-2 border',
+              )}
+            >
+              {me.h ? <span className="text-[16px] leading-none">✋</span> : <Hand size={16} />}
+              {me.h ? 'Lower hand' : 'Raise hand'}
+            </button>
+          </div>
+        )}
+
+        {importing && (
+          <div className="font-ui border-border bg-surface/95 absolute top-3 left-3 z-20 flex max-w-[calc(100%-24px)] items-center gap-2.5 rounded-xl border px-3 py-2 text-[12px] shadow-lg backdrop-blur">
+            <Loader2 size={15} className="text-accent shrink-0 animate-spin" />
+            <span className="truncate">
+              {importing.total ? (
+                <>
+                  Sharing <b>{importing.title}</b> — page {importing.done} of {importing.total}
+                </>
+              ) : (
+                <>Opening {importing.title}…</>
+              )}
+            </span>
+          </div>
+        )}
+
+        {teacher ? (
+          <>
+            <BoardToolbar
+              tool={tool}
+              setTool={setTool}
+              color={color}
+              setColor={setColor}
+              size={size}
+              setSize={setSize}
+              zoom={zoom}
+              onZoomIn={() => canvasRef.current?.zoomBy(1.2)}
+              onZoomOut={() => canvasRef.current?.zoomBy(1 / 1.2)}
+              onFit={() => canvasRef.current?.fit()}
+              canUndo={ops!.canUndo(shownTab)}
+              canRedo={ops!.canRedo(shownTab)}
+              onUndo={() => ops!.undo(shownTab)}
+              onRedo={() => ops!.redo(shownTab)}
+              onClear={() => shownTab && ops!.clearTab(shownTab)}
+              onAddPage={currentTab && (currentTab.kind === 'whiteboard' || currentTab.kind === 'graph') ? addPage : null}
+              page={look}
+              onPage={changePage}
+            />
+            <RadialMenu onPick={onLaunch} busy={!!importing} />
+            <StudentsPanel
+              roster={model.roster}
+              open={panelOpen}
+              setOpen={setPanelOpen}
+              voice={!!voice}
+              speaking={voice?.speaking ?? new Set()}
+              onAdmit={(u) => ops!.op(u ? { t: 'admit', u } : { t: 'admit', all: true }, { local: false })}
+              onDeny={(u) => ops!.op({ t: 'deny', u }, { local: false })}
+              onRemove={(u) => ops!.op({ t: 'remove', u }, { local: false })}
+              onMute={(u, m) => ops!.op(u ? { t: 'mute', u, m } : { t: 'mute', all: true, m }, { local: false })}
+              onLower={(u) => ops!.op(u ? { t: 'lower', u } : { t: 'lower', all: true }, { local: false })}
+            />
+            <input
+              ref={fileRef}
+              type="file"
+              className="hidden"
+              data-testid="board-file-input"
+              onChange={(e) => {
+                const files = Array.from(e.target.files || [])
+                void importFiles(files, fileMode.current)
+              }}
+            />
+          </>
+        ) : (
+          <ViewerZoom
+            zoom={zoom}
+            onIn={() => canvasRef.current?.zoomBy(1.2)}
+            onOut={() => canvasRef.current?.zoomBy(1 / 1.2)}
+            onFit={() => {
+              canvasRef.current?.fit()
+            }}
+          />
+        )}
+      </div>
+
+      {closing && (
+        <Confirm
+          title={`Close “${closing.title}”?`}
+          text="The tab and everything written on it will be removed for you and your students."
+          action="Close tab"
+          onCancel={() => setClosing(null)}
+          onConfirm={() => closeTab(closing)}
+        />
+      )}
+      {confirmEnd && (
+        <Confirm
+          title="End this board session?"
+          text="Students will be disconnected. Your board is kept, and opening the session again resumes it."
+          action="End session"
+          onCancel={() => setConfirmEnd(false)}
+          onConfirm={() => void endSession()}
+        />
+      )}
+    </div>
+  )
+}
+
+function Confirm(p: { title: string; text: string; action: string; onCancel: () => void; onConfirm: () => void }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4" onClick={p.onCancel}>
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        className="border-border bg-surface w-full max-w-sm rounded-2xl border p-5 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2 className="text-[17px] font-semibold">{p.title}</h2>
+        <p className="font-ui text-muted mt-1.5 text-[13px]">{p.text}</p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            type="button"
+            autoFocus
+            onClick={p.onCancel}
+            className="font-ui hover:bg-surface-2 rounded-lg px-3 py-2 text-[12.5px] font-semibold"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={p.onConfirm}
+            className="font-ui bg-danger rounded-lg px-3 py-2 text-[12.5px] font-semibold text-white"
+          >
+            {p.action}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function Notice({ title, text, waiting }: { title: string; text: string; waiting?: boolean }) {
+  return (
+    <div className="bg-bg flex h-dvh items-center justify-center p-6">
+      <div className="border-border bg-surface/80 rounded-card w-full max-w-md border p-7 text-center">
+        {waiting ? (
+          <Clock size={28} className="text-accent mx-auto mb-3" />
+        ) : (
+          <PenLine size={28} className="text-muted mx-auto mb-3" />
+        )}
+        <h1 className="text-[22px] font-semibold">{title}</h1>
+        <p className="font-ui text-muted mt-2 text-[13.5px]">{text}</p>
+        <Link
+          to="/dashboard"
+          className="font-ui bg-accent hover:bg-accent-hover dark:text-bg mt-5 inline-flex rounded-lg px-4 py-2 text-[13px] font-semibold text-white"
+        >
+          Back to dashboard
+        </Link>
+      </div>
+    </div>
+  )
+}
