@@ -65,6 +65,8 @@ export default function CourseCreateForm({
   const [uploadingBanner, setUploadingBanner] = useState(false)
   const [bannerUrl, setBannerUrl] = useState<string | null>(null)
   const [teacherId, setTeacherId] = useState('')
+  const [splitMode, setSplitMode] = useState<'equal' | 'custom'>('equal')
+  const [customAmounts, setCustomAmounts] = useState<string[]>(['', '', ''])
   const bannerInput = useRef<HTMLInputElement>(null)
   const [form, setForm] = useState(() => {
     const board = CATALOGUE_BOARDS[0]
@@ -86,14 +88,43 @@ export default function CourseCreateForm({
   const subjects = subjectsFor(form.board, form.level as LevelTag)
   const selectedSubject = subjects.find((s) => s.code === form.subjectCode) ?? subjects[0] ?? null
 
-  let schedule: number[] = []
-  let scheduleError = ''
+  let equalSchedule: number[] = []
+  let equalError = ''
   if (Number(form.price) > 0) {
     try {
-      schedule = splitEgpAmounts(Number(form.price), form.installments)
+      equalSchedule = splitEgpAmounts(Number(form.price), form.installments)
     } catch (err) {
-      scheduleError = err instanceof Error ? err.message : 'The installment split is invalid.'
+      equalError = err instanceof Error ? err.message : 'The installment split is invalid.'
     }
+  }
+
+  const customValues = customAmounts.slice(0, form.installments).map((value) => Number(value))
+  let customSchedule: number[] = []
+  let customError = ''
+  if (splitMode === 'custom' && Number(form.price) > 0 && form.installments > 1) {
+    if (customAmounts.slice(0, form.installments).some((value) => !value.trim())) {
+      customError = 'Enter all installment amounts.'
+    } else if (customValues.some((value) => !Number.isSafeInteger(value) || value < 1)) {
+      customError = 'Each installment must be a whole number of EGP, at least 1 EGP.'
+    } else {
+      const total = customValues.reduce((sum, value) => sum + value, 0)
+      if (total !== Number(form.price)) {
+        customError = `The installments add up to ${total.toLocaleString('en-EG')} EGP, but the course price is ${Number(form.price).toLocaleString('en-EG')} EGP.`
+      } else {
+        customSchedule = customValues.map((value) => value * 100)
+      }
+    }
+  }
+
+  const useCustom = splitMode === 'custom' && form.installments > 1
+  const schedule = useCustom ? customSchedule : equalSchedule
+  const scheduleError = useCustom ? customError : equalError
+  const customTotal = customValues.reduce((sum, value) => sum + (Number.isFinite(value) ? value : 0), 0)
+
+  const chooseCustomSplit = () => {
+    const initial = equalSchedule.map((minor) => String(minor / 100))
+    setCustomAmounts([initial[0] ?? '', initial[1] ?? '', initial[2] ?? ''])
+    setSplitMode('custom')
   }
 
   const changeBoard = (board: Board) => {
@@ -130,6 +161,10 @@ export default function CourseCreateForm({
       push('Choose the teacher who owns this course.', 'err')
       return
     }
+    if (Number(form.price) > 0 && form.installments > 1 && scheduleError) {
+      push(scheduleError, 'err')
+      return
+    }
     setBusy(true)
     try {
       await api(adminMode ? '/api/admin/courses' : '/api/teacher/courses', {
@@ -145,6 +180,9 @@ export default function CourseCreateForm({
           price: form.price ? Number(form.price) : 0,
           installments: form.price ? form.installments : 1,
           installmentIntervalDays: form.installmentIntervalDays,
+          ...(form.price && form.installments > 1 && useCustom
+            ? { installmentAmounts: customSchedule.map((minor) => minor / 100) }
+            : {}),
           description: form.description,
           bannerUrl,
         }),
@@ -320,7 +358,11 @@ export default function CourseCreateForm({
             type="number"
             min={0}
             value={form.price}
-            onChange={(e) => setForm({ ...form, price: e.target.value })}
+            onChange={(e) => {
+              setForm({ ...form, price: e.target.value })
+              setSplitMode('equal')
+              setCustomAmounts(['', '', ''])
+            }}
             className={input}
           />
         </label>
@@ -333,7 +375,11 @@ export default function CourseCreateForm({
               Payment plan
               <select
                 value={form.installments}
-                onChange={(e) => setForm({ ...form, installments: Number(e.target.value) })}
+                onChange={(e) => {
+                  setForm({ ...form, installments: Number(e.target.value) })
+                  setSplitMode('equal')
+                  setCustomAmounts(['', '', ''])
+                }}
                 className={input}
               >
                 <option value={1}>Pay in full</option>
@@ -358,6 +404,72 @@ export default function CourseCreateForm({
               </select>
             </label>
           </div>
+
+          {form.installments > 1 && (
+            <div className="mt-3">
+              <div className="border-border bg-surface inline-flex rounded-lg border p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setSplitMode('equal')}
+                  className={`font-ui rounded-md px-3 py-1.5 text-[11.5px] font-semibold transition-colors ${
+                    splitMode === 'equal' ? 'bg-accent text-white dark:text-bg' : 'text-muted hover:text-text'
+                  }`}
+                >
+                  Equal split
+                </button>
+                <button
+                  type="button"
+                  onClick={chooseCustomSplit}
+                  className={`font-ui rounded-md px-3 py-1.5 text-[11.5px] font-semibold transition-colors ${
+                    splitMode === 'custom' ? 'bg-accent text-white dark:text-bg' : 'text-muted hover:text-text'
+                  }`}
+                >
+                  Custom amounts
+                </button>
+              </div>
+
+              {splitMode === 'equal' ? (
+                <p className="font-ui text-muted mt-2 text-[11px]">
+                  Divided equally. Any piastre remainder goes on the first installment.
+                </p>
+              ) : (
+                <>
+                  <div
+                    className={`mt-2 grid gap-2 ${
+                      form.installments === 2 ? 'grid-cols-2' : 'grid-cols-3'
+                    }`}
+                  >
+                    {Array.from({ length: form.installments }).map((_, index) => (
+                      <label key={index} className={label}>
+                        {['1st', '2nd', '3rd'][index]} (EGP)
+                        <input
+                          type="number"
+                          min={1}
+                          step={1}
+                          value={customAmounts[index] ?? ''}
+                          onChange={(e) => {
+                            const next = [...customAmounts]
+                            next[index] = e.target.value
+                            setCustomAmounts(next)
+                          }}
+                          className={input}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                  <p
+                    className={`font-ui mt-1.5 text-[11px] font-medium ${
+                      customError ? 'text-red-600 dark:text-red-400' : 'text-muted'
+                    }`}
+                  >
+                    Total: {customTotal.toLocaleString('en-EG')} EGP
+                    {customError ? ` · must equal ${Number(form.price).toLocaleString('en-EG')} EGP` : ' · matches the course price ✓'}
+                  </p>
+                </>
+              )}
+            </div>
+          )}
+
           {scheduleError ? (
             <p className="font-ui mt-2 text-[11.5px] font-medium text-red-600 dark:text-red-400">
               {scheduleError}
@@ -367,7 +479,9 @@ export default function CourseCreateForm({
               <p className="text-text font-semibold">
                 {formatEgp(Number(form.price))}
                 {form.installments > 1
-                  ? ` · or ${form.installments} × ${formatEgpMinor(schedule[0])}`
+                  ? useCustom
+                    ? ` · ${form.installments} custom payments`
+                    : ` · or ${form.installments} × ${formatEgpMinor(schedule[0])}`
                   : ' · paid in full'}
               </p>
               {form.installments > 1 &&

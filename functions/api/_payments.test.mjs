@@ -8,6 +8,7 @@ import {
   maskInstapayLink,
   selectReminderStage,
   splitInstallments,
+  validateInstallmentAmounts,
   validateInstapayLink,
 } from './_payments.js'
 
@@ -36,6 +37,45 @@ test('reject invalid split inputs', () => {
   assert.throws(() => splitInstallments(10_050, 1), /whole Egyptian pounds/)
   assert.throws(() => splitInstallments(1_000, 0))
   assert.throws(() => splitInstallments(1_000, 4))
+})
+
+/* ───────────────── custom teacher-defined splits ───────────────── */
+
+test('accept custom installment amounts that add up to the course price', () => {
+  const result = validateInstallmentAmounts([500_000, 400_000, 300_000], 1_200_000, 3)
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.amounts, [500_000, 400_000, 300_000])
+
+  const two = validateInstallmentAmounts([700_000, 500_000], 1_200_000, 2)
+  assert.equal(two.ok, true)
+  assert.deepEqual(two.amounts, [700_000, 500_000])
+})
+
+test('one payment must equal the full course price', () => {
+  assert.deepEqual(validateInstallmentAmounts(null, 1_200_000, 1), {
+    ok: true,
+    amounts: [1_200_000],
+  })
+  assert.equal(validateInstallmentAmounts([1_200_000], 1_200_000, 1).ok, true)
+  assert.equal(validateInstallmentAmounts([1_100_000], 1_200_000, 1).ok, false)
+  assert.equal(validateInstallmentAmounts([600_000, 600_000], 1_200_000, 1).ok, false)
+})
+
+test('reject custom splits that do not add up to the set price', () => {
+  const mismatch = validateInstallmentAmounts([500_000, 400_000], 1_200_000, 2)
+  assert.equal(mismatch.ok, false)
+  assert.match(mismatch.error, /add up/)
+
+  const short = validateInstallmentAmounts([400_000, 400_000, 400_000], 1_200_000, 2)
+  assert.equal(short.ok, false)
+})
+
+test('reject invalid custom installment values', () => {
+  assert.equal(validateInstallmentAmounts([0, 1_200_000], 1_200_000, 2).ok, false)
+  assert.equal(validateInstallmentAmounts([100_050, 1_099_950], 1_200_000, 2).ok, false)
+  assert.equal(validateInstallmentAmounts([99, 1_199_901], 1_200_000, 2).ok, false)
+  assert.equal(validateInstallmentAmounts('nope', 1_200_000, 2).ok, false)
+  assert.equal(validateInstallmentAmounts([600_000, 600_000], 1_200_050, 2).ok, false)
 })
 
 /* ───────────────────── transaction codes ───────────────────── */

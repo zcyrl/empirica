@@ -202,9 +202,14 @@ export default function Courses() {
                     </p>
                   )}
                   {c.price !== null && c.price > 0 && c.installments > 1 && c.installmentAmountsMinor.length > 1 && (
-                    <p className="font-ui mt-2 inline-flex items-center gap-1.5 rounded-md border border-border bg-bg/70 px-2 py-1 text-[11px] font-semibold text-text">
+                    <p className="font-ui mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-bg/70 px-2 py-1 text-[11px] font-semibold text-text">
                       <Wallet size={12} className="text-accent" />
-                      {formatEgp(c.price)} · or {c.installments} × {formatEgpMinor(c.installmentAmountsMinor[0])}
+                      {formatEgp(c.price)} ·{' '}
+                      {c.installmentAmountsMinor.every((amount) => amount === c.installmentAmountsMinor[0])
+                        ? `or ${c.installments} × ${formatEgpMinor(c.installmentAmountsMinor[0])}`
+                        : `or ${c.installments} payments: ${c.installmentAmountsMinor
+                            .map((amount) => formatEgpMinor(amount))
+                            .join(' + ')}`}
                     </p>
                   )}
                 </div>
@@ -332,9 +337,16 @@ export default function Courses() {
                     className="mt-1 accent-[var(--color-accent)]"
                   />
                   <span>
-                    <span className="block text-[14px] font-semibold">
-                      {checkoutCourse.installments} ×{' '}
-                      {formatEgpMinor(checkoutCourse.installmentAmountsMinor[0])}
+                    <span className="block text-[14px] font-semibold leading-snug break-words">
+                      {checkoutCourse.installmentAmountsMinor.every(
+                        (amount) => amount === checkoutCourse.installmentAmountsMinor[0],
+                      )
+                        ? `${checkoutCourse.installments} × ${formatEgpMinor(
+                            checkoutCourse.installmentAmountsMinor[0],
+                          )}`
+                        : `${checkoutCourse.installments} payments: ${checkoutCourse.installmentAmountsMinor
+                            .map((amount) => formatEgpMinor(amount))
+                            .join(' + ')}`}
                     </span>
                     <span className="font-ui block text-[12px] text-muted">
                       One every {checkoutCourse.installmentIntervalDays} days. A 14-day grace period

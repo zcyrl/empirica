@@ -24,6 +24,7 @@ import {
   generatePaymentCode,
   maskInstapayLink,
   splitInstallments,
+  validateInstallmentAmounts,
   validateInstapayLink,
 } from './_payments.js'
 import { scanPaymentReminders } from './_payment-reminders.js'
@@ -2694,6 +2695,7 @@ interface CourseRow {
   banner_url: string | null
   installments: number
   installment_interval_days: number
+  installment_amounts_minor: string | null
   teacher_id: number
   teacher_name: string
   teacher_title: string | null
@@ -2704,7 +2706,7 @@ interface CourseRow {
 
 const COURSE_COLS = `
   c.id, c.name, c.subject, c.subject_code, c.board, c.level, c.exam_session, c.price, c.description,
-  c.banner_url, c.installments, c.installment_interval_days,
+  c.banner_url, c.installments, c.installment_interval_days, c.installment_amounts_minor,
   t.id AS teacher_id, t.name AS teacher_name, t.title AS teacher_title,
   (t.instapay_link_enc IS NOT NULL) AS instapay_configured,
   COALESCE(u.avatar_url, t.avatar_url, CASE t.id WHEN 1 THEN '/img/t1.svg' WHEN 2 THEN '/img/t2.svg' ELSE '/img/t3.svg' END) AS teacher_avatar_url,
@@ -2719,14 +2721,33 @@ async function isEnrolled(env: Env, userId: string, courseId: number, isAdmin = 
   return !!r
 }
 
-function installmentAmountsFor(r: Pick<CourseRow, 'price' | 'installments'>): number[] {
-  const price = Math.round(Number(r.price ?? 0))
-  if (price <= 0) return []
-  const count = Math.min(3, Math.max(1, Math.round(Number(r.installments ?? 1))))
+function storedInstallmentAmounts(
+  raw: unknown,
+  priceMinor: number,
+  count: number,
+): number[] | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null
   try {
-    return splitInstallments(price * 100, count)
+    const parsed = JSON.parse(raw) as unknown
+    const validated = validateInstallmentAmounts(parsed, priceMinor, count)
+    return validated.ok ? validated.amounts : null
   } catch {
-    return [price * 100]
+    return null
+  }
+}
+
+function installmentAmountsFor(
+  r: Pick<CourseRow, 'price' | 'installments' | 'installment_amounts_minor'>,
+): number[] {
+  const priceMinor = Math.round(Number(r.price ?? 0)) * 100
+  if (priceMinor <= 0) return []
+  const count = Math.min(3, Math.max(1, Math.round(Number(r.installments ?? 1))))
+  const stored = storedInstallmentAmounts(r.installment_amounts_minor, priceMinor, count)
+  if (stored) return stored
+  try {
+    return splitInstallments(priceMinor, count)
+  } catch {
+    return [priceMinor]
   }
 }
 
@@ -2734,34 +2755,104 @@ function parseCoursePaymentTerms(
   priceInput: unknown,
   installmentsInput: unknown,
   intervalInput: unknown,
-): { price: number | null; installments: number; intervalDays: number; error?: string } {
+  amountsInput?: unknown,
+): {
+  price: number | null
+  installments: number
+  intervalDays: number
+  amountsMinor: number[]
+  error?: string
+} {
   const rawPrice = Number(priceInput)
   const price = Number.isFinite(rawPrice) && rawPrice > 0 ? Math.round(rawPrice) : null
   if (price !== null && (!Number.isSafeInteger(price) || price > 100_000_000))
-    return { price: null, installments: 1, intervalDays: 30, error: 'Enter a valid course price.' }
+    return {
+      price: null,
+      installments: 1,
+      intervalDays: 30,
+      amountsMinor: [],
+      error: 'Enter a valid course price.',
+    }
 
   const installments = Number(installmentsInput ?? 1)
   if (!Number.isInteger(installments) || installments < 1 || installments > 3)
-    return { price: null, installments: 1, intervalDays: 30, error: 'Installments must be 1, 2 or 3.' }
+    return {
+      price: null,
+      installments: 1,
+      intervalDays: 30,
+      amountsMinor: [],
+      error: 'Installments must be 1, 2 or 3.',
+    }
 
   const intervalDays = Number(intervalInput ?? 30)
   if (![14, 30, 60].includes(intervalDays))
-    return { price: null, installments: 1, intervalDays: 30, error: 'The installment interval must be 14, 30 or 60 days.' }
+    return {
+      price: null,
+      installments: 1,
+      intervalDays: 30,
+      amountsMinor: [],
+      error: 'The installment interval must be 14, 30 or 60 days.',
+    }
 
-  if (price === null) return { price, installments: 1, intervalDays }
-  if (installments > 1) {
+  if (price === null)
+    return { price, installments: 1, intervalDays, amountsMinor: [] }
+
+  // One payment is always the full price.
+  if (installments === 1)
+    return { price, installments, intervalDays, amountsMinor: [price * 100] }
+
+  if (amountsInput == null) {
     try {
-      splitInstallments(price * 100, installments)
+      return {
+        price,
+        installments,
+        intervalDays,
+        amountsMinor: splitInstallments(price * 100, installments),
+      }
     } catch (err) {
       return {
         price: null,
         installments: 1,
         intervalDays,
+        amountsMinor: [],
         error: err instanceof Error ? err.message : 'The installment split is invalid.',
       }
     }
   }
-  return { price, installments, intervalDays }
+
+  if (!Array.isArray(amountsInput) || amountsInput.length !== installments) {
+    return {
+      price: null,
+      installments: 1,
+      intervalDays,
+      amountsMinor: [],
+      error: `Enter exactly ${installments} installment amounts.`,
+    }
+  }
+  const customAmountsMinor: number[] = []
+  for (const value of amountsInput) {
+    const egp = Number(value)
+    if (!Number.isSafeInteger(egp) || egp < 1) {
+      return {
+        price: null,
+        installments: 1,
+        intervalDays,
+        amountsMinor: [],
+        error: 'Each installment must be a whole number of EGP, at least 1 EGP.',
+      }
+    }
+    customAmountsMinor.push(egp * 100)
+  }
+  const validated = validateInstallmentAmounts(customAmountsMinor, price * 100, installments)
+  if (!validated.ok)
+    return {
+      price: null,
+      installments: 1,
+      intervalDays,
+      amountsMinor: [],
+      error: validated.error,
+    }
+  return { price, installments, intervalDays, amountsMinor: validated.amounts }
 }
 
 function mapCourse(r: CourseRow, enrolled?: boolean) {
@@ -3486,6 +3577,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         price?: number
         installments?: number
         installmentIntervalDays?: number
+        installmentAmounts?: unknown
         description?: string
         bannerUrl?: string | null
       }>(request)
@@ -3511,6 +3603,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         body.price,
         body.installments,
         body.installmentIntervalDays,
+        body.installmentAmounts,
       )
       if (terms.error) return json({ error: terms.error }, 400)
       if (terms.price && !teacher.instapay_link_enc)
@@ -3529,7 +3622,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           ? body.bannerUrl.trim()
           : null
       const res = await env.DB.prepare(
-        'INSERT INTO courses (teacher_id, name, subject, subject_code, board, level, exam_session, price, installments, installment_interval_days, description, banner_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)',
+        'INSERT INTO courses (teacher_id, name, subject, subject_code, board, level, exam_session, price, installments, installment_interval_days, installment_amounts_minor, description, banner_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)',
       )
         .bind(
           teacherId,
@@ -3542,6 +3635,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           terms.price,
           terms.installments,
           terms.intervalDays,
+          terms.installments > 1 ? JSON.stringify(terms.amountsMinor) : null,
           clean(body.description, 1000) || null,
           bannerUrl,
           Date.now(),
@@ -4731,6 +4825,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     if (!courseId) return json({ error: 'Missing courseId.' }, 400)
     const course = await env.DB.prepare(
       `SELECT c.id, c.price, c.name, c.installments, c.installment_interval_days,
+              c.installment_amounts_minor,
               t.id AS teacher_id, t.name AS teacher_name, t.user_id AS teacher_user_id,
               t.instapay_link_enc
        FROM courses c JOIN teachers t ON t.id = c.teacher_id
@@ -4743,6 +4838,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         name: string
         installments: number
         installment_interval_days: number
+        installment_amounts_minor: string | null
         teacher_id: number
         teacher_name: string
         teacher_user_id: string | null
@@ -4798,15 +4894,15 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         400,
       )
 
-    let amounts: number[]
-    try {
-      amounts = splitInstallments(priceEgp * 100, installments)
-    } catch (err) {
-      return json(
-        { error: err instanceof Error ? err.message : 'The installment plan is invalid.' },
-        400,
-      )
-    }
+    const amounts =
+      installments === 1 ? [priceEgp * 100] : installmentAmountsFor(course)
+    const validatedAmounts = validateInstallmentAmounts(
+      amounts,
+      priceEgp * 100,
+      installments,
+    )
+    if (!validatedAmounts.ok)
+      return json({ error: validatedAmounts.error }, 400)
 
     const existing = await env.DB.prepare(
       'SELECT id FROM enrollments WHERE user_id = ?1 AND course_id = ?2',
@@ -5825,6 +5921,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         price?: number
         installments?: number
         installmentIntervalDays?: number
+        installmentAmounts?: unknown
         description?: string
         bannerUrl?: string | null
       }>(request)
@@ -5838,6 +5935,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         body.price,
         body.installments,
         body.installmentIntervalDays,
+        body.installmentAmounts,
       )
       if (terms.error) return json({ error: terms.error }, 400)
       if (terms.price && room.instapay_configured !== 1)
@@ -5856,7 +5954,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           ? body.bannerUrl.trim()
           : null
       const res = await env.DB.prepare(
-        'INSERT INTO courses (teacher_id, name, subject, subject_code, board, level, exam_session, price, installments, installment_interval_days, description, banner_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)',
+        'INSERT INTO courses (teacher_id, name, subject, subject_code, board, level, exam_session, price, installments, installment_interval_days, installment_amounts_minor, description, banner_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)',
       )
         .bind(
           room.id,
@@ -5869,6 +5967,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           terms.price,
           terms.installments,
           terms.intervalDays,
+          terms.installments > 1 ? JSON.stringify(terms.amountsMinor) : null,
           clean(body.description, 1000) || null,
           bannerUrl,
           Date.now(),

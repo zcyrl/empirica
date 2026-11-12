@@ -6,7 +6,7 @@
 
 - Students now pay teachers directly through InstaPay. A teacher saves an encrypted payment link in **Room & Plan**; only a mask is ever returned to the browser. Paid courses cannot be published or sold without it.
 - Added checkout with a unique `EMP-XXXX-XXXX` transaction code per installment, InstaPay redirect, client-compressed screenshot upload (PNG/JPEG/WebP, magic-byte checked, ≤ 1.5 MB) and private proof delivery.
-- Added 1–3 installment plans (14/30/60-day intervals) with the remainder on the first payment; existing plans are snapshotted at enrollment.
+- Added 1–3 installment plans (14/30/60-day intervals) with a teacher-chosen equal or custom split; custom amounts are validated to add up exactly to the course price.
 - Added a single course-access rule used by lessons, videos, homework, live sessions and boards: first installment confirmed/waived, and a 14-day grace period before lockout.
 - Added inbox notifications and the bell (sidebar + mobile), polling every 60 seconds and on focus; added payment emails via Resend (skipped gracefully until configured).
 - Added the teacher **Payments** page: to-confirm queue with screenshots, confirm/reject with reason, history with filters/search/totals and formula-safe CSV export, per-student plan view, and waive with reason.
@@ -14,7 +14,7 @@
 - Added a daily `jobs-worker/` (06:00 UTC) for reminder catch-up and 12-month screenshot purge, plus `npm run jobs:dev` / `jobs:deploy`.
 - Ledger integration: pending on first screenshot, confirmed/rejected/void on teacher action; rejected-and-resubmitted payments create a new ledger attempt.
 - Updated Terms of Service and Privacy Policy for direct-to-teacher payments, installments, the 14-day grace period, disputes, 5-year financial retention and 12-month screenshot deletion; bumped `TERMS_VERSION`.
-- Added `docs/payments.md`, unit tests for the installment split, transaction codes, InstaPay allowlist, access rule and reminder stages.
+- Added `docs/payments.md`, unit tests for the installment split, custom split validation, transaction codes, InstaPay allowlist, access rule and reminder stages.
 - Added the official InstaPay logo at `app/public/img/instapay-logo.png`.
 
 ## Unreleased — 2026-11-12
