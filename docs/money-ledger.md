@@ -1,7 +1,7 @@
-# Money ledger and admin money dashboard
+# Cashflow — money ledger and admin dashboard
 
 One append-only ledger records every pound that moves through or around
-Empirica, and an admin-only dashboard (`/app/admin/money`) shows it.
+Empirica, and an admin-only **Cashflow** dashboard (`/app/admin/money`) shows it.
 
 ## What gets recorded
 
@@ -70,7 +70,7 @@ npm run db:migrate:money
 npm run build && npx wrangler pages deploy dist --project-name empirica
 ```
 
-Then open **Money** as an admin, unlock, and press **Import past payments** once
+Then open **Cashflow** as an admin, unlock, and press **Import past payments** once
 to bring in the paid room plans and therapy payments that existed before.
 
 ## Manual test checklist

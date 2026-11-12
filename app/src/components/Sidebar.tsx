@@ -283,7 +283,7 @@ export default function Sidebar() {
             }
           >
             <Landmark size={17} strokeWidth={2} className="shrink-0" />
-            <span className="flex-1">Money</span>
+            <span className="flex-1">Cashflow</span>
             <span className="font-ui rounded-full border border-accent/40 px-2 py-0.5 text-[10px] font-bold text-accent">
               Admin
             </span>

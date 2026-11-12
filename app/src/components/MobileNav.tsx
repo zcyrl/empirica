@@ -191,7 +191,7 @@ export default function MobileNav() {
             }
           >
             <Landmark size={17} />
-            <span>Money</span>
+            <span>Cashflow</span>
           </NavLink>
         )}
       </div>

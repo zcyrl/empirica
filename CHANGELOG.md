@@ -16,15 +16,16 @@
 - Updated Terms of Service and Privacy Policy for direct-to-teacher payments, installments, the 14-day grace period, disputes, 5-year financial retention and 12-month screenshot deletion; bumped `TERMS_VERSION`.
 - Added `docs/payments.md`, unit tests for the installment split, custom split validation, transaction codes, InstaPay allowlist, access rule and reminder stages.
 - Added the official InstaPay logo at `app/public/img/instapay-logo.png`.
+- Renamed the admin **Money** section to **Cashflow** (the `/app/admin/money` route and ledger internals are unchanged).
 
 ## Unreleased — 2026-11-12
 
-### Money ledger and admin money dashboard
+### Cashflow (money ledger and admin dashboard)
 
 - Added an append-only money ledger (`ledger_entries`, `ledger_events`) in exact piastres; database triggers block deletes and edits of amounts, parties and dates.
 - Added `functions/api/_ledger.ts` (`recordLedger`, `setLedgerStatus`) for every feature that moves money, and hooks for room plan activation and therapy payments.
-- Added the admin-only **Money** dashboard (`/app/admin/money`): totals, money over time, who-pays-whom flow, top teachers/payers/spending, a searchable transaction list, per-party statements, status changes with history, manual entries, CSV export and an activity log.
-- Money requires a password step-up per session (15 minutes, rate-limited, audited) on top of admin access, and locks after 10 minutes idle.
+- Added the admin-only **Cashflow** dashboard (`/app/admin/money`): totals, money over time, who-pays-whom flow, top teachers/payers/spending, a searchable transaction list, per-party statements, status changes with history, manual entries, CSV export and an activity log.
+- Cashflow requires a password step-up per session (15 minutes, rate-limited, audited) on top of admin access, and locks after 10 minutes idle.
 - Added `docs/prompts/opencode-instapay-payments.md`, the implementation brief for InstaPay course payments.
 
 ### Board sessions

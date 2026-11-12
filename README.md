@@ -81,11 +81,11 @@ Realtime sync runs on a Cloudflare Durable Object in a separate worker
 (`board-worker/`), which must be deployed before the Pages project. See
 [docs/board-sessions.md](docs/board-sessions.md).
 
-## Money ledger (admin only)
+## Cashflow (admin only)
 
 Every money movement — course payments, room plans, therapy sessions, refunds and
 platform expenses — is recorded in one append-only ledger, in exact piastres.
-Admins see it under **Money** (`/app/admin/money`) after re-entering their
+Admins see it under **Cashflow** (`/app/admin/money`) after re-entering their
 password; the unlock lasts 15 minutes on that session only, and every unlock,
 export and change is audited. Apply `npm run db:migrate:money` before deploying.
 See [docs/money-ledger.md](docs/money-ledger.md).
@@ -145,7 +145,7 @@ docs/live-classroom.md       Live classroom architecture and test plan
 docs/google-meet.md          Therapy Google Meet setup and test plan
 docs/student-ids.md          Student ID and video watermark design
 docs/board-sessions.md       Board sessions: design, deploy and test plan
-docs/money-ledger.md         Money ledger and admin money dashboard
+docs/money-ledger.md         Cashflow money ledger and admin dashboard
 docs/payments.md             InstaPay course payments, installments and reminders
 docs/prompts/                Implementation prompts for other coding agents
 main-domain/README.md        Domain purchase and launch plan (waiting on purchase)
