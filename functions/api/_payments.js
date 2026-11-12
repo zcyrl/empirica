@@ -1,0 +1,251 @@
+/**
+ * InstaPay course payments — pure helpers shared by the API, the jobs worker
+ * and the unit tests. No D1, fetch or DOM access lives in this file.
+ *
+ * Money is always integer piastres (1 EGP = 100). Course prices are whole EGP,
+ * so installment parts are whole EGP too.
+ */
+
+export const DAY_MS = 86_400_000
+export const PAYMENT_GRACE_DAYS = 14
+export const MAX_INSTAPAY_LINK_LENGTH = 500
+export const MAX_INSTALLMENTS = 3
+export const INSTALLMENT_INTERVALS = Object.freeze([14, 30, 60])
+
+/**
+ * Hosts a teacher may paste as their InstaPay payment link. Keep this as the
+ * single allowlist so the owner can extend it in one place. Subdomains of each
+ * host are accepted; lookalikes such as `ipn.eg.evil.com` are not.
+ */
+export const INSTAPAY_ALLOWED_HOSTS = Object.freeze(['ipn.eg', 'instapay.eg'])
+
+const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+export const PAYMENT_CODE_RE = /^EMP-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/
+
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
+
+/**
+ * Split a whole-EGP total into `count` whole-EGP parts. The remainder (in
+ * piastres) goes on the FIRST installment.
+ *
+ *   12,000 EGP / 3 → 4,000 / 4,000 / 4,000
+ *   10,000 EGP / 3 → 3,334 / 3,333 / 3,333
+ *
+ * Throws when the total or count is invalid, or when any part would be less
+ * than 1 EGP. `totalMinor` must be a positive safe integer multiple of 100.
+ */
+export function splitInstallments(totalMinor, count) {
+  if (!Number.isSafeInteger(totalMinor) || totalMinor <= 0) {
+    throw new Error('Total must be a positive whole number of piastres.')
+  }
+  if (totalMinor % 100 !== 0) {
+    throw new Error('Course prices must be whole Egyptian pounds.')
+  }
+  if (!Number.isSafeInteger(count) || count < 1 || count > MAX_INSTALLMENTS) {
+    throw new Error(`Installments must be between 1 and ${MAX_INSTALLMENTS}.`)
+  }
+  const baseMinor = Math.floor(totalMinor / count / 100) * 100
+  if (baseMinor < 100) {
+    throw new Error('Each installment must be at least 1 EGP.')
+  }
+  const remainder = totalMinor - baseMinor * count
+  const parts = new Array(count).fill(baseMinor)
+  parts[0] += remainder
+  return parts
+}
+
+/** A random `EMP-XXXX-XXXX` code (Crockford Base32, 40 bits of entropy). */
+export function generatePaymentCode(randomBytes) {
+  const bytes = randomBytes || crypto.getRandomValues(new Uint8Array(8))
+  let out = ''
+  for (let i = 0; i < 8; i++) out += CROCKFORD[bytes[i] % 32]
+  return `EMP-${out.slice(0, 4)}-${out.slice(4)}`
+}
+
+export function isValidPaymentCode(code) {
+  return typeof code === 'string' && PAYMENT_CODE_RE.test(code)
+}
+
+/**
+ * Validate a teacher's InstaPay payment link.
+ * HTTPS only, allowlisted hosts (and their subdomains), no credentials, no
+ * odd ports, max 500 characters.
+ */
+export function validateInstapayLink(value) {
+  if (typeof value !== 'string') return { ok: false, error: 'Paste your InstaPay payment link.' }
+  const raw = value.trim()
+  if (!raw) return { ok: false, error: 'Paste your InstaPay payment link.' }
+  if (raw.length > MAX_INSTAPAY_LINK_LENGTH) {
+    return { ok: false, error: `The link must be ${MAX_INSTAPAY_LINK_LENGTH} characters or fewer.` }
+  }
+  // URLs never contain whitespace or control characters; reject them before
+  // the parser has a chance to silently normalise something weird.
+  if (/[\u0000-\u001f\u007f\s]/.test(raw)) {
+    return { ok: false, error: 'The link contains invalid characters.' }
+  }
+
+  let url
+  try {
+    url = new URL(raw)
+  } catch {
+    return { ok: false, error: 'That is not a valid URL.' }
+  }
+
+  if (url.protocol !== 'https:') {
+    return { ok: false, error: 'The InstaPay link must start with https://.' }
+  }
+  if (url.username || url.password) {
+    return { ok: false, error: 'The link must not contain a username or password.' }
+  }
+  if (url.port) {
+    return { ok: false, error: 'The link must not use a custom port.' }
+  }
+
+  const hostname = url.hostname.toLowerCase()
+  const allowed = INSTAPAY_ALLOWED_HOSTS.some(
+    (host) => hostname === host || hostname.endsWith(`.${host}`),
+  )
+  if (!allowed) {
+    return {
+      ok: false,
+      error: `The link host must be ${INSTAPAY_ALLOWED_HOSTS.join(' or ')} (or a subdomain).`,
+    }
+  }
+
+  return { ok: true, value: url.toString() }
+}
+
+/**
+ * A non-reversible-looking display mask, e.g. `ipn.eg/S/••••••/…a1b2`.
+ * The full link is never returned to any client.
+ */
+export function maskInstapayLink(link) {
+  try {
+    const url = new URL(String(link))
+    const segments = url.pathname.split('/').filter(Boolean)
+    const tailSource = `${url.pathname}${url.search}`.replace(/\/+$/, '')
+    const tail = tailSource.length >= 10 ? tailSource.slice(-4) : ''
+    const first = segments[0] || ''
+    const maskedPath = first
+      ? `/${first.slice(0, 12)}/••••••${tail ? `/…${tail}` : ''}`
+      : `/••••••${tail ? `/…${tail}` : ''}`
+    return `${url.hostname}${maskedPath}`.slice(0, 160)
+  } catch {
+    return '••••••'
+  }
+}
+
+/**
+ * The single course-access rule for paid plans.
+ *
+ * Access requires:
+ *   1. installment 1 is confirmed or waived; and
+ *   2. no later installment is more than 14 days past its due date while it is
+ *      not submitted / confirmed / waived.
+ *
+ * A submitted (not yet confirmed) payment keeps access during the grace
+ * period and beyond, until the teacher rejects it — a teacher cannot silently
+ * lock a student who did pay and upload a proof.
+ */
+export function computeCourseAccess(payments, now = Date.now(), graceDays = PAYMENT_GRACE_DAYS) {
+  if (!Array.isArray(payments) || payments.length === 0) {
+    return { allowed: false, locked: false, reason: 'no_payments', paymentId: null }
+  }
+  const rows = [...payments].sort(
+    (a, b) => Number(a.installment_no) - Number(b.installment_no),
+  )
+  const first = rows[0]
+  const firstPaid = first && (first.status === 'confirmed' || first.status === 'waived')
+  if (!firstPaid) {
+    return {
+      allowed: false,
+      locked: false,
+      reason: 'first_unconfirmed',
+      paymentId: first?.id ?? null,
+      installmentNo: first?.installment_no ?? 1,
+    }
+  }
+
+  for (const row of rows.slice(1)) {
+    if (['submitted', 'confirmed', 'waived'].includes(row.status)) continue
+    const overdueBy = now - Number(row.due_at)
+    if (overdueBy > graceDays * DAY_MS) {
+      return {
+        allowed: false,
+        locked: true,
+        reason: 'overdue',
+        paymentId: row.id ?? null,
+        installmentNo: row.installment_no,
+        overdueDays: Math.floor(overdueBy / DAY_MS),
+      }
+    }
+  }
+
+  return { allowed: true, locked: false, reason: 'ok', paymentId: null }
+}
+
+/**
+ * Reminder ladder, measured from the installment due date. Each stage is sent
+ * at most once (payment_reminders has PK (payment_id, stage)).
+ */
+export const REMINDER_STAGES = Object.freeze([
+  { stage: 'due_3d', offsetDays: -3 },
+  { stage: 'due_0d', offsetDays: 0 },
+  { stage: 'overdue_7d', offsetDays: 7 },
+  { stage: 'overdue_13d', offsetDays: 13 },
+  { stage: 'locked', offsetDays: 14 },
+])
+
+/**
+ * Pick the newest reminder whose threshold has passed and that has not been
+ * sent yet. Returns null when the payment is settled, submitted, or nothing is
+ * due. This deliberately sends one catch-up stage rather than spamming every
+ * missed stage after a long outage.
+ *
+ * @param {{ dueAt: number, status: string, now?: number, sentStages?: string[] }} input
+ */
+export function selectReminderStage({ dueAt, status, now = Date.now(), sentStages = [] }) {
+  if (!['awaiting_payment', 'rejected'].includes(status)) return null
+  const due = Number(dueAt)
+  if (!Number.isFinite(due)) return null
+  const sent = new Set(Array.isArray(sentStages) ? sentStages : [])
+  let chosen = null
+  for (const definition of REMINDER_STAGES) {
+    const at = due + definition.offsetDays * DAY_MS
+    if (now >= at && !sent.has(definition.stage)) chosen = definition.stage
+  }
+  return chosen
+}
+
+/** Plain-language EGP amount, e.g. `EGP 3,334` or `EGP 1,234.50`. */
+export function formatEgpMinor(minor) {
+  const egp = Number(minor) / 100
+  if (!Number.isFinite(egp)) return 'EGP 0'
+  return `EGP ${egp.toLocaleString('en-EG', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  })}`
+}
+
+/** Due date text in the time zone people actually read (Africa/Cairo). */
+export function formatCairoDate(ts) {
+  try {
+    return new Date(Number(ts)).toLocaleDateString('en-GB', {
+      timeZone: 'Africa/Cairo',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    })
+  } catch {
+    return new Date(Number(ts)).toISOString().slice(0, 10)
+  }
+}
+
+/** Kept for callers that want to assert the shape before D1 work. */
+export function isPaymentStatus(value) {
+  return ['awaiting_payment', 'submitted', 'confirmed', 'rejected', 'refunded', 'waived'].includes(value)
+}
+
+// Keep `isPlainObject` available for small validation helpers without pulling
+// a second utility file into the jobs worker bundle.
+export { isPlainObject }

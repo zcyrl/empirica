@@ -15,6 +15,9 @@ export interface Course {
   level: string
   examSession: string | null
   price: number | null
+  installments: number
+  installmentIntervalDays: number
+  installmentAmountsMinor: number[]
   description: string | null
   bannerUrl?: string | null
   lessonCount: number
@@ -22,7 +25,15 @@ export interface Course {
   teacherName: string
   teacherTitle: string | null
   teacherAvatarUrl?: string | null
+  paymentsReady?: boolean
   enrolled?: boolean
+}
+
+export interface CoursePaymentAccess {
+  allowed: boolean
+  locked: boolean
+  reason: string
+  paymentId: number | null
 }
 
 export interface EnrollmentCourse extends Course {
@@ -30,6 +41,50 @@ export interface EnrollmentCourse extends Course {
   lessonsDone: number
   lessonsTotal: number
   nextLesson: { id: number; title: string } | null
+  access?: CoursePaymentAccess
+}
+
+export interface StudentPayment {
+  id: number
+  installmentNo: number
+  amountMinor: number
+  amountEgp: string
+  dueAt: number
+  code: string
+  status: string
+  submittedAt: number | null
+  confirmedAt: number | null
+  rejectedAt: number | null
+  rejectReason: string | null
+  waivedAt: number | null
+  updatedAt: number
+}
+
+export interface StudentPaymentPlan {
+  planId: number
+  enrollmentId: number
+  courseId: number
+  courseName: string
+  bannerUrl: string | null
+  teacherId: number
+  teacherName: string
+  totalMinor: number
+  totalEgp: string
+  installments: number
+  intervalDays: number
+  createdAt: number
+  access: CoursePaymentAccess & { installmentNo?: number }
+  payments: StudentPayment[]
+}
+
+export interface NotificationItem {
+  id: number
+  type: string
+  title: string
+  body: string | null
+  link: string | null
+  readAt: number | null
+  createdAt: number
 }
 
 export interface LessonRow {

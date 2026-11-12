@@ -15,6 +15,18 @@ import { checkRate, clientIp } from './_rate-limit.js'
 import { studentCodeForId } from './_student-id.js'
 import { verifyTurnstile } from './_turnstile.js'
 import { boardStub, handleBoardRoute, isBoardAssetUpload } from './_board'
+import { handleAdminMoney, ledgerPlanPayment, ledgerTherapyPayment } from './_money'
+import { recordLedger, setLedgerStatus, type LedgerStatus } from './_ledger'
+import { accessibleCourseIds, accessToTeacher, courseAccess } from './_access'
+import {
+  computeCourseAccess,
+  formatEgpMinor,
+  generatePaymentCode,
+  maskInstapayLink,
+  splitInstallments,
+  validateInstapayLink,
+} from './_payments.js'
+import { scanPaymentReminders } from './_payment-reminders.js'
 
 export interface Env {
   DB: D1Database
@@ -45,6 +57,8 @@ export interface Env {
   GOOGLE_MEET_TIMEZONE?: string
   /* Board relay Durable Object (board-worker/, bound by script_name) */
   BOARD?: DurableObjectNamespace
+  /** Base URL used in payment emails. Defaults to https://empirica.pages.dev. */
+  PAYMENTS_APP_URL?: string
 }
 
 /* ── Room plans (prices are placeholders until running costs are known) ── */
@@ -131,7 +145,7 @@ const PBKDF2_DEFAULT_ITERATIONS = 50_000
 const PBKDF2_MIN_ITERATIONS = 50_000
 const PBKDF2_MAX_ITERATIONS = 600_000
 /** Version of /terms/ that is accepted by continuing to use the service. */
-const TERMS_VERSION = '2026-10-31'
+const TERMS_VERSION = '2026-11-12'
 const BAN_RETENTION_DAYS = 90
 const BAN_RETENTION_MS = BAN_RETENTION_DAYS * 24 * 60 * 60 * 1000
 const ANONYMOUS_RETENTION_DAYS = 7
@@ -308,6 +322,103 @@ const safeHttpUrl = (s: unknown) => {
 
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i
 
+/* ── InstaPay payment proofs ─────────────────────────────────────── */
+
+/** Compressed screenshots must be ≤ 1.5 MB after client-side resizing. */
+const MAX_PROOF_DECODED_BYTES = 1_500_000
+const MAX_PROOF_DATA_URL_CHARS = Math.ceil((MAX_PROOF_DECODED_BYTES * 4) / 3) + 512
+const PAYMENT_PROOF_DATA_RE = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$/i
+
+function base64ToBytes(base64: string): Uint8Array | null {
+  try {
+    const binary = atob(base64.replace(/\s+/g, ''))
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+    return bytes
+  } catch {
+    return null
+  }
+}
+
+/** Magic-byte detection: the declared MIME is never enough. */
+function paymentProofMime(bytes: Uint8Array): 'image/png' | 'image/jpeg' | 'image/webp' | null {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  )
+    return 'image/png'
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
+    return 'image/jpeg'
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  )
+    return 'image/webp'
+  return null
+}
+
+function parsePaymentProof(
+  value: unknown,
+): { dataUrl: string; mime: string; size: number } | { error: string } {
+  if (typeof value !== 'string') return { error: 'Upload a screenshot of the InstaPay transfer.' }
+  const trimmed = value.trim()
+  if (!trimmed) return { error: 'Upload a screenshot of the InstaPay transfer.' }
+  if (trimmed.length > MAX_PROOF_DATA_URL_CHARS)
+    return { error: 'Screenshot is too large. Please upload one under 1.5 MB.' }
+  const match = PAYMENT_PROOF_DATA_RE.exec(trimmed)
+  if (!match)
+    return { error: 'Screenshot must be a PNG, JPEG or WebP image — SVG and other files are not accepted.' }
+  const bytes = base64ToBytes(match[2])
+  if (!bytes || bytes.length === 0) return { error: 'The screenshot is empty or corrupt.' }
+  if (bytes.length > MAX_PROOF_DECODED_BYTES)
+    return { error: 'Screenshot is too large. Please upload one under 1.5 MB.' }
+  const mime = paymentProofMime(bytes)
+  if (!mime) return { error: 'The screenshot is not a valid PNG, JPEG or WebP image.' }
+  const declared = `image/${match[1].toLowerCase()}`
+  if (declared !== mime) return { error: 'The screenshot content does not match its file type.' }
+  return { dataUrl: trimmed, mime, size: bytes.length }
+}
+
+const cairoDate = (ts: number) =>
+  new Date(ts).toLocaleDateString('en-GB', {
+    timeZone: 'Africa/Cairo',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  })
+
+async function createNotification(
+  env: Env,
+  userId: string,
+  type: string,
+  title: string,
+  body: string | null,
+  link: string | null,
+  now = Date.now(),
+): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO notifications (user_id, type, title, body, link, read_at, created_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)`,
+  )
+    .bind(userId, type, clean(title, 200), clean(body, 600) || null, clean(link, 300) || null, now)
+    .run()
+}
+
+
 /** Validate an uploaded image data URL (raster only, never SVG) or https/local image path. */
 function sanitizeImageUrl(
   value: unknown,
@@ -365,6 +476,45 @@ async function readJson<T = Record<string, unknown>>(
 
 const getResendToken = (env: Env) =>
   (env.RESEND_API_TOKEN || (env as any).RESEND_API_KEY || (env as any).RESEND_KEY || '').trim()
+
+/**
+ * Payment notification email. Skipped gracefully until both a Resend token and
+ * a verified EMAIL_FROM are configured — the owner wires Resend after buying
+ * the domain. Every interpolated value must already be escaped by the caller.
+ */
+async function sendPaymentEmail(
+  env: Env,
+  to: string,
+  subject: string,
+  text: string,
+  html: string,
+): Promise<boolean> {
+  const token = getResendToken(env)
+  const from = env.EMAIL_FROM?.trim()
+  if (!token || !from || /onboarding@resend\.dev/i.test(from) || !to) return false
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        from,
+        to: [to],
+        subject: String(subject).replace(/[\r\n]+/g, ' ').slice(0, 200),
+        text,
+        html,
+      }),
+    })
+    if (!res.ok) {
+      console.error('Resend payment email error:', res.status, await res.text().catch(() => ''))
+      return false
+    }
+    return true
+  } catch (err) {
+    console.error('Resend payment email failed:', err)
+    return false
+  }
+}
+
 
 async function sendWelcomeEmail(env: Env, to: string, name: string): Promise<void> {
   const token = getResendToken(env)
@@ -1025,6 +1175,7 @@ async function deleteUserPermanently(env: Env, user: { id: string; email: string
     env.DB.prepare('DELETE FROM lesson_progress WHERE user_id = ?1').bind(user.id),
     env.DB.prepare('DELETE FROM watch_positions WHERE user_id = ?1').bind(user.id),
     env.DB.prepare('DELETE FROM feedback WHERE user_id = ?1').bind(user.id),
+    env.DB.prepare('DELETE FROM notifications WHERE user_id = ?1').bind(user.id),
     env.DB.prepare('DELETE FROM live_join_requests WHERE user_id = ?1').bind(user.id),
     env.DB.prepare('DELETE FROM therapy_requests WHERE user_id = ?1').bind(user.id),
     env.DB.prepare('UPDATE therapy_slots SET booked_by = NULL WHERE booked_by = ?1').bind(user.id),
@@ -1836,10 +1987,15 @@ async function myTeacherRow(
   override_max_courses: number | null
   override_max_lessons: number | null
   override_max_sessions: number | null
+  instapay_link_enc: string | null
+  instapay_updated_at: number | null
+  instapay_configured: number
 } | null> {
   return env.DB.prepare(
     `SELECT id, name, title, bio, subjects, plan, plan_started_at, room_status,
-            override_unlimited, override_max_courses, override_max_lessons, override_max_sessions
+            override_unlimited, override_max_courses, override_max_lessons, override_max_sessions,
+            instapay_link_enc, instapay_updated_at,
+            (instapay_link_enc IS NOT NULL) AS instapay_configured
      FROM teachers WHERE user_id = ?1`,
   )
     .bind(userId)
@@ -2285,14 +2441,7 @@ async function studentRoomAccess(env: Env, userId: string, roomName: string): Pr
     .first<{ id: number; user_id: string | null; name: string; room_status: string }>()
   if (!teacher || !teacher.user_id || teacher.room_status !== 'active') return null
 
-  const enrolled = await env.DB.prepare(
-    `SELECT 1 AS ok FROM enrollments e
-     JOIN courses c ON c.id = e.course_id
-     WHERE e.user_id = ?1 AND c.teacher_id = ?2 LIMIT 1`,
-  )
-    .bind(userId, teacher.id)
-    .first<{ ok: number }>()
-  if (!enrolled) return null
+  if (!(await accessToTeacher(env, userId, teacher.id))) return null
 
   return {
     roomName,
@@ -2483,6 +2632,10 @@ async function roomState(env: Env, row: NonNullable<Awaited<ReturnType<typeof my
 
   return {
     room: { id: row.id, name: row.name, status: row.room_status },
+    instapay: {
+      configured: row.instapay_configured === 1,
+      updatedAt: row.instapay_updated_at ?? null,
+    },
     authorized,
     unlimited,
     plan: plan
@@ -2539,17 +2692,21 @@ interface CourseRow {
   price: number | null
   description: string | null
   banner_url: string | null
+  installments: number
+  installment_interval_days: number
   teacher_id: number
   teacher_name: string
   teacher_title: string | null
   teacher_avatar_url: string | null
   lesson_count: number
+  instapay_configured: number
 }
 
 const COURSE_COLS = `
   c.id, c.name, c.subject, c.subject_code, c.board, c.level, c.exam_session, c.price, c.description,
-  c.banner_url,
+  c.banner_url, c.installments, c.installment_interval_days,
   t.id AS teacher_id, t.name AS teacher_name, t.title AS teacher_title,
+  (t.instapay_link_enc IS NOT NULL) AS instapay_configured,
   COALESCE(u.avatar_url, t.avatar_url, CASE t.id WHEN 1 THEN '/img/t1.svg' WHEN 2 THEN '/img/t2.svg' ELSE '/img/t3.svg' END) AS teacher_avatar_url,
   (SELECT COUNT(*) FROM lessons l WHERE l.course_id = c.id) AS lesson_count`
 const COURSE_SELECT = `SELECT ${COURSE_COLS} FROM courses c JOIN teachers t ON t.id = c.teacher_id LEFT JOIN users u ON u.id = t.user_id`
@@ -2562,6 +2719,51 @@ async function isEnrolled(env: Env, userId: string, courseId: number, isAdmin = 
   return !!r
 }
 
+function installmentAmountsFor(r: Pick<CourseRow, 'price' | 'installments'>): number[] {
+  const price = Math.round(Number(r.price ?? 0))
+  if (price <= 0) return []
+  const count = Math.min(3, Math.max(1, Math.round(Number(r.installments ?? 1))))
+  try {
+    return splitInstallments(price * 100, count)
+  } catch {
+    return [price * 100]
+  }
+}
+
+function parseCoursePaymentTerms(
+  priceInput: unknown,
+  installmentsInput: unknown,
+  intervalInput: unknown,
+): { price: number | null; installments: number; intervalDays: number; error?: string } {
+  const rawPrice = Number(priceInput)
+  const price = Number.isFinite(rawPrice) && rawPrice > 0 ? Math.round(rawPrice) : null
+  if (price !== null && (!Number.isSafeInteger(price) || price > 100_000_000))
+    return { price: null, installments: 1, intervalDays: 30, error: 'Enter a valid course price.' }
+
+  const installments = Number(installmentsInput ?? 1)
+  if (!Number.isInteger(installments) || installments < 1 || installments > 3)
+    return { price: null, installments: 1, intervalDays: 30, error: 'Installments must be 1, 2 or 3.' }
+
+  const intervalDays = Number(intervalInput ?? 30)
+  if (![14, 30, 60].includes(intervalDays))
+    return { price: null, installments: 1, intervalDays: 30, error: 'The installment interval must be 14, 30 or 60 days.' }
+
+  if (price === null) return { price, installments: 1, intervalDays }
+  if (installments > 1) {
+    try {
+      splitInstallments(price * 100, installments)
+    } catch (err) {
+      return {
+        price: null,
+        installments: 1,
+        intervalDays,
+        error: err instanceof Error ? err.message : 'The installment split is invalid.',
+      }
+    }
+  }
+  return { price, installments, intervalDays }
+}
+
 function mapCourse(r: CourseRow, enrolled?: boolean) {
   return {
     id: r.id,
@@ -2572,6 +2774,9 @@ function mapCourse(r: CourseRow, enrolled?: boolean) {
     level: r.level,
     examSession: r.exam_session,
     price: r.price,
+    installments: Math.min(3, Math.max(1, Number(r.installments ?? 1))),
+    installmentIntervalDays: Number(r.installment_interval_days ?? 30),
+    installmentAmountsMinor: installmentAmountsFor(r),
     description: r.description,
     bannerUrl: r.banner_url ?? null,
     teacherId: r.teacher_id,
@@ -2579,9 +2784,177 @@ function mapCourse(r: CourseRow, enrolled?: boolean) {
     teacherTitle: r.teacher_title,
     teacherAvatarUrl: r.teacher_avatar_url || (r.teacher_id === 1 ? '/img/t1.svg' : r.teacher_id === 2 ? '/img/t2.svg' : '/img/t3.svg'),
     lessonCount: r.lesson_count,
+    paymentsReady: Number(r.price ?? 0) <= 0 || Number(r.instapay_configured ?? 0) === 1,
     ...(enrolled !== undefined ? { enrolled } : {}),
   }
 }
+
+/* ───────────────────── payment rows & helpers ───────────────────── */
+
+interface PaymentRow {
+  id: number
+  plan_id: number
+  user_id: string
+  course_id: number
+  teacher_id: number
+  installment_no: number
+  amount_minor: number
+  due_at: number
+  code: string
+  status: string
+  submitted_at: number | null
+  confirmed_at: number | null
+  rejected_at: number | null
+  reject_reason: string | null
+  waived_at: number | null
+  waive_reason: string | null
+  ledger_ref: string | null
+  created_at: number
+  updated_at: number
+  installments: number
+  total_minor: number
+  interval_days: number
+  enrollment_id: number
+  course_name: string
+  teacher_name: string
+  teacher_user_id: string | null
+  student_display_name: string | null
+  student_first_name: string | null
+  student_last_name: string | null
+  student_email: string | null
+  student_code: string | null
+}
+
+const paymentSelect = `
+  SELECT cp.*, pl.installments, pl.total_minor, pl.interval_days, pl.enrollment_id,
+         c.name AS course_name, t.name AS teacher_name, t.user_id AS teacher_user_id,
+         u.display_name AS student_display_name, u.first_name AS student_first_name,
+         u.last_name AS student_last_name, u.email AS student_email, u.student_code AS student_code
+  FROM course_payments cp
+  JOIN course_payment_plans pl ON pl.id = cp.plan_id
+  JOIN courses c ON c.id = cp.course_id
+  JOIN teachers t ON t.id = cp.teacher_id
+  LEFT JOIN users u ON u.id = cp.user_id`
+
+const studentNameOf = (row: {
+  student_display_name?: string | null
+  student_first_name?: string | null
+  student_last_name?: string | null
+  student_email?: string | null
+}) =>
+  row.student_display_name ||
+  [row.student_first_name, row.student_last_name].filter(Boolean).join(' ') ||
+  (row.student_email || '').split('@')[0] ||
+  'Student'
+
+const paymentJson = (row: PaymentRow, includePlan = false) => ({
+  id: row.id,
+  planId: row.plan_id,
+  courseId: row.course_id,
+  courseName: row.course_name,
+  teacherId: row.teacher_id,
+  teacherName: row.teacher_name,
+  installmentNo: row.installment_no,
+  installments: row.installments,
+  amountMinor: row.amount_minor,
+  amountEgp: formatEgpMinor(row.amount_minor),
+  dueAt: row.due_at,
+  code: row.code,
+  status: row.status,
+  submittedAt: row.submitted_at,
+  confirmedAt: row.confirmed_at,
+  rejectedAt: row.rejected_at,
+  rejectReason: row.reject_reason,
+  waivedAt: row.waived_at,
+  waiveReason: row.waive_reason,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+  studentName: studentNameOf(row),
+  studentCode: row.student_code,
+  ...(includePlan
+    ? {
+        plan: {
+          id: row.plan_id,
+          totalMinor: row.total_minor,
+          totalEgp: formatEgpMinor(row.total_minor),
+          installments: row.installments,
+          intervalDays: row.interval_days,
+          enrollmentId: row.enrollment_id,
+        },
+      }
+    : {}),
+})
+
+/**
+ * Load a payment only when the viewer may see it: the paying student, the
+ * course's teacher, or an admin. Anything else returns null (→ 404), never 403,
+ * so payment IDs cannot be probed.
+ */
+async function paymentForViewer(
+  env: Env,
+  user: UserRow,
+  paymentId: number,
+): Promise<{ row: PaymentRow; role: 'student' | 'teacher' | 'admin' } | null> {
+  if (!Number.isSafeInteger(paymentId) || paymentId <= 0) return null
+  const row = await env.DB.prepare(`${paymentSelect} WHERE cp.id = ?1`)
+    .bind(paymentId)
+    .first<PaymentRow>()
+  if (!row) return null
+  if (user.is_admin === 1) return { row, role: 'admin' }
+  if (row.user_id === user.id) return { row, role: 'student' }
+  if (row.teacher_user_id === user.id) return { row, role: 'teacher' }
+  const owns = await env.DB.prepare('SELECT 1 FROM teachers WHERE id = ?1 AND user_id = ?2')
+    .bind(row.teacher_id, user.id)
+    .first()
+  return owns ? { row, role: 'teacher' } : null
+}
+
+async function setPaymentLedgerStatus(
+  env: Env,
+  row: PaymentRow,
+  status: LedgerStatus,
+  actorId: string,
+  note?: string,
+): Promise<void> {
+  if (!row.ledger_ref) return
+  const entry = await env.DB.prepare('SELECT id FROM ledger_entries WHERE ref = ?1')
+    .bind(row.ledger_ref)
+    .first<{ id: number }>()
+  if (!entry) throw new Error('The payment ledger entry is missing; refusing to change the payment.')
+  const result = await setLedgerStatus(env, { id: entry.id }, status, actorId, note ?? null)
+  if (result.ok === false) throw new Error(result.error)
+}
+
+function appBaseUrl(env: Env): string {
+  return (env.PAYMENTS_APP_URL || 'https://empirica.pages.dev').replace(/\/+$/, '')
+}
+
+function courseAccessDenied(access: Awaited<ReturnType<typeof courseAccess>>): Response | null {
+  if (access.allowed) return null
+  if (!access.enrolled) return json({ error: 'Enroll in this course first.' }, 403)
+  if (access.locked)
+    return json(
+      {
+        error:
+          'This course is locked because an installment is more than 14 days overdue. Pay it to restore access.',
+        locked: true,
+        paymentId: access.paymentId,
+        reason: access.reason,
+      },
+      403,
+    )
+  return json(
+    {
+      error:
+        'Your course access opens after your teacher confirms your first payment. Open the payment page to finish checkout.',
+      locked: false,
+      paymentId: access.paymentId,
+      reason: access.reason,
+    },
+    403,
+  )
+}
+
 
 /* ─────────────────────────── main handler ────────────────────────── */
 
@@ -2841,6 +3214,23 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     if (user.banned === 1) return bannedResponse(env, user)
     if (user.is_admin !== 1) return json({ error: 'Forbidden — admin only.' }, 403)
 
+    // Money dashboard: admin + password step-up (see functions/api/_money.ts).
+    if (path === '/api/admin/money' || path.startsWith('/api/admin/money/')) {
+      return handleAdminMoney({
+        request,
+        env,
+        path,
+        method,
+        user: user as typeof user & { session_id: string },
+        json,
+        readJson: (r) => readJson(r),
+        checkRate,
+        verifyPassword: (pw, stored, salt) => verifyPassword(pw, stored, salt),
+        audit: (action, target, detail) => auditAdmin(env, user.id, action, target, detail),
+        plans: PLANS,
+      })
+    }
+
     if (path === '/api/admin/users' && method === 'GET') {
       await purgeExpiredBans(env)
       const { results } = await env.DB.prepare(
@@ -3094,6 +3484,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         level?: string
         examSession?: string
         price?: number
+        installments?: number
+        installmentIntervalDays?: number
         description?: string
         bannerUrl?: string | null
       }>(request)
@@ -3101,9 +3493,11 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       if (!Number.isSafeInteger(teacherId) || teacherId <= 0)
         return json({ error: 'Choose a valid teacher.' }, 400)
 
-      const teacher = await env.DB.prepare('SELECT id, name FROM teachers WHERE id = ?1')
+      const teacher = await env.DB.prepare(
+        'SELECT id, name, instapay_link_enc FROM teachers WHERE id = ?1',
+      )
         .bind(teacherId)
-        .first<{ id: number; name: string }>()
+        .first<{ id: number; name: string; instapay_link_enc: string | null }>()
       if (!teacher) return json({ error: 'Teacher room not found.' }, 404)
 
       const name = clean(body.name, 120)
@@ -3113,6 +3507,20 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       const level = clean(body.level, 60)
       if (!name || !subject || !level)
         return json({ error: 'Name, subject and level are required.' }, 400)
+      const terms = parseCoursePaymentTerms(
+        body.price,
+        body.installments,
+        body.installmentIntervalDays,
+      )
+      if (terms.error) return json({ error: terms.error }, 400)
+      if (terms.price && !teacher.instapay_link_enc)
+        return json(
+          {
+            error: `${teacher.name} has not saved an InstaPay payment link yet, so a paid course cannot be published.`,
+            instapayRequired: true,
+          },
+          409,
+        )
 
       const bannerUrl =
         typeof body.bannerUrl === 'string' &&
@@ -3121,7 +3529,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           ? body.bannerUrl.trim()
           : null
       const res = await env.DB.prepare(
-        'INSERT INTO courses (teacher_id, name, subject, subject_code, board, level, exam_session, price, description, banner_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)',
+        'INSERT INTO courses (teacher_id, name, subject, subject_code, board, level, exam_session, price, installments, installment_interval_days, description, banner_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)',
       )
         .bind(
           teacherId,
@@ -3131,7 +3539,9 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           board || null,
           level,
           clean(body.examSession, 40) || null,
-          Number(body.price) > 0 ? Math.round(Number(body.price)) : null,
+          terms.price,
+          terms.installments,
+          terms.intervalDays,
           clean(body.description, 1000) || null,
           bannerUrl,
           Date.now(),
@@ -3221,6 +3631,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           .bind(body.roomStatus, Number(teacherPlan[1]))
           .run()
       }
+      // An active paid plan is money received by the platform.
+      await ledgerPlanPayment(env, Number(teacherPlan[1]), PLANS, user.id)
       await auditAdmin(
         env,
         user.id,
@@ -4314,27 +4726,191 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   }
 
   if (path === '/api/courses/enroll' && method === 'POST') {
-    const body = await readJson<{ courseId?: number }>(request)
+    const body = await readJson<{ courseId?: number; installments?: number }>(request)
     const courseId = Number(body.courseId)
     if (!courseId) return json({ error: 'Missing courseId.' }, 400)
-    const course = await env.DB.prepare('SELECT id, price, name FROM courses WHERE id = ?1')
+    const course = await env.DB.prepare(
+      `SELECT c.id, c.price, c.name, c.installments, c.installment_interval_days,
+              t.id AS teacher_id, t.name AS teacher_name, t.user_id AS teacher_user_id,
+              t.instapay_link_enc
+       FROM courses c JOIN teachers t ON t.id = c.teacher_id
+       WHERE c.id = ?1`,
+    )
       .bind(courseId)
-      .first<{ id: number; price: number | null; name: string }>()
+      .first<{
+        id: number
+        price: number | null
+        name: string
+        installments: number
+        installment_interval_days: number
+        teacher_id: number
+        teacher_name: string
+        teacher_user_id: string | null
+        instapay_link_enc: string | null
+      }>()
     if (!course) return json({ error: 'Course not found.' }, 404)
-    // Admin access: admins enroll in anything without a paywall, for moderation/preview.
-    if (user.is_admin !== 1 && (course.price ?? 0) > 0)
+
+    const priceEgp = Math.round(Number(course.price ?? 0))
+    const free = priceEgp <= 0
+    const isAdmin = user.is_admin === 1
+
+    // Free courses and admin previews enroll immediately, exactly as before.
+    if (free || isAdmin) {
+      try {
+        await env.DB.prepare(
+          'INSERT INTO enrollments (user_id, course_id, price_paid, created_at) VALUES (?1, ?2, ?3, ?4)',
+        )
+          .bind(user.id, courseId, 0, Date.now())
+          .run()
+      } catch {
+        return json({ error: 'You are already enrolled in this course.' }, 409)
+      }
+      return json({ ok: true, free: true })
+    }
+
+    if (user.role !== 'student')
+      return json({ error: 'Only student accounts can pay for courses.' }, 403)
+    if (!course.instapay_link_enc)
       return json(
-        { error: 'Paid enrollment opens with payments soon. Ask an admin to grant access in the meantime.' },
-        402,
+        {
+          error:
+            'This teacher has not set up InstaPay payments yet. Please try again later or contact your teacher.',
+          instapayRequired: true,
+        },
+        409,
       )
+    if (!(await checkRate(env, `payment:create:user:${user.id}`, 20, 60 * 60 * 1000)))
+      return json({ error: 'Too many payment plans created. Please try again later.' }, 429)
+
+    const courseInstallments = [1, 2, 3].includes(Number(course.installments))
+      ? Number(course.installments)
+      : 1
+    const allowed = courseInstallments === 1 ? [1] : [1, courseInstallments]
+    const installments = body.installments == null ? 1 : Number(body.installments)
+    if (!allowed.includes(installments))
+      return json(
+        {
+          error:
+            courseInstallments > 1
+              ? `Choose pay in full or ${courseInstallments} installments for this course.`
+              : 'This course only accepts payment in full.',
+        },
+        400,
+      )
+
+    let amounts: number[]
     try {
-      await env.DB.prepare('INSERT INTO enrollments (user_id, course_id, price_paid, created_at) VALUES (?1, ?2, ?3, ?4)')
-        .bind(user.id, courseId, user.is_admin === 1 ? 0 : (course.price ?? 0), Date.now())
+      amounts = splitInstallments(priceEgp * 100, installments)
+    } catch (err) {
+      return json(
+        { error: err instanceof Error ? err.message : 'The installment plan is invalid.' },
+        400,
+      )
+    }
+
+    const existing = await env.DB.prepare(
+      'SELECT id FROM enrollments WHERE user_id = ?1 AND course_id = ?2',
+    )
+      .bind(user.id, courseId)
+      .first<{ id: number }>()
+    if (existing) return json({ error: 'You are already enrolled in this course.' }, 409)
+
+    const now = Date.now()
+    let enrollmentId: number
+    try {
+      const enrollment = await env.DB.prepare(
+        'INSERT INTO enrollments (user_id, course_id, price_paid, created_at) VALUES (?1, ?2, 0, ?3)',
+      )
+        .bind(user.id, courseId, now)
         .run()
+      enrollmentId = Number(enrollment.meta.last_row_id)
     } catch {
       return json({ error: 'You are already enrolled in this course.' }, 409)
     }
-    return json({ ok: true })
+
+    try {
+      const plan = await env.DB.prepare(
+        `INSERT INTO course_payment_plans
+           (enrollment_id, user_id, course_id, teacher_id, total_minor, installments, interval_days, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
+      )
+        .bind(
+          enrollmentId,
+          user.id,
+          courseId,
+          course.teacher_id,
+          priceEgp * 100,
+          installments,
+          course.installment_interval_days,
+          now,
+        )
+        .run()
+      const planId = Number(plan.meta.last_row_id)
+
+      let firstPaymentId = 0
+      for (let i = 0; i < installments; i++) {
+        const installmentNo = i + 1
+        const dueAt = now + i * Number(course.installment_interval_days) * 86400000
+        let inserted = false
+        let lastError: unknown = null
+        for (let attempt = 0; attempt < 6 && !inserted; attempt++) {
+          const code = generatePaymentCode()
+          try {
+            const payment = await env.DB.prepare(
+              `INSERT INTO course_payments
+                 (plan_id, user_id, course_id, teacher_id, installment_no, amount_minor, due_at,
+                  code, status, created_at, updated_at)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'awaiting_payment', ?9, ?9)`,
+            )
+              .bind(
+                planId,
+                user.id,
+                courseId,
+                course.teacher_id,
+                installmentNo,
+                amounts[i],
+                dueAt,
+                code,
+                now,
+              )
+              .run()
+            if (installmentNo === 1) firstPaymentId = Number(payment.meta.last_row_id)
+            inserted = true
+          } catch (err) {
+            lastError = err
+            const message = err instanceof Error ? err.message : String(err)
+            if (!/UNIQUE/i.test(message)) throw err
+            // Transaction code collision: generate another one.
+          }
+        }
+        if (!inserted) throw lastError instanceof Error ? lastError : new Error('Could not create the installment.')
+      }
+
+      return json({
+        ok: true,
+        paymentId: firstPaymentId,
+        planId,
+        enrollmentId,
+        installments,
+        totalMinor: priceEgp * 100,
+        firstPayment: {
+          id: firstPaymentId,
+          amountMinor: amounts[0],
+          dueAt: now,
+        },
+      })
+    } catch (err) {
+      // Never leave a half-created plan/checkout behind.
+      await env.DB.batch([
+        env.DB.prepare(
+          'DELETE FROM course_payments WHERE plan_id IN (SELECT id FROM course_payment_plans WHERE enrollment_id = ?1)',
+        ).bind(enrollmentId),
+        env.DB.prepare('DELETE FROM course_payment_plans WHERE enrollment_id = ?1').bind(enrollmentId),
+        env.DB.prepare('DELETE FROM enrollments WHERE id = ?1').bind(enrollmentId),
+      ]).catch(() => {})
+      console.error('Could not create the course payment plan:', err)
+      return json({ error: 'Could not create the payment plan. Please try again.' }, 500)
+    }
   }
 
   /* ---------- room plans ---------- */
@@ -4345,6 +4921,21 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   /* ---------- student live sessions (scheduled by their teachers) ---------- */
   if (path === '/api/me/live-sessions' && method === 'GET') {
     const now = Date.now()
+    let allowedTeachers: Set<number> | null = null
+    if (user.is_admin !== 1) {
+      const allowedCourses = await accessibleCourseIds(env, user.id)
+      allowedTeachers = new Set()
+      const ids = [...allowedCourses]
+      if (ids.length > 0) {
+        const placeholders = ids.map((_, index) => `?${index + 1}`).join(', ')
+        const { results: courseRows } = await env.DB.prepare(
+          `SELECT DISTINCT teacher_id FROM courses WHERE id IN (${placeholders})`,
+        )
+          .bind(...ids)
+          .all<{ teacher_id: number }>()
+        for (const row of courseRows || []) allowedTeachers.add(row.teacher_id)
+      }
+    }
     const { results } = await env.DB.prepare(
       `SELECT DISTINCT ts.id, ts.title, ts.starts_at, ts.ends_at, ts.started_at, ts.ended_at,
               ts.meet_url_enc, ts.kind, t.id AS teacher_id, t.name AS teacher_name
@@ -4373,6 +4964,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       }>()
     const out = []
     for (const r of results || []) {
+      if (allowedTeachers && !allowedTeachers.has(r.teacher_id)) continue
       // The optional Meet link is only for enrolled students, and only from
       // 10 minutes before the session until it ends.
       const revealable = now >= r.starts_at - 10 * 60 * 1000 && now <= r.ends_at
@@ -4420,12 +5012,19 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       )
         .bind(user.id, r.id)
         .first<{ id: number; title: string }>()
+      const access = await courseAccess(env, user.id, r.id, user.is_admin === 1)
       out.push({
         ...mapCourse(r, true),
         enrolledAt: r.enrolled_at,
         lessonsDone: doneRow?.n ?? 0,
         lessonsTotal: total,
         nextLesson: next,
+        access: {
+          allowed: access.allowed,
+          locked: access.locked,
+          reason: access.reason,
+          paymentId: access.paymentId,
+        },
       })
     }
     return json(out)
@@ -4434,8 +5033,9 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   const meCourseLessons = path.match(/^\/api\/me\/courses\/(\d+)\/lessons$/)
   if (meCourseLessons && method === 'GET') {
     const courseId = Number(meCourseLessons[1])
-    if (!(await isEnrolled(env, user.id, courseId, user.is_admin === 1)))
-      return json({ error: 'Enroll in this course first.' }, 403)
+    const access = await courseAccess(env, user.id, courseId, user.is_admin === 1)
+    const denied = courseAccessDenied(access)
+    if (denied) return denied
     const { results } = await env.DB.prepare(
       `SELECT l.id, l.title, l.description, l.video_url, l.position,
         (p.id IS NOT NULL) AS done
@@ -4483,8 +5083,9 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         course_name: string
       }>()
     if (!lesson) return json({ error: 'Lesson not found.' }, 404)
-    if (!(await isEnrolled(env, user.id, lesson.course_id, user.is_admin === 1)))
-      return json({ error: 'Enroll in this course first.' }, 403)
+    const access = await courseAccess(env, user.id, lesson.course_id, user.is_admin === 1)
+    const denied = courseAccessDenied(access)
+    if (denied) return denied
     const prog = await env.DB.prepare(
       'SELECT completed_at FROM lesson_progress WHERE user_id = ?1 AND lesson_id = ?2',
     )
@@ -4523,8 +5124,9 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       .bind(lessonId)
       .first<{ id: number; course_id: number }>()
     if (!lesson) return json({ error: 'Lesson not found.' }, 404)
-    if (!(await isEnrolled(env, user.id, lesson.course_id, user.is_admin === 1)))
-      return json({ error: 'Enroll in this course first.' }, 403)
+    const access = await courseAccess(env, user.id, lesson.course_id, user.is_admin === 1)
+    const denied = courseAccessDenied(access)
+    if (denied) return denied
 
     if (body.done === false) {
       await env.DB.prepare('DELETE FROM lesson_progress WHERE user_id = ?1 AND lesson_id = ?2')
@@ -4569,8 +5171,10 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   }
 
   if (path === '/api/me/homework' && method === 'GET') {
+    const allowedCourses =
+      user.is_admin === 1 ? null : await accessibleCourseIds(env, user.id)
     const { results } = await env.DB.prepare(
-      `SELECT h.id, h.title, h.description, h.due_at, h.created_at,
+      `SELECT h.id, h.title, h.description, h.due_at, h.created_at, h.course_id,
               c.name AS course_name, t.name AS teacher_name
        FROM homework h
        JOIN courses c ON c.id = h.course_id
@@ -4585,23 +5189,32 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         description: string | null
         due_at: number | null
         created_at: number
+        course_id: number
         course_name: string
         teacher_name: string
       }>()
     return json(
-      (results || []).map((r) => ({
-        id: r.id,
-        title: r.title,
-        description: r.description,
-        dueAt: r.due_at,
-        createdAt: r.created_at,
-        courseName: r.course_name,
-        teacherName: r.teacher_name,
-      })),
+      (results || [])
+        .filter((r) => !allowedCourses || allowedCourses.has(r.course_id))
+        .map((r) => ({
+          id: r.id,
+          title: r.title,
+          description: r.description,
+          dueAt: r.due_at,
+          createdAt: r.created_at,
+          courseId: r.course_id,
+          courseName: r.course_name,
+          teacherName: r.teacher_name,
+        })),
     )
   }
 
   if (path === '/api/me/overview' && method === 'GET') {
+    if (user.role === 'student') {
+      background(scanPaymentReminders(env, { userId: user.id }).catch((err) => {
+        console.error('Payment reminder scan failed:', err)
+      }))
+    }
     const enrolled = await env.DB.prepare(
       'SELECT COUNT(*) AS n FROM enrollments WHERE user_id = ?1',
     )
@@ -4644,7 +5257,10 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       .all<CourseRow & { enrolled_at: number }>()
 
     const continueWatching = []
+    const allowedCourses =
+      user.is_admin === 1 ? null : await accessibleCourseIds(env, user.id)
     for (const r of contRows || []) {
+      if (allowedCourses && !allowedCourses.has(r.id)) continue
       const doneRow = await env.DB.prepare(
         `SELECT COUNT(*) AS n FROM lesson_progress p JOIN lessons l ON l.id = p.lesson_id
          WHERE p.user_id = ?1 AND l.course_id = ?2`,
@@ -4703,6 +5319,349 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     })
   }
 
+  /* ---------- notifications ---------- */
+  if (path === '/api/notifications' && method === 'GET') {
+    const { results } = await env.DB.prepare(
+      `SELECT id, type, title, body, link, read_at, created_at
+       FROM notifications WHERE user_id = ?1 ORDER BY created_at DESC LIMIT 50`,
+    )
+      .bind(user.id)
+      .all<{
+        id: number
+        type: string
+        title: string
+        body: string | null
+        link: string | null
+        read_at: number | null
+        created_at: number
+      }>()
+    const unread = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM notifications WHERE user_id = ?1 AND read_at IS NULL',
+    )
+      .bind(user.id)
+      .first<{ n: number }>()
+    return json({
+      items: (results || []).map((r) => ({
+        id: r.id,
+        type: r.type,
+        title: r.title,
+        body: r.body,
+        link: r.link,
+        readAt: r.read_at,
+        createdAt: r.created_at,
+      })),
+      unread: unread?.n ?? 0,
+    })
+  }
+
+  if (path === '/api/notifications/read' && method === 'POST') {
+    const body = await readJson<{ ids?: unknown; all?: boolean }>(request)
+    const now = Date.now()
+    if (body.all === true) {
+      const res = await env.DB.prepare(
+        'UPDATE notifications SET read_at = ?1 WHERE user_id = ?2 AND read_at IS NULL',
+      )
+        .bind(now, user.id)
+        .run()
+      return json({ ok: true, updated: res.meta.changes ?? 0 })
+    }
+    const ids = Array.isArray(body.ids)
+      ? [...new Set(body.ids.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))].slice(0, 100)
+      : []
+    if (ids.length === 0) return json({ error: 'Choose at least one notification.' }, 400)
+    const placeholders = ids.map((_, index) => `?${index + 3}`).join(', ')
+    const res = await env.DB.prepare(
+      `UPDATE notifications SET read_at = ?1
+       WHERE user_id = ?2 AND read_at IS NULL AND id IN (${placeholders})`,
+    )
+      .bind(now, user.id, ...ids)
+      .run()
+    return json({ ok: true, updated: res.meta.changes ?? 0 })
+  }
+
+  /* ---------- student payments ---------- */
+  if (path === '/api/me/payments' && method === 'GET') {
+    background(scanPaymentReminders(env, { userId: user.id }).catch((err) => {
+      console.error('Payment reminder scan failed:', err)
+    }))
+    const { results: plans } = await env.DB.prepare(
+      `SELECT p.id, p.enrollment_id, p.course_id, p.teacher_id, p.total_minor, p.installments,
+              p.interval_days, p.created_at, c.name AS course_name, c.banner_url,
+              t.name AS teacher_name
+       FROM course_payment_plans p
+       JOIN courses c ON c.id = p.course_id
+       JOIN teachers t ON t.id = p.teacher_id
+       WHERE p.user_id = ?1 ORDER BY p.created_at DESC`,
+    )
+      .bind(user.id)
+      .all<{
+        id: number
+        enrollment_id: number
+        course_id: number
+        teacher_id: number
+        total_minor: number
+        installments: number
+        interval_days: number
+        created_at: number
+        course_name: string
+        banner_url: string | null
+        teacher_name: string
+      }>()
+
+    const out = []
+    for (const plan of plans || []) {
+      const { results } = await env.DB.prepare(
+        `SELECT id, installment_no, amount_minor, due_at, code, status, submitted_at,
+                confirmed_at, rejected_at, reject_reason, waived_at, updated_at
+         FROM course_payments WHERE plan_id = ?1 ORDER BY installment_no`,
+      )
+        .bind(plan.id)
+        .all<{
+          id: number
+          installment_no: number
+          amount_minor: number
+          due_at: number
+          code: string
+          status: string
+          submitted_at: number | null
+          confirmed_at: number | null
+          rejected_at: number | null
+          reject_reason: string | null
+          waived_at: number | null
+          updated_at: number
+        }>()
+      const payments = results || []
+      const access = computeCourseAccess(payments, Date.now())
+      out.push({
+        planId: plan.id,
+        enrollmentId: plan.enrollment_id,
+        courseId: plan.course_id,
+        courseName: plan.course_name,
+        bannerUrl: plan.banner_url,
+        teacherId: plan.teacher_id,
+        teacherName: plan.teacher_name,
+        totalMinor: plan.total_minor,
+        totalEgp: formatEgpMinor(plan.total_minor),
+        installments: plan.installments,
+        intervalDays: plan.interval_days,
+        createdAt: plan.created_at,
+        access,
+        payments: payments.map((p) => ({
+          id: p.id,
+          installmentNo: p.installment_no,
+          amountMinor: p.amount_minor,
+          amountEgp: formatEgpMinor(p.amount_minor),
+          dueAt: p.due_at,
+          code: p.code,
+          status: p.status,
+          submittedAt: p.submitted_at,
+          confirmedAt: p.confirmed_at,
+          rejectedAt: p.rejected_at,
+          rejectReason: p.reject_reason,
+          waivedAt: p.waived_at,
+          updatedAt: p.updated_at,
+        })),
+      })
+    }
+    return json(out)
+  }
+
+  const paymentRoute = path.match(/^\/api\/payments\/(\d+)$/)
+  if (paymentRoute && method === 'GET') {
+    const found = await paymentForViewer(env, user, Number(paymentRoute[1]))
+    if (!found) return json({ error: 'Payment not found.' }, 404)
+    const hasProof = await env.DB.prepare('SELECT 1 FROM payment_proofs WHERE payment_id = ?1')
+      .bind(found.row.id)
+      .first()
+    return json({
+      ...paymentJson(found.row, true),
+      viewerRole: found.role,
+      hasProof: !!hasProof,
+      canPay:
+        found.role === 'student' &&
+        ['awaiting_payment', 'rejected'].includes(found.row.status),
+    })
+  }
+
+  const instapayRedirect = path.match(/^\/api\/payments\/(\d+)\/instapay$/)
+  if (instapayRedirect && method === 'GET') {
+    const found = await paymentForViewer(env, user, Number(instapayRedirect[1]))
+    if (!found || found.role !== 'student') return json({ error: 'Payment not found.' }, 404)
+    if (!['awaiting_payment', 'rejected'].includes(found.row.status))
+      return json({ error: 'This installment is already submitted or settled.' }, 409)
+    if (!(await checkRate(env, `payment:instapay:user:${user.id}`, 60, 60 * 60 * 1000)))
+      return json({ error: 'Too many InstaPay opens. Please try again later.' }, 429)
+
+    const teacher = await env.DB.prepare('SELECT instapay_link_enc FROM teachers WHERE id = ?1')
+      .bind(found.row.teacher_id)
+      .first<{ instapay_link_enc: string | null }>()
+    if (!teacher?.instapay_link_enc)
+      return json({ error: 'Your teacher has not set up InstaPay yet. Please contact them.' }, 409)
+    const link = await decryptAtRest(env, teacher.instapay_link_enc)
+    if (!link)
+      return json(
+        { error: 'The InstaPay link is unavailable right now. Please contact your teacher.' },
+        409,
+      )
+    const validated = validateInstapayLink(link)
+    if (!validated.ok)
+      return json(
+        { error: 'The teacher’s InstaPay link is invalid. Please contact your teacher.' },
+        409,
+      )
+
+    // Never log the link itself.
+    console.log(`InstaPay redirect: payment=${found.row.id} user=${user.id}`)
+    const redirectHeaders = new Headers(SECURITY_HEADERS)
+    redirectHeaders.set('Location', validated.value)
+    redirectHeaders.set('cache-control', 'no-store')
+    redirectHeaders.set('referrer-policy', 'no-referrer')
+    return new Response(null, { status: 302, headers: redirectHeaders })
+  }
+
+  const proofRoute = path.match(/^\/api\/payments\/(\d+)\/proof$/)
+  if (proofRoute && method === 'POST') {
+    if (!(await checkRate(env, `payment:proof:user:${user.id}`, 20, 60 * 60 * 1000)))
+      return json({ error: 'Too many screenshot uploads. Please try again later.' }, 429)
+    const found = await paymentForViewer(env, user, Number(proofRoute[1]))
+    if (!found || found.role !== 'student')
+      return json({ error: 'Payment not found.' }, 404)
+    const row = found.row
+    if (!['awaiting_payment', 'rejected', 'submitted'].includes(row.status))
+      return json({ error: 'This installment is already settled.' }, 409)
+
+    const body = await readJson<{ image?: unknown }>(request, 2_500_000)
+    const proof = parsePaymentProof(body.image)
+    if ('error' in proof) return json({ error: proof.error }, 400)
+
+    const studentCode = await ensureStudentCode(env, user)
+    const studentLabel = `${studentNameOf(row)} (${studentCode})`
+    const now = Date.now()
+    let ledgerRef = row.ledger_ref
+
+    if (!(row.status === 'submitted' && row.ledger_ref)) {
+      const retry = row.status === 'rejected'
+      const source = retry
+        ? {
+            type: 'course_payment_retry',
+            id: `${row.id}:${row.rejected_at ?? row.updated_at}`,
+          }
+        : { type: 'course_payment', id: row.id }
+      try {
+        const record = await recordLedger(env, {
+          kind: 'course_payment',
+          amountMinor: row.amount_minor,
+          from: { type: 'student', id: user.id, label: studentLabel },
+          to: { type: 'teacher', id: row.teacher_id, label: row.teacher_name },
+          method: 'instapay',
+          status: 'pending',
+          source,
+          reference: row.code,
+          courseId: row.course_id,
+          teacherId: row.teacher_id,
+          note: `Installment ${row.installment_no}/${row.installments} · ${row.course_name}`,
+          createdBy: user.id,
+        })
+        ledgerRef = record.ref
+      } catch (err) {
+        console.error('Could not record the InstaPay ledger entry:', err)
+        return json(
+          { error: 'Could not record the payment. Nothing was submitted — please try again.' },
+          500,
+        )
+      }
+    }
+
+    await env.DB.prepare(
+      `INSERT INTO payment_proofs (payment_id, image, mime, size, created_at)
+       VALUES (?1, ?2, ?3, ?4, ?5)
+       ON CONFLICT (payment_id) DO UPDATE SET
+         image = ?2, mime = ?3, size = ?4, created_at = ?5`,
+    )
+      .bind(row.id, proof.dataUrl, proof.mime, proof.size, now)
+      .run()
+
+    const updated = await env.DB.prepare(
+      `UPDATE course_payments
+       SET status = 'submitted', submitted_at = ?1, ledger_ref = ?2, updated_at = ?1
+       WHERE id = ?3 AND status IN ('awaiting_payment', 'rejected', 'submitted')`,
+    )
+      .bind(now, ledgerRef, row.id)
+      .run()
+    if (!updated.meta.changes)
+      return json({ error: 'The payment changed meanwhile. Reload the page and try again.' }, 409)
+
+    if (row.status !== 'submitted' && row.teacher_user_id) {
+      const title = `Payment submitted · ${studentNameOf(row)} · ${row.course_name}`
+      const notifBody = `Installment ${row.installment_no}/${row.installments} · ${formatEgpMinor(
+        row.amount_minor,
+      )} · code ${row.code}`
+      await createNotification(
+        env,
+        row.teacher_user_id,
+        'payment_submitted',
+        title,
+        notifBody,
+        '/teacher/payments',
+        now,
+      )
+      const teacherEmail = await env.DB.prepare('SELECT email FROM users WHERE id = ?1')
+        .bind(row.teacher_user_id)
+        .first<{ email: string }>()
+      if (teacherEmail?.email) {
+        const safeStudent = escapeHtml(studentNameOf(row))
+        const safeCourse = escapeHtml(row.course_name)
+        const safeAmount = escapeHtml(formatEgpMinor(row.amount_minor))
+        const safeCode = escapeHtml(row.code)
+        const paymentsUrl = `${appBaseUrl(env)}/app/teacher/payments`
+        const text =
+          `${studentNameOf(row)} submitted an InstaPay payment for ${row.course_name}.\n\n` +
+          `Installment: ${row.installment_no} of ${row.installments}\n` +
+          `Amount: ${formatEgpMinor(row.amount_minor)}\n` +
+          `Transaction code: ${row.code}\n\n` +
+          `Review it here: ${paymentsUrl}`
+        const html =
+          `<div style="font-family:Inter,'Segoe UI',sans-serif;max-width:540px;margin:0 auto;padding:28px 20px;color:#2c2119;background:#fdfaf5;border:1px solid #e4d9c9;border-radius:12px;">` +
+          `<h2 style="font-family:Georgia,serif;font-size:20px;margin:0 0 12px;">Payment submitted</h2>` +
+          `<p style="font-size:14px;line-height:1.6;"><strong>${safeStudent}</strong> submitted an InstaPay payment for <strong>${safeCourse}</strong>.</p>` +
+          `<table style="font-size:14px;line-height:1.7;margin:16px 0;"><tr><td style="padding-right:14px;color:#8a7868;">Installment</td><td>${row.installment_no} of ${row.installments}</td></tr>` +
+          `<tr><td style="padding-right:14px;color:#8a7868;">Amount</td><td><strong>${safeAmount}</strong></td></tr>` +
+          `<tr><td style="padding-right:14px;color:#8a7868;">Code</td><td><code>${safeCode}</code></td></tr></table>` +
+          `<p><a href="${paymentsUrl}" style="background:#8a6242;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-weight:600;display:inline-block;">Review the payment</a></p>` +
+          `<p style="font-size:11.5px;color:#8a7868;">The screenshot is private and is never attached to email.</p></div>`
+        background(sendPaymentEmail(env, teacherEmail.email, title, text, html))
+      }
+    }
+
+    return json({ ok: true, status: 'submitted' })
+  }
+
+  if (proofRoute && method === 'GET') {
+    const found = await paymentForViewer(env, user, Number(proofRoute[1]))
+    if (!found) return json({ error: 'Payment not found.' }, 404)
+    const proof = await env.DB.prepare(
+      'SELECT image, mime FROM payment_proofs WHERE payment_id = ?1',
+    )
+      .bind(found.row.id)
+      .first<{ image: string; mime: string }>()
+    if (!proof) return json({ error: 'No screenshot has been uploaded.' }, 404)
+    const match = PAYMENT_PROOF_DATA_RE.exec(proof.image)
+    const bytes = match ? base64ToBytes(match[2]) : null
+    if (!bytes) return json({ error: 'The screenshot is unavailable.' }, 404)
+    const ext = proof.mime === 'image/png' ? 'png' : proof.mime === 'image/webp' ? 'webp' : 'jpg'
+    const body = new ArrayBuffer(bytes.byteLength)
+    new Uint8Array(body).set(bytes)
+    return new Response(body, {
+      headers: {
+        'content-type': proof.mime,
+        'content-security-policy': "default-src 'none'",
+        'cache-control': 'no-store',
+        'content-disposition': `inline; filename="payment-proof-${found.row.id}.${ext}"`,
+        'x-content-type-options': 'nosniff',
+      },
+    })
+  }
+
   /* ---------- teacher endpoints (room-scoped) ---------- */
   if (path.startsWith('/api/teacher')) {
     if (!teacher) return json({ error: 'Forbidden — teachers only.' }, 403)
@@ -4723,7 +5682,101 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       return json({ error: 'Your room is suspended. Contact the admin.' }, 403)
     const state = await roomState(env, room)
 
+    const paymentStatuses = new Set([
+      'awaiting_payment',
+      'submitted',
+      'confirmed',
+      'rejected',
+      'refunded',
+      'waived',
+    ])
+    /** Shared filters for the teacher payments list, detail and CSV export. */
+    const teacherPaymentFilter = (search: URLSearchParams) => {
+      const where = ['cp.teacher_id = ?1']
+      const params: Array<string | number> = [room.id]
+      const status = (search.get('status') || '').trim()
+      if (status && status !== 'all' && paymentStatuses.has(status)) {
+        where.push(`cp.status = ?${params.length + 1}`)
+        params.push(status)
+      }
+      const courseId = Number(search.get('courseId'))
+      if (Number.isSafeInteger(courseId) && courseId > 0) {
+        where.push(`cp.course_id = ?${params.length + 1}`)
+        params.push(courseId)
+      }
+      const from = Number(search.get('from'))
+      if (Number.isFinite(from) && from > 0) {
+        where.push(`COALESCE(cp.confirmed_at, cp.submitted_at, cp.created_at) >= ?${params.length + 1}`)
+        params.push(from)
+      }
+      const to = Number(search.get('to'))
+      if (Number.isFinite(to) && to > 0) {
+        where.push(`COALESCE(cp.confirmed_at, cp.submitted_at, cp.created_at) <= ?${params.length + 1}`)
+        params.push(to)
+      }
+      const q = clean(search.get('q'), 80).toLowerCase()
+      if (q) {
+        const like = `%${q}%`
+        where.push(
+          `(lower(COALESCE(u.display_name, '')) LIKE ?${params.length + 1}
+            OR lower(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')) LIKE ?${params.length + 2}
+            OR lower(COALESCE(u.student_code, '')) LIKE ?${params.length + 3}
+            OR lower(cp.code) LIKE ?${params.length + 4})`,
+        )
+        params.push(like, like, like, like)
+      }
+      return { where: where.join(' AND '), params, status, q }
+    }
+
     if (path === '/api/teacher/room' && method === 'GET') return json(state)
+
+    if (path === '/api/teacher/instapay' && method === 'GET') {
+      const row = await env.DB.prepare(
+        'SELECT instapay_link_enc, instapay_updated_at FROM teachers WHERE id = ?1',
+      )
+        .bind(room.id)
+        .first<{ instapay_link_enc: string | null; instapay_updated_at: number | null }>()
+      let masked: string | null = null
+      if (row?.instapay_link_enc) {
+        const link = await decryptAtRest(env, row.instapay_link_enc)
+        masked = link ? maskInstapayLink(link) : null
+      }
+      return json({
+        configured: !!row?.instapay_link_enc,
+        masked: row?.instapay_link_enc ? masked : null,
+        updatedAt: row?.instapay_updated_at ?? null,
+      })
+    }
+
+    if (path === '/api/teacher/instapay' && method === 'PUT') {
+      if (!(await checkRate(env, `instapay:set:user:${user.id}`, 10, 60 * 60 * 1000)))
+        return json({ error: 'Too many attempts to change the link. Try again later.' }, 429)
+      const body = await readJson<{ link?: unknown }>(request)
+      const validated = validateInstapayLink(body.link)
+      if (!validated.ok) return json({ error: validated.error, instapay: true }, 400)
+      const encrypted = await encryptAtRest(env, validated.value)
+      if (!encrypted)
+        return json(
+          {
+            error:
+              'Encryption is not configured on this server (TOKEN_ENC_KEY), so the InstaPay link cannot be saved.',
+          },
+          503,
+        )
+      const now = Date.now()
+      await env.DB.prepare(
+        'UPDATE teachers SET instapay_link_enc = ?1, instapay_updated_at = ?2 WHERE id = ?3',
+      )
+        .bind(encrypted, now, room.id)
+        .run()
+      await auditAdmin(env, user.id, 'teacher.instapay_update', String(room.id))
+      return json({
+        ok: true,
+        configured: true,
+        masked: maskInstapayLink(validated.value),
+        updatedAt: now,
+      })
+    }
 
     if (path === '/api/teacher/room/plan' && method === 'POST') {
       const body = await readJson<{ plan?: string }>(request)
@@ -4770,6 +5823,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         level?: string
         examSession?: string
         price?: number
+        installments?: number
+        installmentIntervalDays?: number
         description?: string
         bannerUrl?: string | null
       }>(request)
@@ -4779,6 +5834,21 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       const board = clean(body.board, 40)
       const level = clean(body.level, 60)
       if (!name || !subject || !level) return json({ error: 'Name, subject and level are required.' }, 400)
+      const terms = parseCoursePaymentTerms(
+        body.price,
+        body.installments,
+        body.installmentIntervalDays,
+      )
+      if (terms.error) return json({ error: terms.error }, 400)
+      if (terms.price && room.instapay_configured !== 1)
+        return json(
+          {
+            error:
+              'Save your InstaPay payment link before publishing a paid course. Students pay you directly through InstaPay.',
+            instapayRequired: true,
+          },
+          403,
+        )
       const bannerUrl =
         typeof body.bannerUrl === 'string' &&
         body.bannerUrl.length <= 1_500_000 &&
@@ -4786,7 +5856,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           ? body.bannerUrl.trim()
           : null
       const res = await env.DB.prepare(
-        'INSERT INTO courses (teacher_id, name, subject, subject_code, board, level, exam_session, price, description, banner_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)',
+        'INSERT INTO courses (teacher_id, name, subject, subject_code, board, level, exam_session, price, installments, installment_interval_days, description, banner_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)',
       )
         .bind(
           room.id,
@@ -4796,7 +5866,9 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           board || null,
           level,
           clean(body.examSession, 40) || null,
-          Number(body.price) > 0 ? Math.round(Number(body.price)) : null,
+          terms.price,
+          terms.installments,
+          terms.intervalDays,
           clean(body.description, 1000) || null,
           bannerUrl,
           Date.now(),
@@ -4806,6 +5878,9 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     }
 
     if (path === '/api/teacher/overview' && method === 'GET') {
+      background(scanPaymentReminders(env, { teacherId: room.id }).catch((err) => {
+        console.error('Payment reminder scan failed:', err)
+      }))
       const { results: cs } = await env.DB.prepare(`${COURSE_SELECT} WHERE c.teacher_id = ?1 ORDER BY c.id`)
         .bind(room.id)
         .all<CourseRow>()
@@ -5037,6 +6112,453 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         await boardStub(env, sessionId).fetch('https://board/wipe', { method: 'POST' })
       }
       return json({ ok: true })
+    }
+
+    /* ---------- teacher payments ---------- */
+    if (path === '/api/teacher/payments' && method === 'GET') {
+      background(scanPaymentReminders(env, { teacherId: room.id }).catch((err) => {
+        console.error('Payment reminder scan failed:', err)
+      }))
+      const filter = teacherPaymentFilter(url.searchParams)
+      const sort = url.searchParams.get('sort') === 'oldest' ? 'ASC' : 'DESC'
+      const order =
+        filter.status === 'submitted'
+          ? 'cp.submitted_at ASC'
+          : `COALESCE(cp.confirmed_at, cp.submitted_at, cp.created_at) ${sort}`
+      const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 200, 1), 500)
+      const offset = Math.max(Number(url.searchParams.get('offset')) || 0, 0)
+
+      const { results } = await env.DB.prepare(
+        `SELECT cp.*, pl.installments,
+                c.name AS course_name, u.display_name, u.first_name, u.last_name,
+                u.email, u.student_code,
+                (SELECT 1 FROM payment_proofs pp WHERE pp.payment_id = cp.id) AS has_proof
+         FROM course_payments cp
+         JOIN course_payment_plans pl ON pl.id = cp.plan_id
+         JOIN courses c ON c.id = cp.course_id
+         LEFT JOIN users u ON u.id = cp.user_id
+         WHERE ${filter.where}
+         ORDER BY ${order}
+         LIMIT ?${filter.params.length + 1} OFFSET ?${filter.params.length + 2}`,
+      )
+        .bind(...filter.params, limit, offset)
+        .all<{
+          id: number
+          plan_id: number
+          user_id: string
+          course_id: number
+          teacher_id: number
+          installment_no: number
+          amount_minor: number
+          due_at: number
+          code: string
+          status: string
+          submitted_at: number | null
+          confirmed_at: number | null
+          rejected_at: number | null
+          reject_reason: string | null
+          waived_at: number | null
+          waive_reason: string | null
+          created_at: number
+          updated_at: number
+          installments: number
+          course_name: string
+          display_name: string | null
+          first_name: string | null
+          last_name: string | null
+          email: string
+          student_code: string | null
+          has_proof: number
+        }>()
+
+      const totals = await env.DB.prepare(
+        `SELECT COUNT(*) AS count,
+                COALESCE(SUM(CASE WHEN cp.status = 'confirmed' THEN cp.amount_minor ELSE 0 END), 0) AS confirmed_minor,
+                COALESCE(SUM(CASE WHEN cp.status = 'submitted' THEN cp.amount_minor ELSE 0 END), 0) AS submitted_minor,
+                COALESCE(SUM(CASE WHEN cp.status IN ('confirmed', 'submitted') THEN cp.amount_minor ELSE 0 END), 0) AS total_minor
+         FROM course_payments cp
+         LEFT JOIN users u ON u.id = cp.user_id
+         JOIN courses c ON c.id = cp.course_id
+         WHERE ${filter.where}`,
+      )
+        .bind(...filter.params)
+        .first<{
+          count: number
+          confirmed_minor: number
+          submitted_minor: number
+          total_minor: number
+        }>()
+
+      const { results: courses } = await env.DB.prepare(
+        'SELECT id, name FROM courses WHERE teacher_id = ?1 ORDER BY name',
+      )
+        .bind(room.id)
+        .all<{ id: number; name: string }>()
+
+      return json({
+        items: (results || []).map((r) => ({
+          id: r.id,
+          planId: r.plan_id,
+          studentId: r.user_id,
+          studentName:
+            r.display_name ||
+            [r.first_name, r.last_name].filter(Boolean).join(' ') ||
+            (r.email ? r.email.split('@')[0] : 'Deleted user'),
+          studentCode: r.student_code,
+          studentEmail: r.email,
+          courseId: r.course_id,
+          courseName: r.course_name,
+          installmentNo: r.installment_no,
+          installments: r.installments,
+          amountMinor: r.amount_minor,
+          amountEgp: formatEgpMinor(r.amount_minor),
+          dueAt: r.due_at,
+          code: r.code,
+          status: r.status,
+          submittedAt: r.submitted_at,
+          confirmedAt: r.confirmed_at,
+          rejectedAt: r.rejected_at,
+          rejectReason: r.reject_reason,
+          waivedAt: r.waived_at,
+          waiveReason: r.waive_reason,
+          createdAt: r.created_at,
+          hasProof: r.has_proof === 1,
+        })),
+        totals: {
+          count: totals?.count ?? 0,
+          confirmedMinor: totals?.confirmed_minor ?? 0,
+          submittedMinor: totals?.submitted_minor ?? 0,
+          totalMinor: totals?.total_minor ?? 0,
+          confirmedEgp: formatEgpMinor(totals?.confirmed_minor ?? 0),
+          submittedEgp: formatEgpMinor(totals?.submitted_minor ?? 0),
+          totalEgp: formatEgpMinor(totals?.total_minor ?? 0),
+        },
+        courses: courses || [],
+      })
+    }
+
+    if (path === '/api/teacher/payments/export' && method === 'GET') {
+      const filter = teacherPaymentFilter(url.searchParams)
+      const { results } = await env.DB.prepare(
+        `SELECT cp.id, cp.code, cp.installment_no, cp.amount_minor, cp.status, cp.due_at,
+                cp.submitted_at, cp.confirmed_at, cp.rejected_at, cp.reject_reason,
+                pl.installments, c.name AS course_name,
+                u.display_name, u.first_name, u.last_name, u.email, u.student_code
+         FROM course_payments cp
+         JOIN course_payment_plans pl ON pl.id = cp.plan_id
+         JOIN courses c ON c.id = cp.course_id
+         LEFT JOIN users u ON u.id = cp.user_id
+         WHERE ${filter.where}
+         ORDER BY COALESCE(cp.confirmed_at, cp.submitted_at, cp.created_at) DESC
+         LIMIT 10000`,
+      )
+        .bind(...filter.params)
+        .all<{
+          id: number
+          code: string
+          installment_no: number
+          amount_minor: number
+          status: string
+          due_at: number
+          submitted_at: number | null
+          confirmed_at: number | null
+          rejected_at: number | null
+          reject_reason: string | null
+          installments: number
+          course_name: string
+          display_name: string | null
+          first_name: string | null
+          last_name: string | null
+          email: string
+          student_code: string | null
+        }>()
+
+      const csvCell = (value: unknown) => {
+        let text = String(value ?? '')
+        // Formula-injection protection: never let a cell start a formula.
+        if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`
+        return `"${text.replace(/"/g, '""')}"`
+      }
+      const rows: string[] = [
+        [
+          'Payment ID',
+          'Transaction code',
+          'Student',
+          'Student ID',
+          'Email',
+          'Course',
+          'Installment',
+          'Amount (EGP)',
+          'Status',
+          'Due',
+          'Submitted',
+          'Confirmed',
+          'Rejected',
+          'Reject reason',
+        ]
+          .map(csvCell)
+          .join(','),
+      ]
+      for (const r of results || []) {
+        rows.push(
+          [
+            r.id,
+            r.code,
+            r.display_name ||
+              [r.first_name, r.last_name].filter(Boolean).join(' ') ||
+              (r.email ? r.email.split('@')[0] : 'Deleted user'),
+            r.student_code || '',
+            r.email,
+            r.course_name,
+            `${r.installment_no}/${r.installments}`,
+            (r.amount_minor / 100).toFixed(2),
+            r.status,
+            new Date(r.due_at).toISOString(),
+            r.submitted_at ? new Date(r.submitted_at).toISOString() : '',
+            r.confirmed_at ? new Date(r.confirmed_at).toISOString() : '',
+            r.rejected_at ? new Date(r.rejected_at).toISOString() : '',
+            r.reject_reason || '',
+          ]
+            .map(csvCell)
+            .join(','),
+        )
+      }
+      await auditAdmin(env, user.id, 'teacher.payments_export', String(room.id), String(rows.length - 1))
+      return new Response(rows.join('\r\n'), {
+        headers: {
+          ...SECURITY_HEADERS,
+          'content-type': 'text/csv; charset=utf-8',
+          'content-disposition': `attachment; filename="empirica-payments-${new Date()
+            .toISOString()
+            .slice(0, 10)}.csv"`,
+          'cache-control': 'no-store',
+        },
+      })
+    }
+
+    const teacherPaymentDetail = path.match(/^\/api\/teacher\/payments\/(\d+)$/)
+    if (teacherPaymentDetail && method === 'GET') {
+      const row = await env.DB.prepare(`${paymentSelect} WHERE cp.id = ?1 AND cp.teacher_id = ?2`)
+        .bind(Number(teacherPaymentDetail[1]), room.id)
+        .first<PaymentRow>()
+      if (!row) return json({ error: 'Payment not found.' }, 404)
+      const { results } = await env.DB.prepare(
+        `SELECT id, installment_no, amount_minor, due_at, code, status, submitted_at,
+                confirmed_at, rejected_at, reject_reason, waived_at, waive_reason
+         FROM course_payments WHERE plan_id = ?1 ORDER BY installment_no`,
+      )
+        .bind(row.plan_id)
+        .all<{
+          id: number
+          installment_no: number
+          amount_minor: number
+          due_at: number
+          code: string
+          status: string
+          submitted_at: number | null
+          confirmed_at: number | null
+          rejected_at: number | null
+          reject_reason: string | null
+          waived_at: number | null
+          waive_reason: string | null
+        }>()
+      const planPayments = results || []
+      const access = computeCourseAccess(planPayments, Date.now())
+      const hasProof = await env.DB.prepare('SELECT 1 FROM payment_proofs WHERE payment_id = ?1')
+        .bind(row.id)
+        .first()
+      return json({
+        ...paymentJson(row, true),
+        studentEmail: row.student_email,
+        hasProof: !!hasProof,
+        access,
+        planPayments: planPayments.map((p) => ({
+          id: p.id,
+          installmentNo: p.installment_no,
+          amountMinor: p.amount_minor,
+          amountEgp: formatEgpMinor(p.amount_minor),
+          dueAt: p.due_at,
+          code: p.code,
+          status: p.status,
+          submittedAt: p.submitted_at,
+          confirmedAt: p.confirmed_at,
+          rejectedAt: p.rejected_at,
+          rejectReason: p.reject_reason,
+          waivedAt: p.waived_at,
+          waiveReason: p.waive_reason,
+        })),
+      })
+    }
+
+    const teacherPaymentAction = path.match(/^\/api\/teacher\/payments\/(\d+)\/(confirm|reject|waive)$/)
+    if (teacherPaymentAction && method === 'POST') {
+      const paymentId = Number(teacherPaymentAction[1])
+      const action = teacherPaymentAction[2]
+      const body = await readJson<{ reason?: string }>(request)
+      const reason = clean(body.reason, 500)
+      if (action !== 'confirm' && !reason)
+        return json({ error: 'Give a reason so the student understands.' }, 400)
+
+      const row = await env.DB.prepare(`${paymentSelect} WHERE cp.id = ?1 AND cp.teacher_id = ?2`)
+        .bind(paymentId, room.id)
+        .first<PaymentRow>()
+      if (!row) return json({ error: 'Payment not found.' }, 404)
+
+      const now = Date.now()
+      if (action === 'confirm') {
+        if (row.status === 'confirmed') return json({ ok: true, status: 'confirmed', already: true })
+        if (row.status !== 'submitted')
+          return json({ error: 'Only a submitted payment can be confirmed.' }, 409)
+        if (row.ledger_ref) {
+          await setPaymentLedgerStatus(
+            env,
+            row,
+            'confirmed',
+            user.id,
+            `Confirmed installment ${row.installment_no}/${row.installments}`,
+          )
+        } else {
+          const record = await recordLedger(env, {
+            kind: 'course_payment',
+            amountMinor: row.amount_minor,
+            from: {
+              type: 'student',
+              id: row.user_id,
+              label: `${studentNameOf(row)} (${row.student_code || 'no ID'})`,
+            },
+            to: { type: 'teacher', id: row.teacher_id, label: row.teacher_name },
+            method: 'instapay',
+            status: 'confirmed',
+            source: { type: 'course_payment_confirm', id: `${row.id}:${row.submitted_at ?? row.updated_at}` },
+            reference: row.code,
+            courseId: row.course_id,
+            teacherId: row.teacher_id,
+            note: `Installment ${row.installment_no}/${row.installments} · ${row.course_name}`,
+            createdBy: user.id,
+          })
+          await env.DB.prepare('UPDATE course_payments SET ledger_ref = ?1 WHERE id = ?2')
+            .bind(record.ref, row.id)
+            .run()
+        }
+        const res = await env.DB.prepare(
+          `UPDATE course_payments SET status = 'confirmed', confirmed_at = ?1, updated_at = ?1
+           WHERE id = ?2 AND teacher_id = ?3 AND status = 'submitted'`,
+        )
+          .bind(now, row.id, room.id)
+          .run()
+        if (!res.meta.changes) {
+          const current = await env.DB.prepare('SELECT status FROM course_payments WHERE id = ?1')
+            .bind(row.id)
+            .first<{ status: string }>()
+          if (current?.status !== 'confirmed')
+            return json({ error: 'The payment changed meanwhile. Reload and try again.' }, 409)
+          return json({ ok: true, status: 'confirmed', already: true })
+        }
+        const title = `Payment confirmed · ${row.course_name}`
+        await createNotification(
+          env,
+          row.user_id,
+          'payment_confirmed',
+          title,
+          `Installment ${row.installment_no}/${row.installments} · ${formatEgpMinor(row.amount_minor)} · ${row.code}`,
+          `/pay/${row.id}`,
+          now,
+        )
+        if (row.student_email) {
+          const safeCourse = escapeHtml(row.course_name)
+          const amount = escapeHtml(formatEgpMinor(row.amount_minor))
+          const link = `${appBaseUrl(env)}/app/pay/${row.id}`
+          const text = `Your teacher confirmed your payment for ${row.course_name}.\n\nInstallment ${row.installment_no} of ${row.installments}\nAmount: ${formatEgpMinor(row.amount_minor)}\nCode: ${row.code}\n\n${link}`
+          const html =
+            `<div style="font-family:Inter,'Segoe UI',sans-serif;max-width:540px;margin:0 auto;padding:28px 20px;color:#2c2119;background:#fdfaf5;border:1px solid #e4d9c9;border-radius:12px;">` +
+            `<h2 style="font-family:Georgia,serif;font-size:20px;margin:0 0 12px;">Payment confirmed</h2>` +
+            `<p style="font-size:14px;line-height:1.6;">Your payment for <strong>${safeCourse}</strong> has been confirmed.</p>` +
+            `<p style="font-size:14px;line-height:1.6;">Installment ${row.installment_no} of ${row.installments} · <strong>${amount}</strong></p>` +
+            `<p><a href="${link}" style="background:#8a6242;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-weight:600;display:inline-block;">Open your payment</a></p></div>`
+          background(sendPaymentEmail(env, row.student_email, title, text, html))
+        }
+        await auditAdmin(env, user.id, 'payment.confirm', String(row.id))
+        return json({ ok: true, status: 'confirmed' })
+      }
+
+      if (action === 'reject') {
+        if (row.status === 'rejected') return json({ ok: true, status: 'rejected', already: true })
+        if (row.status !== 'submitted')
+          return json({ error: 'Only a submitted payment can be rejected.' }, 409)
+        if (row.ledger_ref)
+          await setPaymentLedgerStatus(env, row, 'rejected', user.id, reason)
+        const res = await env.DB.prepare(
+          `UPDATE course_payments
+           SET status = 'rejected', rejected_at = ?1, reject_reason = ?2, updated_at = ?1
+           WHERE id = ?3 AND teacher_id = ?4 AND status = 'submitted'`,
+        )
+          .bind(now, reason, row.id, room.id)
+          .run()
+        if (!res.meta.changes)
+          return json({ error: 'The payment changed meanwhile. Reload and try again.' }, 409)
+        const title = `Payment rejected · ${row.course_name}`
+        await createNotification(
+          env,
+          row.user_id,
+          'payment_rejected',
+          title,
+          `Installment ${row.installment_no}/${row.installments} · ${formatEgpMinor(row.amount_minor)} · Reason: ${reason}`,
+          `/pay/${row.id}`,
+          now,
+        )
+        if (row.student_email) {
+          const safeCourse = escapeHtml(row.course_name)
+          const safeReason = escapeHtml(reason)
+          const link = `${appBaseUrl(env)}/app/pay/${row.id}`
+          const text = `Your teacher could not confirm your payment for ${row.course_name}.\n\nReason: ${reason}\n\nOpen the checkout to upload a new screenshot: ${link}`
+          const html =
+            `<div style="font-family:Inter,'Segoe UI',sans-serif;max-width:540px;margin:0 auto;padding:28px 20px;color:#2c2119;background:#fdfaf5;border:1px solid #e4d9c9;border-radius:12px;">` +
+            `<h2 style="font-family:Georgia,serif;font-size:20px;margin:0 0 12px;">Payment rejected</h2>` +
+            `<p style="font-size:14px;line-height:1.6;">Your payment for <strong>${safeCourse}</strong> could not be confirmed.</p>` +
+            `<p style="font-size:14px;line-height:1.6;">Reason: ${safeReason}</p>` +
+            `<p><a href="${link}" style="background:#8a6242;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-weight:600;display:inline-block;">Upload a new screenshot</a></p></div>`
+          background(sendPaymentEmail(env, row.student_email, title, text, html))
+        }
+        await auditAdmin(env, user.id, 'payment.reject', String(row.id), reason)
+        return json({ ok: true, status: 'rejected' })
+      }
+
+      // waive
+      if (row.status === 'waived') return json({ ok: true, status: 'waived', already: true })
+      if (['confirmed', 'refunded'].includes(row.status))
+        return json({ error: 'A confirmed or refunded payment cannot be waived.' }, 409)
+      if (row.ledger_ref) {
+        const entry = await env.DB.prepare('SELECT id, status FROM ledger_entries WHERE ref = ?1')
+          .bind(row.ledger_ref)
+          .first<{ id: number; status: string }>()
+        if (entry?.status === 'confirmed')
+          return json({ error: 'The money is already confirmed; record a refund instead.' }, 409)
+        if (entry?.status === 'pending') {
+          const ledger = await setLedgerStatus(env, { id: entry.id }, 'void', user.id, reason)
+          if (ledger.ok === false) return json({ error: ledger.error }, 500)
+        }
+      }
+      const res = await env.DB.prepare(
+        `UPDATE course_payments
+         SET status = 'waived', waived_at = ?1, waive_reason = ?2, updated_at = ?1
+         WHERE id = ?3 AND teacher_id = ?4
+           AND status IN ('awaiting_payment', 'submitted', 'rejected', 'refunded')`,
+      )
+        .bind(now, reason, row.id, room.id)
+        .run()
+      if (!res.meta.changes) return json({ error: 'The payment changed meanwhile.' }, 409)
+      const title = `Payment waived · ${row.course_name}`
+      await createNotification(
+        env,
+        row.user_id,
+        'payment_waived',
+        title,
+        `Installment ${row.installment_no}/${row.installments} · ${formatEgpMinor(row.amount_minor)} · ${reason}`,
+        `/pay/${row.id}`,
+        now,
+      )
+      await auditAdmin(env, user.id, 'payment.waive', String(row.id), reason)
+      return json({ ok: true, status: 'waived' })
     }
 
     if (path === '/api/teacher/students' && method === 'GET') {
@@ -5339,6 +6861,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       )
         .bind(now, meetEnc, googleEventId, requestId, therapistRow.id)
         .run()
+      await ledgerTherapyPayment(env, requestId, 'confirmed', user.id)
       return json({ ok: true, meetUri })
     }
 
@@ -5749,6 +7272,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     )
       .bind(reference || null, Date.now(), requestId, user.id)
       .run()
+    await ledgerTherapyPayment(env, requestId, 'pending', user.id)
     return json({ ok: true })
   }
 
@@ -6044,12 +7568,12 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
 
   /* ---------- protected video (HLS playlist, segments, key) ---------- */
   const canAccessLessonVideo = async (courseId: number): Promise<boolean> => {
-    if (await isEnrolled(env, user.id, courseId, user.is_admin === 1)) return true
+    if (user.is_admin === 1) return true
     if (user.role === 'teacher') {
       const room = await myTeacherRow(env, user.id)
       if (room && (await ownsCourse(env, room.id, courseId))) return true
     }
-    return false
+    return (await courseAccess(env, user.id, courseId)).allowed
   }
 
   const videoPlaylist = path.match(/^\/api\/video\/(\d+)\/playlist$/)

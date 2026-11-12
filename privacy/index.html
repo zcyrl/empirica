@@ -46,11 +46,11 @@
   <div class="legal-intro">
     <p class="legal-eyebrow">Legal · Empirica</p>
     <h1>Privacy Policy</h1>
-    <p class="legal-meta">Effective 31 October 2026 · Last updated 31 October 2026</p>
+    <p class="legal-meta">Effective 31 October 2026 · Last updated 12 November 2026</p>
     <p class="legal-summary">
       This policy explains what personal data Empirica collects, why we collect it, who we share
-      it with, and the choices and rights you have — with extra care for therapy data and for
-      students under 18.
+      it with, and the choices and rights you have — with extra care for payment proofs, therapy
+      data and students under 18.
     </p>
   </div>
 
@@ -128,12 +128,17 @@
       <h3>Payment data</h3>
       <ul>
         <li>the course or session purchased, amounts, currency and payment status;</li>
+        <li>your installment plan, due dates, transaction codes, and the teacher’s confirmation or rejection (with any reason);</li>
+        <li>the InstaPay screenshot you upload as proof of transfer (private; see the retention period below);</li>
+        <li>your teacher’s InstaPay payment link, stored encrypted at rest and never shown to students in full;</li>
         <li>invoices or receipts and any payment reference.</li>
       </ul>
       <p>
-        Where online card payment is offered, card details are entered directly with the payment
-        provider. We receive only the result, a reference and limited billing details — not your
-        full card number.
+        Course payments are made <strong>directly to the teacher</strong> through InstaPay. Empirica
+        is not a bank or payment processor, does not hold the money, and does not receive your card
+        number or InstaPay account details. A payment screenshot is visible only to the paying
+        student, that course’s teacher and authorised Empirica admins. Card details are never
+        entered on or stored by Empirica.
       </p>
 
       <h3>Technical and security data</h3>
@@ -178,6 +183,11 @@
               <td>Send sign-in links, password resets, receipts and service notices</td>
               <td>Account and payment data</td>
               <td>Contract; legal obligation</td>
+            </tr>
+            <tr>
+              <td>Run installment plans, confirm course payments and send payment reminders</td>
+              <td>Account, payment and notification data</td>
+              <td>Contract; legitimate interests</td>
             </tr>
             <tr>
               <td>Send optional feature news and study tips</td>
@@ -270,9 +280,10 @@
       <ul>
         <li><strong>Hosting and infrastructure.</strong> Cloudflare provides hosting, the database, file storage and security for Empirica.</li>
         <li><strong>Live classes.</strong> LiveKit processes the live audio/video connection and short-lived access tokens. Teachers receive the connection details needed to run a class.</li>
-        <li><strong>Email.</strong> Resend delivers sign-in links, password resets, receipts and announcements.</li>
+        <li><strong>Email.</strong> Resend delivers sign-in links, password resets, receipts, payment notifications and reminders, and announcements.</li>
         <li><strong>Therapy meetings.</strong> Google Calendar and Google Meet create and host private therapy video links when this feature is enabled.</li>
-        <li><strong>Teachers and therapists.</strong> Your teacher can see your name, submissions, progress and live-class attendance for courses you are enrolled in. Your therapist can see your booking and the information you share in session. Teachers do not see therapy information.</li>
+        <li><strong>Teachers and therapists.</strong> Your teacher can see your name, student ID, submissions, progress and live-class attendance for courses you are enrolled in. For a paid course, your teacher also sees the amount, installment, transaction code, due dates and the InstaPay screenshot you upload, so they can match and confirm the payment. Your therapist can see your booking and the information you share in session. Teachers do not see therapy information.</li>
+        <li><strong>InstaPay.</strong> The actual transfer happens on InstaPay’s own service, between you and your teacher. Empirica does not process the transfer and does not receive your InstaPay account details.</li>
         <li><strong>Authorised staff.</strong> A small number of administrators may access account, moderation or safety information on a need-to-know basis, for support, security, safeguarding or legal compliance.</li>
         <li><strong>Professional advisers and authorities.</strong> We may share data with lawyers, auditors or insurers where necessary, or with courts, regulators or law enforcement where the law requires it or to protect someone’s safety.</li>
         <li><strong>Business changes.</strong> If Empirica is reorganised or transferred, data may be transferred as part of that transaction, subject to this policy.</li>
@@ -349,7 +360,9 @@
         <li><strong>Security logs and live-class access records:</strong> for a limited period needed to investigate abuse, sharing or security incidents.</li>
         <li><strong>Bans:</strong> a ban record may be retained for up to 90 days after it is lifted or reviewed, so that we can prevent repeat abuse.</li>
         <li><strong>Live-class join requests:</strong> expire automatically, normally within about 15 minutes.</li>
-        <li><strong>Payment and tax records:</strong> for the period required by accounting and tax law.</li>
+        <li><strong>Payment and tax records:</strong> kept for <strong>5 years</strong> for accounting, tax and legal reasons. This includes course payment plans, installment amounts, transaction codes, confirmations, rejections and the teacher’s name. If you delete your account, these financial records are kept with your name as recorded at the time; they are not used to sign you in or contact you.</li>
+        <li><strong>InstaPay screenshots:</strong> deleted <strong>12 months after the payment is confirmed</strong> (or waived). The payment record itself stays for the 5-year period above.</li>
+        <li><strong>Teacher InstaPay links:</strong> kept encrypted while the teacher account is active, so paid courses can take payments.</li>
         <li><strong>Therapy records:</strong> only as long as needed to provide therapy, meet professional obligations and handle safety or legal matters.</li>
         <li><strong>Marketing preferences:</strong> until you unsubscribe or delete your account.</li>
       </ul>
@@ -365,7 +378,7 @@
         <li>All traffic between your browser and Empirica uses HTTPS encryption.</li>
         <li>Passwords are stored as salted one-way hashes, never in plain text.</li>
         <li>Session tokens are stored hashed at rest, and student accounts are limited to one active session at a time to reduce account sharing.</li>
-        <li>Private therapy meeting links are encrypted at rest.</li>
+        <li>Private therapy meeting links and teacher InstaPay payment links are encrypted at rest.</li>
         <li>Access to production systems is restricted and reviewed, and administrative actions are logged where appropriate.</li>
         <li>We apply security headers and keep dependencies updated.</li>
       </ul>

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
 import {
+  Landmark,
   LayoutDashboard,
   Compass,
   BookMarked,
@@ -16,10 +17,12 @@ import {
   Sun,
   Check,
   Video,
+  Wallet,
 } from 'lucide-react'
 import { cn } from '../lib/cn'
 import { useAuthStore, isTeacher } from '../store/authStore'
 import { useThemeStore, THEME_OPTIONS } from '../store/themeStore'
+import NotificationBell from './NotificationBell'
 
 const studentItems = [
   { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
@@ -39,6 +42,7 @@ const teacherItems = [
   { to: '/teacher/live', icon: Video, label: 'Live' },
   { to: '/teacher/homework', icon: ClipboardPlus, label: 'Homework' },
   { to: '/teacher/students', icon: UsersRound, label: 'Students' },
+  { to: '/teacher/payments', icon: Wallet, label: 'Payments' },
   { to: '/teacher/history', icon: History, label: 'History' },
   { to: '/feedback', icon: MessageSquareHeart, label: 'Feedback' },
   { to: '/profile', icon: UserCircle, label: 'Profile' },
@@ -86,6 +90,7 @@ export default function MobileNav() {
       ref={navRef}
       className="bg-surface fixed inset-x-0 bottom-0 z-40 flex items-center border-t border-border pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] md:hidden"
     >
+      <NotificationBell mobile />
       <button
         type="button"
         onClick={() => setThemeOpen((open) => !open)}
@@ -173,6 +178,20 @@ export default function MobileNav() {
           >
             <Users size={17} />
             <span>Admin</span>
+          </NavLink>
+        )}
+        {isAdmin && !inTeacherArea && (
+          <NavLink
+            to="/admin/money"
+            className={({ isActive }) =>
+              cn(
+                'flex flex-col items-center justify-center gap-0.5 px-2 py-1.5 text-[10px] font-medium transition-colors shrink-0',
+                isActive ? 'text-accent font-semibold' : 'text-muted',
+              )
+            }
+          >
+            <Landmark size={17} />
+            <span>Money</span>
           </NavLink>
         )}
       </div>

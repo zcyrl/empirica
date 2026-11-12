@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../../lib/api'
 import { useAuthStore } from '../../store/authStore'
 import { useToastStore } from '../../store/toastStore'
 import type { EnrollmentCourse, HomeworkItem } from '../../lib/types'
 import StatCard from '../../components/StatCard'
+import { InstapayBanner, type InstapayState } from '../../components/InstapaySetup'
 import Splash from '../../components/Splash'
 
 interface TeacherData {
@@ -17,12 +18,17 @@ interface TeacherData {
 export default function Overview() {
   const user = useAuthStore((s) => s.user)
   const push = useToastStore((s) => s.push)
+  const navigate = useNavigate()
   const [data, setData] = useState<TeacherData | null>(null)
+  const [instapay, setInstapay] = useState<InstapayState | null>(null)
 
   useEffect(() => {
     api<TeacherData>('/api/teacher/overview')
       .then(setData)
       .catch((e) => push(e instanceof Error ? e.message : 'Failed to load', 'err'))
+    api<InstapayState>('/api/teacher/instapay')
+      .then(setInstapay)
+      .catch(() => setInstapay(null))
   }, [push])
 
   if (!data) return <Splash />
@@ -44,6 +50,10 @@ export default function Overview() {
           Upload a lesson
         </Link>
       </header>
+
+      {instapay && !instapay.configured && (
+        <InstapayBanner onSetup={() => navigate('/teacher/room')} />
+      )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard label="My courses" value={String(data.courses.length)} sub="Assigned to you" />

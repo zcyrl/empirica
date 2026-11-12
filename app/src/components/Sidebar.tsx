@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react'
 import { NavLink, useNavigate, useLocation, Link } from 'react-router-dom'
 import {
+  Landmark,
   LayoutDashboard,
   Compass,
   BookMarked,
@@ -20,8 +21,10 @@ import {
   MessageSquareHeart,
   Crown,
   Inbox,
+  Wallet,
 } from 'lucide-react'
 import Logo from './Logo'
+import NotificationBell from './NotificationBell'
 import { cn } from '../lib/cn'
 import { maskEmail } from '../lib/maskEmail'
 import { useAuthStore, isTeacher, isTherapist } from '../store/authStore'
@@ -47,6 +50,7 @@ const teacherItems = [
   { to: '/teacher/live', icon: Video, label: 'Live Sessions' },
   { to: '/teacher/homework', icon: ClipboardPlus, label: 'Assign Homework' },
   { to: '/teacher/students', icon: UsersRound, label: 'My Students' },
+  { to: '/teacher/payments', icon: Wallet, label: 'Payments' },
   { to: '/teacher/history', icon: History, label: 'History' },
   { to: '/feedback', icon: MessageSquareHeart, label: 'Feedback' },
   { to: '/profile', icon: UserCircle, label: 'Profile' },
@@ -119,7 +123,9 @@ export default function Sidebar() {
         </div>
 
         {/* Theme Dropdown Toggle Button (Matching Image 3) */}
-        <div className="relative" ref={themeMenuRef}>
+        <div className="flex items-center gap-1">
+          <NotificationBell />
+          <div className="relative" ref={themeMenuRef}>
           <button
             type="button"
             onClick={() => setThemeMenuOpen(!themeMenuOpen)}
@@ -163,6 +169,7 @@ export default function Sidebar() {
               })}
             </div>
           )}
+        </div>
         </div>
       </div>
 
@@ -258,6 +265,25 @@ export default function Sidebar() {
           >
             <Users size={17} strokeWidth={2} className="shrink-0" />
             <span className="flex-1">Users & Broadcasts</span>
+            <span className="font-ui rounded-full border border-accent/40 px-2 py-0.5 text-[10px] font-bold text-accent">
+              Admin
+            </span>
+          </NavLink>
+        )}
+        {isAdmin && !inTeacherArea && !inTherapyArea && (
+          <NavLink
+            to="/admin/money"
+            className={({ isActive }) =>
+              cn(
+                'group flex items-center gap-3 rounded-lg px-3 py-2.5 text-[14px] transition-colors',
+                isActive
+                  ? 'bg-accent-soft text-accent font-semibold'
+                  : 'text-text/80 hover:bg-accent-soft/60 hover:text-text',
+              )
+            }
+          >
+            <Landmark size={17} strokeWidth={2} className="shrink-0" />
+            <span className="flex-1">Money</span>
             <span className="font-ui rounded-full border border-accent/40 px-2 py-0.5 text-[10px] font-bold text-accent">
               Admin
             </span>

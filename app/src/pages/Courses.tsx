@@ -1,19 +1,25 @@
 import { useEffect, useMemo, useState } from 'react'
-import { GraduationCap, Search, Check } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { GraduationCap, Search, Check, Wallet, X } from 'lucide-react'
 import { api } from '../lib/api'
 import { cn } from '../lib/cn'
 import { useToastStore } from '../store/toastStore'
 import type { Course } from '../lib/types'
+import { formatEgp, formatEgpMinor } from '../lib/payments'
+import InstaPayLogo from '../components/InstaPayLogo'
 import Splash from '../components/Splash'
 
 const SUBJECTS = ['All', 'Biology', 'Chemistry', 'Physics', 'Maths'] as const
 
 export default function Courses() {
   const push = useToastStore((s) => s.push)
+  const navigate = useNavigate()
   const [courses, setCourses] = useState<Course[] | null>(null)
   const [query, setQuery] = useState('')
   const [subject, setSubject] = useState<(typeof SUBJECTS)[number]>('All')
   const [busyId, setBusyId] = useState<number | null>(null)
+  const [checkoutCourse, setCheckoutCourse] = useState<Course | null>(null)
+  const [choice, setChoice] = useState(1)
 
   const reload = () => {
     api<Course[]>('/api/courses')
@@ -36,17 +42,35 @@ export default function Courses() {
     })
   }, [courses, query, subject])
 
-  const enroll = async (c: Course) => {
+  const enroll = async (c: Course, installments = 1) => {
     setBusyId(c.id)
     try {
-      await api('/api/courses/enroll', { method: 'POST', body: JSON.stringify({ courseId: c.id }) })
+      const result = await api<{ ok: boolean; free?: boolean; paymentId?: number }>(
+        '/api/courses/enroll',
+        { method: 'POST', body: JSON.stringify({ courseId: c.id, installments }) },
+      )
+      if (result.paymentId) {
+        setCheckoutCourse(null)
+        navigate(`/pay/${result.paymentId}`)
+        return
+      }
       push(`Enrolled in ${c.name} — find it under Manage Courses.`)
+      setCheckoutCourse(null)
       reload()
     } catch (e) {
       push(e instanceof Error ? e.message : 'Enroll failed', 'err')
     } finally {
       setBusyId(null)
     }
+  }
+
+  const startEnroll = (c: Course) => {
+    if (c.price === null || c.price === 0) {
+      void enroll(c, 1)
+      return
+    }
+    setChoice(1)
+    setCheckoutCourse(c)
   }
 
   if (!courses) return <Splash />
@@ -177,6 +201,12 @@ export default function Courses() {
                       {c.description}
                     </p>
                   )}
+                  {c.price !== null && c.price > 0 && c.installments > 1 && c.installmentAmountsMinor.length > 1 && (
+                    <p className="font-ui mt-2 inline-flex items-center gap-1.5 rounded-md border border-border bg-bg/70 px-2 py-1 text-[11px] font-semibold text-text">
+                      <Wallet size={12} className="text-accent" />
+                      {formatEgp(c.price)} · or {c.installments} × {formatEgpMinor(c.installmentAmountsMinor[0])}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -214,22 +244,123 @@ export default function Courses() {
                 >
                   {c.price === null || c.price === 0
                     ? 'Free'
-                    : `EGP ${c.price.toLocaleString('en-EG')}`}
+                    : formatEgp(c.price)}
                 </span>
               </div>
 
               {!c.enrolled && (
                 <button
                   type="button"
-                  disabled={busyId === c.id}
-                  onClick={() => enroll(c)}
+                  disabled={busyId === c.id || (c.price !== null && c.price > 0 && c.paymentsReady === false)}
+                  onClick={() => startEnroll(c)}
                   className="bg-accent hover:bg-accent-hover disabled:opacity-60 font-ui mt-3 w-full rounded-lg py-2 text-[12.5px] font-semibold text-white transition-colors dark:text-bg"
                 >
-                  {busyId === c.id ? 'Enrolling…' : 'Enroll now'}
+                  {busyId === c.id
+                    ? 'Opening checkout…'
+                    : c.price && c.price > 0 && c.paymentsReady === false
+                      ? 'Payments not set up yet'
+                      : c.price && c.price > 0
+                        ? 'Enroll & pay'
+                        : 'Enroll now'}
                 </button>
               )}
             </div>
           ))}
+        </div>
+      )}
+
+      {checkoutCourse && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="checkout-plan-title"
+            className="rounded-card border-border bg-surface relative w-full max-w-md border p-6 shadow-2xl"
+          >
+            <button
+              type="button"
+              onClick={() => setCheckoutCourse(null)}
+              aria-label="Close"
+              className="absolute right-3 top-3 rounded-lg p-1.5 text-muted hover:bg-accent-soft hover:text-text"
+            >
+              <X size={16} />
+            </button>
+            <h2 id="checkout-plan-title" className="pr-8 text-[20px] font-semibold">
+              {checkoutCourse.name}
+            </h2>
+            <p className="font-ui mt-1 text-[12.5px] text-muted">
+              {checkoutCourse.teacherName} · choose how you want to pay
+            </p>
+
+            <div className="mt-4 space-y-2">
+              <label
+                className={cn(
+                  'flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition-colors',
+                  choice === 1 ? 'border-accent bg-accent/5' : 'border-border hover:border-accent/50',
+                )}
+              >
+                <input
+                  type="radio"
+                  name="plan"
+                  checked={choice === 1}
+                  onChange={() => setChoice(1)}
+                  className="mt-1 accent-[var(--color-accent)]"
+                />
+                <span>
+                  <span className="block text-[14px] font-semibold">
+                    Pay in full · {formatEgp(checkoutCourse.price)}
+                  </span>
+                  <span className="font-ui block text-[12px] text-muted">
+                    One payment, access after your teacher confirms it.
+                  </span>
+                </span>
+              </label>
+              {checkoutCourse.installments > 1 && (
+                <label
+                  className={cn(
+                    'flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition-colors',
+                    choice === checkoutCourse.installments
+                      ? 'border-accent bg-accent/5'
+                      : 'border-border hover:border-accent/50',
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="plan"
+                    checked={choice === checkoutCourse.installments}
+                    onChange={() => setChoice(checkoutCourse.installments)}
+                    className="mt-1 accent-[var(--color-accent)]"
+                  />
+                  <span>
+                    <span className="block text-[14px] font-semibold">
+                      {checkoutCourse.installments} ×{' '}
+                      {formatEgpMinor(checkoutCourse.installmentAmountsMinor[0])}
+                    </span>
+                    <span className="font-ui block text-[12px] text-muted">
+                      One every {checkoutCourse.installmentIntervalDays} days. A 14-day grace period
+                      applies after each due date.
+                    </span>
+                  </span>
+                </label>
+              )}
+            </div>
+
+            <div className="mt-4 flex items-center gap-2 rounded-lg border border-border bg-bg/60 px-3 py-2">
+              <InstaPayLogo height={18} />
+              <p className="font-ui text-[11.5px] text-muted">
+                You pay the teacher directly through InstaPay and upload a screenshot.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              disabled={busyId === checkoutCourse.id}
+              onClick={() => void enroll(checkoutCourse, choice)}
+              className="bg-accent hover:bg-accent-hover font-ui mt-4 w-full rounded-lg py-2.5 text-[13px] font-semibold text-white disabled:opacity-60 dark:text-bg"
+            >
+              {busyId === checkoutCourse.id ? 'Creating checkout…' : 'Continue to checkout'}
+            </button>
+          </div>
         </div>
       )}
     </div>

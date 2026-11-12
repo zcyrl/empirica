@@ -94,7 +94,9 @@ CREATE TABLE IF NOT EXISTS teachers (
   override_max_courses INTEGER,                   -- admin override: custom caps (NULL = plan default)
   override_max_lessons INTEGER,
   override_max_sessions INTEGER,
-  avatar_url      TEXT
+  avatar_url      TEXT,
+  instapay_link_enc   TEXT,                 -- teacher's InstaPay payment link, AES-GCM at rest
+  instapay_updated_at INTEGER
 );
 
 -- History of room plan changes (written on every teacher/admin plan update).
@@ -120,6 +122,8 @@ CREATE TABLE IF NOT EXISTS courses (
   price        INTEGER,            -- EGP; NULL/0 = free
   description  TEXT,
   banner_url   TEXT,               -- uploaded course cover image (data URL)
+  installments INTEGER NOT NULL DEFAULT 1,          -- 1, 2 or 3 payments
+  installment_interval_days INTEGER NOT NULL DEFAULT 30, -- 14, 30 or 60 days
   created_at   INTEGER NOT NULL
 );
 
@@ -321,4 +325,163 @@ CREATE TABLE IF NOT EXISTS admin_audit_log (
 );
 CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_log(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_admin_audit_actor ON admin_audit_log(actor_id, created_at DESC);
+
+
+-- ── Money ledger (append-only; amounts in piastres) ─────────────────
+CREATE TABLE IF NOT EXISTS ledger_entries (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  ref          TEXT NOT NULL UNIQUE,              -- public reference, e.g. LG-7K4Q9M2X
+  kind         TEXT NOT NULL,                     -- course_payment | plan_payment | therapy_payment | refund | expense | income | adjustment | payout
+  amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+  currency     TEXT NOT NULL DEFAULT 'EGP',
+  from_type    TEXT NOT NULL,                     -- student | teacher | therapist | platform | external
+  from_id      TEXT,
+  from_label   TEXT NOT NULL,
+  to_type      TEXT NOT NULL,
+  to_id        TEXT,
+  to_label     TEXT NOT NULL,
+  method       TEXT NOT NULL DEFAULT 'manual',    -- instapay | manual | cash | bank_transfer | card | wallet | other
+  status       TEXT NOT NULL DEFAULT 'pending',   -- pending | confirmed | rejected | refunded | void
+  source_type  TEXT,                              -- what created it (idempotency key with source_id)
+  source_id    TEXT,
+  reference    TEXT,                              -- external transaction reference (e.g. InstaPay note code)
+  course_id    INTEGER,
+  teacher_id   INTEGER,
+  note         TEXT,
+  created_by   TEXT,                              -- user id, or 'system'
+  occurred_at  INTEGER NOT NULL,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_source ON ledger_entries(source_type, source_id, kind)
+  WHERE source_type IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_ledger_occurred ON ledger_entries(occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ledger_from ON ledger_entries(from_type, from_id, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ledger_to ON ledger_entries(to_type, to_id, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ledger_status ON ledger_entries(status, occurred_at DESC);
+
+-- Every status change, with who did it and why.
+CREATE TABLE IF NOT EXISTS ledger_events (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry_id    INTEGER NOT NULL REFERENCES ledger_entries(id),
+  from_status TEXT,
+  to_status   TEXT NOT NULL,
+  actor_id    TEXT,
+  note        TEXT,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_events_entry ON ledger_events(entry_id, created_at);
+
+-- Append-only: money records are never deleted, and the amount, parties and
+-- dates of a record can never be edited. Corrections are new entries
+-- (refund / adjustment) or a status change, which is logged in ledger_events.
+CREATE TRIGGER IF NOT EXISTS ledger_entries_no_delete
+BEFORE DELETE ON ledger_entries
+BEGIN
+  SELECT RAISE(ABORT, 'ledger entries are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ledger_entries_immutable
+BEFORE UPDATE OF ref, kind, amount_minor, currency, from_type, from_id, to_type, to_id, occurred_at, created_at, source_type, source_id
+ON ledger_entries
+BEGIN
+  SELECT RAISE(ABORT, 'ledger amounts and parties cannot be changed');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ledger_events_no_delete
+BEFORE DELETE ON ledger_events
+BEGIN
+  SELECT RAISE(ABORT, 'ledger events are append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS ledger_events_no_update
+BEFORE UPDATE ON ledger_events
+BEGIN
+  SELECT RAISE(ABORT, 'ledger events are append-only');
+END;
+
+-- Step-up unlock for the admin money dashboard: the admin re-enters their
+-- password and this session may read money data for 15 minutes.
+CREATE TABLE IF NOT EXISTS admin_stepup (
+  session_id TEXT PRIMARY KEY,                    -- SHA-256 of the session cookie (sessions.id)
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  scope      TEXT NOT NULL DEFAULT 'money',
+  expires_at INTEGER NOT NULL
+);
+
+-- ── InstaPay course payments & installments ──────────────────────────
+-- Financial rows are kept even if the student, enrollment or course is
+-- removed (no cascade), for accounting and dispute handling. Amounts are
+-- integer piastres (1 EGP = 100).
+CREATE TABLE IF NOT EXISTS course_payment_plans (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  enrollment_id INTEGER NOT NULL,
+  user_id       TEXT NOT NULL,
+  course_id     INTEGER NOT NULL,
+  teacher_id    INTEGER NOT NULL,
+  total_minor   INTEGER NOT NULL,
+  installments  INTEGER NOT NULL,
+  interval_days INTEGER NOT NULL DEFAULT 30,
+  created_at    INTEGER NOT NULL,
+  UNIQUE (enrollment_id)
+);
+CREATE INDEX IF NOT EXISTS idx_payment_plans_user ON course_payment_plans(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_payment_plans_course ON course_payment_plans(course_id);
+CREATE INDEX IF NOT EXISTS idx_payment_plans_teacher ON course_payment_plans(teacher_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS course_payments (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  plan_id       INTEGER NOT NULL,
+  user_id       TEXT NOT NULL,
+  course_id     INTEGER NOT NULL,
+  teacher_id    INTEGER NOT NULL,
+  installment_no INTEGER NOT NULL,
+  amount_minor  INTEGER NOT NULL,
+  due_at        INTEGER NOT NULL,
+  code          TEXT NOT NULL UNIQUE,              -- EMP-XXXX-XXXX, Crockford Base32
+  status        TEXT NOT NULL DEFAULT 'awaiting_payment'
+                CHECK (status IN ('awaiting_payment', 'submitted', 'confirmed', 'rejected', 'refunded', 'waived')),
+  submitted_at  INTEGER,
+  confirmed_at  INTEGER,
+  rejected_at   INTEGER,
+  reject_reason TEXT,
+  waived_at     INTEGER,
+  waive_reason  TEXT,
+  ledger_ref    TEXT,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  UNIQUE (plan_id, installment_no)
+);
+CREATE INDEX IF NOT EXISTS idx_payments_user ON course_payments(user_id, due_at);
+CREATE INDEX IF NOT EXISTS idx_payments_teacher_status ON course_payments(teacher_id, status, submitted_at);
+CREATE INDEX IF NOT EXISTS idx_payments_course ON course_payments(course_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_payments_due ON course_payments(status, due_at);
+
+CREATE TABLE IF NOT EXISTS payment_proofs (
+  payment_id INTEGER PRIMARY KEY,
+  image      TEXT NOT NULL,                        -- data:image/(png|jpeg|webp);base64,…
+  mime       TEXT NOT NULL,
+  size       INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS payment_reminders (
+  payment_id INTEGER NOT NULL,
+  stage      TEXT NOT NULL,
+  sent_at    INTEGER NOT NULL,
+  PRIMARY KEY (payment_id, stage)
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type       TEXT NOT NULL,
+  title      TEXT NOT NULL,
+  body       TEXT,
+  link       TEXT,
+  read_at    INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notifications_user
+  ON notifications(user_id, read_at, created_at DESC);
 

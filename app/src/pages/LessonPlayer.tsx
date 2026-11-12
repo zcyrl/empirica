@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import Hls from 'hls.js'
-import { api } from '../lib/api'
+import { api, type ApiError } from '../lib/api'
 import { useAuthStore } from '../store/authStore'
 import { useToastStore } from '../store/toastStore'
 import Splash from '../components/Splash'
@@ -37,6 +37,7 @@ export default function LessonPlayer() {
   const user = useAuthStore((s) => s.user)
   const [lesson, setLesson] = useState<LessonData | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [paymentId, setPaymentId] = useState<number | null>(null)
   const [done, setDone] = useState(false)
   const [blurred, setBlurred] = useState(false)
   const videoRef = useRef<HTMLVideoElement | null>(null)
@@ -46,13 +47,18 @@ export default function LessonPlayer() {
   useEffect(() => {
     if (!lessonId) return
     setError(null)
+    setPaymentId(null)
     setLesson(null)
     api<LessonData>(`/api/me/lessons/${lessonId}`)
       .then((d) => {
         setLesson(d)
         setDone(d.done)
       })
-      .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load lesson'))
+      .catch((e) => {
+        setError(e instanceof Error ? e.message : 'Failed to load lesson')
+        const err = e as ApiError
+        if (typeof err.paymentId === 'number') setPaymentId(err.paymentId)
+      })
   }, [lessonId])
 
   const saveProgress = useCallback(
@@ -146,6 +152,14 @@ export default function LessonPlayer() {
       <div className="rounded-card border border-border bg-surface/80 mx-auto max-w-lg p-8 text-center">
         <ShieldOff className="text-danger mx-auto mb-3" size={32} />
         <h1 className="text-[20px] font-semibold">{error}</h1>
+        {paymentId && (
+          <Link
+            to={`/pay/${paymentId}`}
+            className="bg-accent hover:bg-accent-hover font-ui mt-4 inline-block rounded-lg px-4 py-2 text-[13px] font-semibold text-white dark:text-bg"
+          >
+            Pay now
+          </Link>
+        )}
         <button
           type="button"
           onClick={() => navigate(-1)}
@@ -153,6 +167,12 @@ export default function LessonPlayer() {
         >
           Go back
         </button>
+        <Link
+          to="/manage-courses"
+          className="font-ui text-muted hover:text-accent ml-4 mt-4 inline-block text-[13px] font-semibold"
+        >
+          Open my courses
+        </Link>
       </div>
     )
   if (!lesson) return <Splash />

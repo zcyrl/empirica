@@ -3,6 +3,13 @@ import { api } from '../../lib/api'
 import { useToastStore } from '../../store/toastStore'
 import Splash from '../../components/Splash'
 import CourseCreateForm from '../../components/CourseCreateForm'
+import InstaPayLogo from '../../components/InstaPayLogo'
+import {
+  InstapayBanner,
+  InstapaySetupModal,
+  type InstapayState,
+} from '../../components/InstapaySetup'
+import { formatCairoDateTime } from '../../lib/payments'
 import { cn } from '../../lib/cn'
 import {
   Check,
@@ -11,6 +18,8 @@ import {
   Sparkles,
   Plus,
   Infinity as InfinityIcon,
+  ShieldCheck,
+  Pencil,
 } from 'lucide-react'
 
 interface Plan {
@@ -26,6 +35,7 @@ interface Plan {
 }
 interface RoomState {
   room: { id: number; name: string; status: string }
+  instapay: InstapayState
   authorized: boolean
   unlimited: boolean
   plan: Plan & {
@@ -47,6 +57,7 @@ export default function TeacherRoom() {
   const [plans, setPlans] = useState<Plan[]>([])
   const [busy, setBusy] = useState<string | null>(null)
   const [showCourse, setShowCourse] = useState(false)
+  const [instapayOpen, setInstapayOpen] = useState(false)
 
   const reload = () => {
     api<RoomState>('/api/teacher/room')
@@ -92,6 +103,8 @@ export default function TeacherRoom() {
           {state.room.name} · a private space only you and your students can see.
         </p>
       </header>
+
+      {!state.instapay.configured && <InstapayBanner onSetup={() => setInstapayOpen(true)} />}
 
       {active && state.unlimited && (
         <div className="mb-5 flex items-center gap-2 rounded-xl border border-accent/40 bg-accent/5 px-4 py-2.5">
@@ -177,6 +190,7 @@ export default function TeacherRoom() {
           </div>
         </>
       ) : (
+        <>
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
           <div className="rounded-card border border-border bg-surface/80 p-6 lg:col-span-2">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -252,6 +266,61 @@ export default function TeacherRoom() {
             )}
           </div>
         </div>
+
+        <div className="rounded-card border border-border bg-surface/80 mt-5 p-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex min-w-0 items-start gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border bg-bg">
+                <InstaPayLogo height={22} />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-[16px] font-semibold">InstaPay</h3>
+                <p className="font-ui mt-1 max-w-xl text-[12.5px] leading-relaxed text-muted">
+                  Students pay you directly through InstaPay. Your link is stored encrypted and never
+                  shown to anyone — not even to you in full after saving.
+                </p>
+                {state.instapay.configured ? (
+                  <div className="mt-3 rounded-lg border border-border bg-bg/60 px-3 py-2">
+                    <p className="font-ui text-[10.5px] font-bold tracking-[0.1em] text-muted uppercase">
+                      Saved payment link
+                    </p>
+                    <code className="font-mono mt-1 block truncate text-[13px] font-semibold">
+                      {state.instapay.masked || '••••••'}
+                    </code>
+                    <p className="font-ui mt-1 text-[11px] text-muted">
+                      {state.instapay.updatedAt
+                        ? `Updated ${formatCairoDateTime(state.instapay.updatedAt)}`
+                        : 'Saved'}{' '}
+                      · masked for safety
+                    </p>
+                  </div>
+                ) : (
+                  <p className="font-ui mt-3 inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11.5px] font-semibold text-amber-700 dark:text-amber-300">
+                    <ShieldCheck size={13} /> Paid courses are disabled until you add a link.
+                  </p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setInstapayOpen(true)}
+              className="font-ui inline-flex items-center gap-1.5 rounded-lg border border-border px-3.5 py-2 text-[12.5px] font-semibold hover:border-accent hover:text-accent"
+            >
+              <Pencil size={13} /> {state.instapay.configured ? 'Replace link' : 'Add link'}
+            </button>
+          </div>
+        </div>
+        </>
+      )}
+
+      {instapayOpen && (
+        <InstapaySetupModal
+          onClose={() => setInstapayOpen(false)}
+          onSaved={() => {
+            setInstapayOpen(false)
+            reload()
+          }}
+        />
       )}
     </div>
   )

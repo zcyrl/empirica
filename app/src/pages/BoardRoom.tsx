@@ -47,7 +47,7 @@ import RadialMenu, { type LaunchKind } from '../components/board/RadialMenu'
 import { BoardModel, PAGE_W, SLIDE_H, isDark, pageStyle, uid, type Tab, type Tool } from '../components/board/model'
 import { BoardSocket, type LinkStatus } from '../components/board/socket'
 import { BoardOps } from '../components/board/ops'
-import { NOTES_ACCEPT, PAPER_ACCEPT, planImport } from '../components/board/importers'
+import { MAX_PAGES, NOTES_ACCEPT, PAPER_ACCEPT, planImport } from '../components/board/importers'
 
 interface BoardMeta {
   id: number
@@ -348,7 +348,7 @@ function LiveBoard({
 
   const addPage = () => {
     if (!ops || !currentTab) return
-    if (currentTab.pages.length >= 150) return push('A tab can hold up to 150 pages.', 'err')
+    if (currentTab.pages.length >= MAX_PAGES) return push(`A tab can hold up to ${MAX_PAGES} pages.`, 'err')
     const tab = { ...currentTab, pages: [...currentTab.pages, { w: PAGE_W, h: SLIDE_H }] }
     ops.op({ t: 'tabu', tab })
     requestAnimationFrame(() => canvasRef.current?.scrollToPage(tab.pages.length - 1))

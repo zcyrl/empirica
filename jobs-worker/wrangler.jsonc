@@ -1,0 +1,20 @@
+{
+  "name": "empirica-jobs",
+  "main": "src/index.js",
+  "compatibility_date": "2025-01-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "empirica",
+      "database_id": "d5478f66-4f65-488a-8998-ea7728bafec3"
+    }
+  ],
+  // 06:00 UTC every day. Due dates are shown to people in Africa/Cairo.
+  "triggers": {
+    "crons": ["0 6 * * *"]
+  }
+  // Payment emails are sent only when both are configured on this worker:
+  //   npx wrangler secret put RESEND_API_TOKEN -c jobs-worker/wrangler.jsonc
+  //   npx wrangler secret put EMAIL_FROM -c jobs-worker/wrangler.jsonc
+  // (EMAIL_FROM must be on a Resend-verified domain.)
+}
