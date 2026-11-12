@@ -1,6 +1,31 @@
 # Changelog
 
+## Unreleased — 2026-11-13
+
+### InstaPay course payments, installments and reminders
+
+- Students now pay teachers directly through InstaPay. A teacher saves an encrypted payment link in **Room & Plan**; only a mask is ever returned to the browser. Paid courses cannot be published or sold without it.
+- Added checkout with a unique `EMP-XXXX-XXXX` transaction code per installment, InstaPay redirect, client-compressed screenshot upload (PNG/JPEG/WebP, magic-byte checked, ≤ 1.5 MB) and private proof delivery.
+- Added 1–3 installment plans (14/30/60-day intervals) with the remainder on the first payment; existing plans are snapshotted at enrollment.
+- Added a single course-access rule used by lessons, videos, homework, live sessions and boards: first installment confirmed/waived, and a 14-day grace period before lockout.
+- Added inbox notifications and the bell (sidebar + mobile), polling every 60 seconds and on focus; added payment emails via Resend (skipped gracefully until configured).
+- Added the teacher **Payments** page: to-confirm queue with screenshots, confirm/reject with reason, history with filters/search/totals and formula-safe CSV export, per-student plan view, and waive with reason.
+- Added the student **Payments** section on the dashboard and a locked-course screen with **Pay now**.
+- Added a daily `jobs-worker/` (06:00 UTC) for reminder catch-up and 12-month screenshot purge, plus `npm run jobs:dev` / `jobs:deploy`.
+- Ledger integration: pending on first screenshot, confirmed/rejected/void on teacher action; rejected-and-resubmitted payments create a new ledger attempt.
+- Updated Terms of Service and Privacy Policy for direct-to-teacher payments, installments, the 14-day grace period, disputes, 5-year financial retention and 12-month screenshot deletion; bumped `TERMS_VERSION`.
+- Added `docs/payments.md`, unit tests for the installment split, transaction codes, InstaPay allowlist, access rule and reminder stages.
+- Added the official InstaPay logo at `app/public/img/instapay-logo.png`.
+
 ## Unreleased — 2026-11-12
+
+### Money ledger and admin money dashboard
+
+- Added an append-only money ledger (`ledger_entries`, `ledger_events`) in exact piastres; database triggers block deletes and edits of amounts, parties and dates.
+- Added `functions/api/_ledger.ts` (`recordLedger`, `setLedgerStatus`) for every feature that moves money, and hooks for room plan activation and therapy payments.
+- Added the admin-only **Money** dashboard (`/app/admin/money`): totals, money over time, who-pays-whom flow, top teachers/payers/spending, a searchable transaction list, per-party statements, status changes with history, manual entries, CSV export and an activity log.
+- Money requires a password step-up per session (15 minutes, rate-limited, audited) on top of admin access, and locks after 10 minutes idle.
+- Added `docs/prompts/opencode-instapay-payments.md`, the implementation brief for InstaPay course payments.
 
 ### Board sessions
 

@@ -4,6 +4,7 @@ import MobileNav from './components/MobileNav'
 import Toast from './components/Toast'
 import BanOverlay from './components/BanOverlay'
 import Splash from './components/Splash'
+import TeacherInstapayGate from './components/InstapaySetup'
 import { useAuthStore } from './store/authStore'
 import { useThemeStore } from './store/themeStore'
 import { Suspense, lazy, useEffect, type ReactNode } from 'react'
@@ -14,6 +15,7 @@ import ResetPasswordPage from './pages/ResetPasswordPage'
 import Dashboard from './pages/Dashboard'
 import Courses from './pages/Courses'
 import ManageCourses from './pages/ManageCourses'
+import PayPage from './pages/Pay'
 import StudentLiveSessions from './pages/StudentLiveSessions'
 import Homework from './pages/Homework'
 import History from './pages/History'
@@ -27,6 +29,7 @@ import TeacherOverview from './pages/teacher/Overview'
 import TeacherLessons from './pages/teacher/Lessons'
 import TeacherHomework from './pages/teacher/Homework'
 import TeacherStudents from './pages/teacher/Students'
+import TeacherPayments from './pages/teacher/Payments'
 import TeacherHistory from './pages/teacher/History'
 import Therapy from './pages/Therapy'
 import TherapyOverview from './pages/therapy/Overview'
@@ -40,6 +43,8 @@ const TeacherLiveRoom = lazy(() => import('./components/live/TeacherLiveRoom'))
 const StudentLiveRoom = lazy(() => import('./components/live/StudentLiveRoom'))
 // The writing board (and pdf.js, loaded on demand inside it) is its own chunk too.
 const BoardRoom = lazy(() => import('./pages/BoardRoom'))
+// Admin money dashboard: its own chunk, only loaded by admins.
+const MoneyPage = lazy(() => import('./pages/admin/Money'))
 
 function GuestOnly({ children }: { children: ReactNode }) {
   const status = useAuthStore((s) => s.status)
@@ -98,6 +103,7 @@ function AppLayout() {
     <div className="bg-bg flex h-dvh flex-col md:flex-row">
       <Sidebar />
       <MobileNav />
+      <TeacherInstapayGate />
       <main className="w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 py-4 pb-[calc(6rem+env(safe-area-inset-bottom))] sm:px-6 md:px-8 md:py-7 md:pb-8">
         <Outlet />
       </main>
@@ -131,6 +137,7 @@ export default function App() {
         <Route path="/dashboard" element={<Dashboard />} />
         <Route path="/courses" element={<Courses />} />
         <Route path="/manage-courses" element={<ManageCourses />} />
+        <Route path="/pay/:paymentId" element={<PayPage />} />
         <Route path="/live-sessions" element={<StudentLiveSessions />} />
         <Route path="/homework" element={<Homework />} />
         <Route path="/history" element={<History />} />
@@ -179,6 +186,16 @@ export default function App() {
           element={
             <AdminOnly>
               <UsersPage />
+            </AdminOnly>
+          }
+        />
+        <Route
+          path="/admin/money"
+          element={
+            <AdminOnly>
+              <Suspense fallback={<Splash />}>
+                <MoneyPage />
+              </Suspense>
             </AdminOnly>
           }
         />
@@ -235,6 +252,14 @@ export default function App() {
           element={
             <TeacherOnly>
               <TeacherStudents />
+            </TeacherOnly>
+          }
+        />
+        <Route
+          path="/teacher/payments"
+          element={
+            <TeacherOnly>
+              <TeacherPayments />
             </TeacherOnly>
           }
         />

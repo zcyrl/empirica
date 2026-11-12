@@ -123,7 +123,7 @@ voice controls are hidden (mute still records the student's status).
 
 ### Limits
 
-24 tabs, 150 pages per tab, 60 MB per imported file, 50,000 strokes per board,
+24 tabs, 200 pages per tab, 60 MB per imported file, 50,000 strokes per board,
 40,000 points per stroke.
 
 ## Deploy

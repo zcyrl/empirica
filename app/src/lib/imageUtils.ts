@@ -204,8 +204,7 @@ export async function processCourseBannerImage(file: File): Promise<ProcessedIma
   })
 }
 
-export async function processBannerImage(file: File): Promise<ProcessedImage> {
-  if (!file.type.startsWith('image/')) {
+export async function processBannerImage(file: File): Promise<ProcessedImage> {  if (!file.type.startsWith('image/')) {
     throw new Error('Please select a valid image file (PNG, JPG, WebP, GIF).')
   }
 
@@ -278,6 +277,84 @@ export async function processBannerImage(file: File): Promise<ProcessedImage> {
       reject(new Error('Error reading image file.'))
     }
 
+    reader.readAsDataURL(file)
+  })
+}
+
+export const MAX_PROOF_DIMENSION = 1600
+export const MAX_PROOF_OUTPUT_BYTES = 1_500_000
+
+/**
+ * Payment screenshots are private proof of an InstaPay transfer. Keep them
+ * legible but small: max 1600 px on the long edge and ≤ 1.5 MB after encoding.
+ * Only PNG, JPEG and WebP are accepted — never SVG or HTML.
+ */
+export async function processPaymentProofImage(file: File): Promise<ProcessedImage> {
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+    throw new Error('Upload a PNG, JPEG or WebP screenshot.')
+  }
+  if (file.size > MAX_RAW_FILE_SIZE_BYTES) {
+    throw new Error('Screenshot is too large. Please choose one under 10MB.')
+  }
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = (event) => {
+      const src = event.target?.result as string
+      if (!src) {
+        reject(new Error('Failed to read the screenshot.'))
+        return
+      }
+      const img = new Image()
+      img.onload = () => {
+        const sourceWidth = img.naturalWidth || img.width
+        const sourceHeight = img.naturalHeight || img.height
+        if (!sourceWidth || !sourceHeight) {
+          reject(new Error('Could not read the screenshot dimensions.'))
+          return
+        }
+
+        const baseScale = Math.min(1, MAX_PROOF_DIMENSION / Math.max(sourceWidth, sourceHeight))
+        const scales = [baseScale, baseScale * 0.8, baseScale * 0.65, baseScale * 0.5].filter(
+          (scale) => scale > 0,
+        )
+        const qualities = [0.86, 0.7, 0.55]
+
+        for (const scale of scales) {
+          const width = Math.max(1, Math.round(sourceWidth * scale))
+          const height = Math.max(1, Math.round(sourceHeight * scale))
+          const canvas = document.createElement('canvas')
+          canvas.width = width
+          canvas.height = height
+          const ctx = canvas.getContext('2d')
+          if (!ctx) {
+            reject(new Error('Canvas rendering is not supported on this browser.'))
+            return
+          }
+          ctx.imageSmoothingEnabled = true
+          ctx.imageSmoothingQuality = 'high'
+          ctx.drawImage(img, 0, 0, width, height)
+
+          for (const quality of qualities) {
+            let dataUrl = ''
+            try {
+              dataUrl = canvas.toDataURL('image/webp', quality)
+            } catch {
+              dataUrl = canvas.toDataURL('image/jpeg', quality)
+            }
+            const processedSize = Math.round((dataUrl.length * 3) / 4)
+            if (processedSize <= MAX_PROOF_OUTPUT_BYTES) {
+              resolve({ dataUrl, width, height, originalSize: file.size, processedSize })
+              return
+            }
+          }
+        }
+        reject(new Error('Could not compress the screenshot under 1.5 MB. Try a smaller image.'))
+      }
+      img.onerror = () => reject(new Error('Failed to parse the screenshot. The file may be corrupt.'))
+      img.src = src
+    }
+    reader.onerror = () => reject(new Error('Error reading the screenshot.'))
     reader.readAsDataURL(file)
   })
 }

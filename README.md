@@ -81,6 +81,27 @@ Realtime sync runs on a Cloudflare Durable Object in a separate worker
 (`board-worker/`), which must be deployed before the Pages project. See
 [docs/board-sessions.md](docs/board-sessions.md).
 
+## Money ledger (admin only)
+
+Every money movement — course payments, room plans, therapy sessions, refunds and
+platform expenses — is recorded in one append-only ledger, in exact piastres.
+Admins see it under **Money** (`/app/admin/money`) after re-entering their
+password; the unlock lasts 15 minutes on that session only, and every unlock,
+export and change is audited. Apply `npm run db:migrate:money` before deploying.
+See [docs/money-ledger.md](docs/money-ledger.md).
+
+## Course payments (InstaPay)
+
+Students pay teachers directly through InstaPay. The teacher saves an encrypted
+payment link in **Room & Plan**; each installment gets a unique `EMP-XXXX-XXXX`
+transaction code. The student pays in InstaPay, uploads a screenshot, and the
+teacher confirms or rejects it from **Payments**. Courses can be sold in full or
+in up to 3 installments (14/30/60-day intervals), with inbox/email reminders, a
+14-day grace period, and automatic course lockout after it. Screenshot images
+are purged 12 months after confirmation; payment records are kept for 5 years.
+Apply `npm run db:migrate:payments` and deploy `jobs-worker/` before Pages. See
+[docs/payments.md](docs/payments.md).
+
 ## Student IDs and video watermarks
 
 Every account gets a stable public ID such as `EMP-7K4Q-9M2X-8A3F`. It is
@@ -114,6 +135,7 @@ functions/api/[[route]].ts   Cloudflare Pages API
 functions/api/_student-id.js  Stable student ID algorithm
 functions/api/_board.ts      Board session auth + forwarding to the Durable Object
 board-worker/                Board relay worker (BoardRoom Durable Object)
+jobs-worker/                 Daily scheduled worker (payment reminders, proof purge)
 functions/app/[[path]].ts    SPA fallback
 server/schema.sql            D1 schema
 server/migrations/           One-off schema migrations for existing databases
@@ -122,6 +144,9 @@ docs/live-classroom.md       Live classroom architecture and test plan
 docs/google-meet.md          Therapy Google Meet setup and test plan
 docs/student-ids.md          Student ID and video watermark design
 docs/board-sessions.md       Board sessions: design, deploy and test plan
+docs/money-ledger.md         Money ledger and admin money dashboard
+docs/payments.md             InstaPay course payments, installments and reminders
+docs/prompts/                Implementation prompts for other coding agents
 main-domain/README.md        Domain purchase and launch plan (waiting on purchase)
 scripts/build.mjs            Builds dist/ for Pages
 scripts/backfill-student-codes.mjs  Backfills IDs for existing accounts
@@ -175,6 +200,14 @@ before starting `wrangler pages dev`:
 npm run board:dev
 ```
 
+The scheduled payment worker can be run separately (it only handles reminders
+and screenshot cleanup):
+
+```bash
+npm run jobs:dev
+curl 'http://localhost:8788/__scheduled?cron=0+6+*+*+*'
+```
+
 ## Environment variables
 
 | Name | Required | Purpose |
@@ -195,6 +228,7 @@ npm run board:dev
 | `GOOGLE_REFRESH_TOKEN` | For auto Meet links | Refresh token with the `calendar.events` scope |
 | `GOOGLE_CALENDAR_ID` | No | Calendar for Meet events (default `primary`) |
 | `GOOGLE_MEET_TIMEZONE` | No | IANA timezone (default `Africa/Cairo`) |
+| `PAYMENTS_APP_URL` | No | Public base URL used in payment emails (default `https://empirica.pages.dev`) |
 
 For production, set these as Cloudflare Pages secrets:
 
@@ -282,6 +316,28 @@ npm run db:migrate:admin-audit:local
 npm run db:migrate:admin-audit
 ```
 
+Apply the InstaPay payments migration and deploy the scheduled worker before
+deploying course payments (see [docs/payments.md](docs/payments.md)):
+
+```bash
+npm run db:migrate:payments:local
+npm run db:migrate:payments
+npm run jobs:deploy
+```
+
+`jobs-worker/` sends installment reminders daily and purges screenshots 12
+months after confirmation. Its Resend secrets are optional until the domain is
+verified:
+
+```bash
+npx wrangler secret put RESEND_API_TOKEN -c jobs-worker/wrangler.jsonc
+npx wrangler secret put EMAIL_FROM -c jobs-worker/wrangler.jsonc
+```
+
+The official InstaPay logo is included at
+`app/public/img/instapay-logo.png`; the UI falls back to a text badge if the
+file is missing.
+
 Run the unit tests and the API typecheck:
 
 ```bash
@@ -296,7 +352,8 @@ npm run build
 npx wrangler pages deploy dist --project-name empirica
 ```
 
-`npm run deploy` runs both steps.
+`npm run deploy` runs the board worker, the scheduled jobs worker, the build and
+the Pages deploy.
 
 ## Versioning
 

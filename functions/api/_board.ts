@@ -23,6 +23,7 @@
  */
 
 import type { Env } from './[[route]]'
+import { accessToTeacher } from './_access'
 
 type Json = (data: unknown, status?: number, headers?: Record<string, string>) => Response
 type CheckRate = (env: Env, key: string, limit: number, windowMs: number) => Promise<boolean>
@@ -110,16 +111,6 @@ async function loadBoard(env: Env, id: number) {
     .first<BoardRow>()
 }
 
-async function isEnrolledWithTeacher(env: Env, userId: string, teacherId: number) {
-  const row = await env.DB.prepare(
-    `SELECT 1 AS ok FROM enrollments e JOIN courses c ON c.id = e.course_id
-     WHERE e.user_id = ?1 AND c.teacher_id = ?2 LIMIT 1`,
-  )
-    .bind(userId, teacherId)
-    .first<{ ok: number }>()
-  return !!row
-}
-
 /** Waiting-room status of a student, from the board's Durable Object. */
 async function personStatus(env: Env, id: number, uid: string) {
   const res = await boardStub(env, id).fetch(`https://board/person?u=${encodeURIComponent(uid)}`)
@@ -148,7 +139,7 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
   else if (
     board.room_status === 'active' &&
     user.role === 'student' &&
-    (await isEnrolledWithTeacher(env, user.id, board.teacher_id))
+    (await accessToTeacher(env, user.id, board.teacher_id))
   )
     role = 'viewer'
   if (!role) return json({ error: 'You do not have access to this board.' }, 403)

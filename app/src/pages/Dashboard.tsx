@@ -1,13 +1,33 @@
+import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { CheckCircle2, BookMarked, PlayCircle } from 'lucide-react'
+import { CheckCircle2, BookMarked, PlayCircle, Wallet, Lock } from 'lucide-react'
 import StatCard from '../components/StatCard'
 import { useAuthStore } from '../store/authStore'
 import { useOverview } from '../lib/useOverview'
+import { api } from '../lib/api'
+import { useNow, useTabRefresh } from '../lib/useNow'
+import { daysFromNow, formatCairoDate, statusLabel, statusTone } from '../lib/payments'
+import type { StudentPaymentPlan } from '../lib/types'
 import Splash from '../components/Splash'
 
 export default function Dashboard() {
   const user = useAuthStore((s) => s.user)
   const { data, loading } = useOverview()
+  const now = useNow()
+  const [plans, setPlans] = useState<StudentPaymentPlan[]>([])
+
+  const reloadPayments = useCallback(() => {
+    if (user?.role !== 'student' || user.isAdmin) {
+      setPlans([])
+      return
+    }
+    api<StudentPaymentPlan[]>('/api/me/payments')
+      .then((rows) => setPlans(rows || []))
+      .catch(() => setPlans([]))
+  }, [user])
+
+  useEffect(reloadPayments, [reloadPayments])
+  useTabRefresh(reloadPayments)
 
   if (loading || !data) return <Splash />
   const first = user?.firstName || user?.displayName || user?.email.split('@')[0]
@@ -55,6 +75,97 @@ export default function Dashboard() {
           badge={`Best: ${data.streakDays}d`}
         />
       </div>
+
+      {/* Payments */}
+      {plans.length > 0 && (
+        <div className="mt-9">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <h2 className="text-[22px] font-semibold">Payments</h2>
+            <Link to="/manage-courses" className="font-ui text-[12.5px] text-accent hover:underline">
+              My courses →
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {plans.map((plan) => {
+              const unpaid = plan.payments.filter(
+                (p) => !['confirmed', 'waived', 'refunded'].includes(p.status),
+              )
+              const next = unpaid[0] ?? null
+              const days = next ? daysFromNow(next.dueAt, now) : 0
+              return (
+                <div key={plan.planId} className="rounded-card border border-border bg-surface/80 p-5">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 className="truncate text-[16px] font-semibold">{plan.courseName}</h3>
+                      <p className="font-ui text-[12px] text-muted">
+                        {plan.teacherName} · {plan.installments} installment
+                        {plan.installments === 1 ? '' : 's'} · {plan.totalEgp}
+                      </p>
+                    </div>
+                    <span
+                      className={`font-ui shrink-0 rounded-full border px-2.5 py-0.5 text-[10.5px] font-bold ${
+                        plan.access.allowed
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                          : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {plan.access.locked ? (
+                        <span className="inline-flex items-center gap-1">
+                          <Lock size={10} /> Locked
+                        </span>
+                      ) : plan.access.allowed ? (
+                        'Access open'
+                      ) : (
+                        'Awaiting first confirmation'
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="mt-3 space-y-1.5">
+                    {plan.payments.map((p) => (
+                      <div
+                        key={p.id}
+                        className="font-ui flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-bg/40 px-2.5 py-1.5 text-[11.5px]"
+                      >
+                        <span className="font-semibold">
+                          {p.installmentNo}/{plan.installments}
+                        </span>
+                        <span>{p.amountEgp}</span>
+                        <span className="text-muted">due {formatCairoDate(p.dueAt)}</span>
+                        <span className={`ml-auto rounded-full border px-2 py-0.5 text-[10px] font-bold ${statusTone(p.status)}`}>
+                          {statusLabel(p.status)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-ui text-[11.5px] text-muted">
+                      {next
+                        ? next.status === 'submitted'
+                          ? 'Waiting for your teacher to confirm.'
+                          : days < 0
+                            ? `${Math.abs(days)} day${Math.abs(days) === 1 ? '' : 's'} overdue`
+                            : days === 0
+                              ? 'Due today'
+                              : `Next payment due in ${days} day${days === 1 ? '' : 's'}`
+                        : 'All installments settled — you are up to date.'}
+                    </p>
+                    {next && next.status !== 'submitted' && (
+                      <Link
+                        to={`/pay/${next.id}`}
+                        className="bg-accent hover:bg-accent-hover font-ui inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-semibold text-white dark:text-bg"
+                      >
+                        <Wallet size={13} /> Pay now
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Continue watching */}
       <h2 className="mt-9 mb-3 text-[22px] font-semibold">Continue watching</h2>

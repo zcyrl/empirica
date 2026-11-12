@@ -3,6 +3,12 @@ import { api } from '../lib/api'
 import { useToastStore } from '../store/toastStore'
 import { processCourseBannerImage } from '../lib/imageUtils'
 import {
+  formatEgp,
+  formatEgpMinor,
+  INSTALLMENT_INTERVALS,
+  splitEgpAmounts,
+} from '../lib/payments'
+import {
   CATALOGUE_BOARDS,
   levelsForBoard,
   subjectsFor,
@@ -70,6 +76,8 @@ export default function CourseCreateForm({
       subjectCode: firstSubjectCode(board, level),
       examSession: defaultExamSession(),
       price: '',
+      installments: 1,
+      installmentIntervalDays: 30,
       description: '',
     }
   })
@@ -77,6 +85,16 @@ export default function CourseCreateForm({
   const levels = levelsForBoard(form.board)
   const subjects = subjectsFor(form.board, form.level as LevelTag)
   const selectedSubject = subjects.find((s) => s.code === form.subjectCode) ?? subjects[0] ?? null
+
+  let schedule: number[] = []
+  let scheduleError = ''
+  if (Number(form.price) > 0) {
+    try {
+      schedule = splitEgpAmounts(Number(form.price), form.installments)
+    } catch (err) {
+      scheduleError = err instanceof Error ? err.message : 'The installment split is invalid.'
+    }
+  }
 
   const changeBoard = (board: Board) => {
     const level = firstLevel(board)
@@ -125,6 +143,8 @@ export default function CourseCreateForm({
           level: form.level,
           examSession: form.examSession,
           price: form.price ? Number(form.price) : 0,
+          installments: form.price ? form.installments : 1,
+          installmentIntervalDays: form.installmentIntervalDays,
           description: form.description,
           bannerUrl,
         }),
@@ -306,6 +326,67 @@ export default function CourseCreateForm({
         </label>
       </div>
 
+      {Number(form.price) > 0 && (
+        <div className="border-border bg-bg/60 rounded-lg border p-3">
+          <div className="grid grid-cols-2 gap-2">
+            <label className={label}>
+              Payment plan
+              <select
+                value={form.installments}
+                onChange={(e) => setForm({ ...form, installments: Number(e.target.value) })}
+                className={input}
+              >
+                <option value={1}>Pay in full</option>
+                <option value={2}>2 installments</option>
+                <option value={3}>3 installments</option>
+              </select>
+            </label>
+            <label className={label}>
+              Installment every
+              <select
+                value={form.installmentIntervalDays}
+                onChange={(e) =>
+                  setForm({ ...form, installmentIntervalDays: Number(e.target.value) })
+                }
+                className={input}
+              >
+                {INSTALLMENT_INTERVALS.map((days) => (
+                  <option key={days} value={days}>
+                    {days} days
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {scheduleError ? (
+            <p className="font-ui mt-2 text-[11.5px] font-medium text-red-600 dark:text-red-400">
+              {scheduleError}
+            </p>
+          ) : schedule.length > 0 ? (
+            <div className="font-ui mt-2 space-y-1 text-[11.5px] text-muted">
+              <p className="text-text font-semibold">
+                {formatEgp(Number(form.price))}
+                {form.installments > 1
+                  ? ` · or ${form.installments} × ${formatEgpMinor(schedule[0])}`
+                  : ' · paid in full'}
+              </p>
+              {form.installments > 1 &&
+                schedule.map((minor, index) => (
+                  <p key={index}>
+                    Installment {index + 1}: <strong className="text-text">{formatEgpMinor(minor)}</strong>{' '}
+                    · {index === 0 ? 'due when the student enrolls' : `due ${form.installmentIntervalDays} days after the previous one`}
+                  </p>
+                ))}
+              {form.installments > 1 && (
+                <p className="text-muted/80">
+                  A 14-day grace period applies after each due date. Reminders go out automatically.
+                </p>
+              )}
+            </div>
+          ) : null}
+        </div>
+      )}
+
       <label className={label}>
         Description
         <textarea
@@ -318,7 +399,7 @@ export default function CourseCreateForm({
 
       <button
         type="submit"
-        disabled={busy || uploadingBanner || !selectedSubject || (adminMode && !teacherId)}
+        disabled={busy || uploadingBanner || !selectedSubject || (adminMode && !teacherId) || Boolean(scheduleError)}
         className="bg-accent hover:bg-accent-hover font-ui w-full rounded-lg py-2 text-[12.5px] font-semibold text-white disabled:opacity-60 dark:text-bg"
       >
         {busy ? 'Creating…' : 'Create course'}

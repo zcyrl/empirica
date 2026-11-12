@@ -13,7 +13,7 @@ export const NOTES_ACCEPT =
 export const PAPER_ACCEPT = '.pdf,application/pdf'
 
 export const MAX_FILE_BYTES = 60 * 1024 * 1024
-export const MAX_PAGES = 150
+export const MAX_PAGES = 200
 const RENDER_PX = 1800 // page width in pixels: crisp at ~2x zoom on a laptop
 const MAX_ASSET = 1_900_000
 
