@@ -121,9 +121,9 @@ function LockScreen({ onUnlocked }: { onUnlocked: (expiresAt: number) => void })
         <span className="bg-accent/12 text-accent mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl">
           <ShieldCheck size={24} />
         </span>
-        <h1 className="text-[24px] font-semibold">Money is protected</h1>
+        <h1 className="text-[24px] font-semibold">Cashflow is protected</h1>
         <p className="font-ui text-muted mt-1.5 text-[13px]">
-          Confirm your password to view money on this device for 15 minutes. Every unlock is recorded.
+          Confirm your password to view cashflow on this device for 15 minutes. Every unlock is recorded.
         </p>
         <input
           type="password"
@@ -142,7 +142,7 @@ function LockScreen({ onUnlocked }: { onUnlocked: (expiresAt: number) => void })
           disabled={busy || !password}
           className="font-ui bg-accent hover:bg-accent-hover dark:text-bg mt-3 inline-flex w-full items-center justify-center gap-2 rounded-lg py-2.5 text-[13px] font-semibold text-white disabled:opacity-60"
         >
-          <Lock size={15} /> {busy ? 'Checking…' : 'Unlock money'}
+          <Lock size={15} /> {busy ? 'Checking…' : 'Unlock cashflow'}
         </button>
       </form>
     </div>
@@ -264,7 +264,7 @@ function Dashboard({ expiresAt, onLock, onLocked }: { expiresAt: number; onLock:
       {/* Header */}
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-[36px] leading-tight font-semibold">Money</h1>
+          <h1 className="text-[36px] leading-tight font-semibold">Cashflow</h1>
           <p className="font-ui text-muted mt-1 text-[13.5px]">
             Every pound recorded on Empirica — who paid, who received, and where it stands. Visible to admins only.
           </p>
@@ -272,7 +272,7 @@ function Dashboard({ expiresAt, onLock, onLocked }: { expiresAt: number; onLock:
         <div className="flex flex-wrap items-center gap-2">
           <span
             className="font-ui border-border text-muted inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-[12px] tabular-nums"
-            title="Money locks automatically when this runs out or after 10 minutes without activity"
+            title="Cashflow locks automatically when this runs out or after 10 minutes without activity"
           >
             <Timer size={14} /> Locks in {mm}:{ss}
           </span>
@@ -559,7 +559,7 @@ function Dashboard({ expiresAt, onLock, onLocked }: { expiresAt: number; onLock:
             <RefreshCw size={14} className={syncing ? 'animate-spin' : ''} /> {syncing ? 'Importing…' : 'Import now'}
           </button>
         </Card>
-        <Card title="Money activity log" sub="Unlocks, exports, records and status changes by admins.">
+        <Card title="Cashflow activity log" sub="Unlocks, exports, records and status changes by admins.">
           {audit === null ? (
             <button
               type="button"
