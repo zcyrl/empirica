@@ -177,7 +177,8 @@ CREATE TABLE IF NOT EXISTS teacher_sessions (
   started_at   INTEGER,
   ended_at     INTEGER,
   meet_url_enc TEXT,
-  created_at   INTEGER NOT NULL
+  created_at   INTEGER NOT NULL,
+  kind         TEXT NOT NULL DEFAULT 'live'  -- live (LiveKit class) | board (writing board)
 );
 CREATE INDEX IF NOT EXISTS idx_teacher_sessions ON teacher_sessions(teacher_id);
 

@@ -38,6 +38,8 @@ import LessonPlayer from './pages/LessonPlayer'
 // LiveKit is heavy; keep it out of the main bundle until someone opens a class.
 const TeacherLiveRoom = lazy(() => import('./components/live/TeacherLiveRoom'))
 const StudentLiveRoom = lazy(() => import('./components/live/StudentLiveRoom'))
+// The writing board (and pdf.js, loaded on demand inside it) is its own chunk too.
+const BoardRoom = lazy(() => import('./pages/BoardRoom'))
 
 function GuestOnly({ children }: { children: ReactNode }) {
   const status = useAuthStore((s) => s.status)
@@ -268,6 +270,16 @@ export default function App() {
                 <StudentLiveRoom />
               </Suspense>
             </StudentOnly>
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/board/:id"
+        element={
+          <RequireAuth>
+            <Suspense fallback={<Splash />}>
+              <BoardRoom />
+            </Suspense>
           </RequireAuth>
         }
       />

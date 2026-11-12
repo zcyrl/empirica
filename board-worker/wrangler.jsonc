@@ -1,0 +1,15 @@
+{
+  // Realtime relay for Empirica board sessions (one Durable Object per session).
+  // Deploy this worker BEFORE the Pages project, which binds to it:
+  //   npx wrangler deploy -c board-worker/wrangler.jsonc
+  "name": "empirica-board",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-01-01",
+  // No public route: only the Pages API reaches BoardRoom, via its binding.
+  "workers_dev": false,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [{ "name": "BOARD", "class_name": "BoardRoom" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BoardRoom"] }]
+}

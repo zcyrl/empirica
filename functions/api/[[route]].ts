@@ -14,6 +14,7 @@ import { HttpError, MAX_JSON_BYTES, readJson as readJsonBody, textField } from '
 import { checkRate, clientIp } from './_rate-limit.js'
 import { studentCodeForId } from './_student-id.js'
 import { verifyTurnstile } from './_turnstile.js'
+import { boardStub, handleBoardRoute, isBoardAssetUpload } from './_board'
 
 export interface Env {
   DB: D1Database
@@ -42,6 +43,8 @@ export interface Env {
   GOOGLE_REFRESH_TOKEN?: string
   GOOGLE_CALENDAR_ID?: string
   GOOGLE_MEET_TIMEZONE?: string
+  /* Board relay Durable Object (board-worker/, bound by script_name) */
+  BOARD?: DurableObjectNamespace
 }
 
 /* ── Room plans (prices are placeholders until running costs are known) ── */
@@ -2608,8 +2611,9 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     }
 
     // Shared flood guard for every mutating endpoint. Per-action limits below
-    // are stricter for expensive or spam-prone operations.
-    if (!(await checkRate(env, `write:ip:${clientIp(request)}`, 120, 60 * 1000))) {
+    // are stricter for expensive or spam-prone operations. Board page images
+    // (one per PDF page) have their own, larger budget after authentication.
+    if (!isBoardAssetUpload(path, method) && !(await checkRate(env, `write:ip:${clientIp(request)}`, 120, 60 * 1000))) {
       return json({ error: 'Too many requests from this connection. Please slow down.' }, 429)
     }
   }
@@ -3480,10 +3484,34 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   const user = await userFromRequest(env, request)
   if (!user) return json({ error: 'Unauthorized' }, 401)
   if (user.banned === 1) return bannedResponse(env, user)
-  if (mutating && !(await checkRate(env, `write:user:${user.id}`, 90, 60 * 1000))) {
+  if (
+    mutating &&
+    !isBoardAssetUpload(path, method) &&
+    !(await checkRate(env, `write:user:${user.id}`, 90, 60 * 1000))
+  ) {
     return json({ error: 'You are sending requests too quickly. Please slow down.' }, 429)
   }
   const teacher = user.role === 'teacher' || user.is_admin === 1
+
+  /* ---------- board sessions (realtime teacher writing board) ---------- */
+  if (path.startsWith('/api/boards/')) {
+    const lk = liveKitConfig(env)
+    return handleBoardRoute({
+      request,
+      env,
+      path,
+      method,
+      user,
+      json,
+      checkRate,
+      sameOrigin,
+      livekit: {
+        wsUrl: lk ? lk.wsUrl : null,
+        sign: (identity, grant, opts) => signLiveKitJwt(env, identity, grant, opts),
+        roomApi: (m, body, grant) => livekitRoomApi(env, m, body, grant),
+      },
+    })
+  }
 
   /* ---------- live classroom (LiveKit) ---------- */
   /** Teacher-only diagnostic. Never returns the URL path, key, or secret. */
@@ -4319,7 +4347,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     const now = Date.now()
     const { results } = await env.DB.prepare(
       `SELECT DISTINCT ts.id, ts.title, ts.starts_at, ts.ends_at, ts.started_at, ts.ended_at,
-              ts.meet_url_enc, t.id AS teacher_id, t.name AS teacher_name
+              ts.meet_url_enc, ts.kind, t.id AS teacher_id, t.name AS teacher_name
        FROM teacher_sessions ts
        JOIN teachers t ON t.id = ts.teacher_id
        JOIN courses c ON c.teacher_id = t.id
@@ -4339,6 +4367,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         started_at: number | null
         ended_at: number | null
         meet_url_enc: string | null
+        kind: string | null
         teacher_id: number
         teacher_name: string
       }>()
@@ -4358,6 +4387,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         teacherId: r.teacher_id,
         teacherName: r.teacher_name,
         roomName: liveRoomName(r.teacher_id),
+        kind: r.kind === 'board' ? 'board' : 'live',
       })
     }
     return json(out)
@@ -4896,7 +4926,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     /* ---------- teacher live sessions (counted against the plan) ---------- */
     if (path === '/api/teacher/sessions' && method === 'GET') {
       const { results } = await env.DB.prepare(
-        'SELECT id, title, starts_at, ends_at, started_at, ended_at, created_at FROM teacher_sessions WHERE teacher_id = ?1 ORDER BY starts_at DESC LIMIT 100',
+        'SELECT id, title, starts_at, ends_at, started_at, ended_at, created_at, kind FROM teacher_sessions WHERE teacher_id = ?1 ORDER BY starts_at DESC LIMIT 100',
       )
         .bind(room.id)
         .all<{
@@ -4907,6 +4937,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           started_at: number | null
           ended_at: number | null
           created_at: number
+          kind: string | null
         }>()
       return json(
         (results || []).map((r) => ({
@@ -4917,6 +4948,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           startedAt: r.started_at,
           endedAt: r.ended_at,
           createdAt: r.created_at,
+          kind: r.kind === 'board' ? 'board' : 'live',
         })),
       )
     }
@@ -4927,10 +4959,20 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           { error: 'Your room is not authorized yet. Choose a plan before starting a live session.', unauthorized: true },
           403,
         )
-      const body = await readJson<{ title?: string; startsAt?: number; endsAt?: number; meetUrl?: string }>(request)
-      const title = clean(body.title, 160)
-      const startsAt = Number(body.startsAt)
-      const endsAt = Number(body.endsAt)
+      const body = await readJson<{
+        title?: string
+        startsAt?: number
+        endsAt?: number
+        meetUrl?: string
+        kind?: string
+        now?: boolean
+      }>(request)
+      const kind = body.kind === 'board' ? 'board' : 'live'
+      // "Start board now": a board session that begins immediately.
+      const instant = kind === 'board' && body.now === true
+      const title = clean(body.title, 160) || (instant ? 'Board session' : '')
+      const startsAt = instant ? Date.now() : Number(body.startsAt)
+      const endsAt = instant ? startsAt + 2 * 3600000 : Number(body.endsAt)
       if (!title || !startsAt || !endsAt || endsAt <= startsAt)
         return json({ error: 'Title, start and end time are required.' }, 400)
       if (!state.unlimited && state.plan.maxOnlineSessions !== null && state.plan.usage.sessions >= state.plan.maxOnlineSessions)
@@ -4938,13 +4980,13 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           { error: `Your plan allows ${state.plan.maxOnlineSessions} live sessions. Upgrade or ask the admin for a limit increase.` },
           403,
         )
-      const meetEnc = body.meetUrl ? await encryptAtRest(env, clean(body.meetUrl, 500)) : null
-      await env.DB.prepare(
-        'INSERT INTO teacher_sessions (teacher_id, title, starts_at, ends_at, meet_url_enc, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)',
+      const meetEnc = body.meetUrl && kind === 'live' ? await encryptAtRest(env, clean(body.meetUrl, 500)) : null
+      const created = await env.DB.prepare(
+        'INSERT INTO teacher_sessions (teacher_id, title, starts_at, ends_at, meet_url_enc, created_at, kind, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)',
       )
-        .bind(room.id, title, startsAt, endsAt, meetEnc, Date.now())
+        .bind(room.id, title, startsAt, endsAt, meetEnc, Date.now(), kind, instant ? startsAt : null)
         .run()
-      return json({ ok: true })
+      return json({ ok: true, id: created.meta.last_row_id, kind })
     }
 
     const teacherSessionAction = path.match(/^\/api\/teacher\/sessions\/(\d+)\/(start|end)$/)
@@ -4970,6 +5012,10 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
               .bind(now, sessionId, room.id)
               .run()
       if (!res.meta.changes) return json({ error: 'Session not found.' }, 404)
+      if (action === 'end' && env.BOARD) {
+        const row = await env.DB.prepare('SELECT kind FROM teacher_sessions WHERE id = ?1').bind(sessionId).first<{ kind: string }>()
+        if (row?.kind === 'board') await boardStub(env, sessionId).fetch('https://board/end', { method: 'POST' })
+      }
       return json({
         ok: true,
         startedAt: action === 'start' ? now : null,
@@ -4979,9 +5025,17 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
 
     const teacherSessionDelete = path.match(/^\/api\/teacher\/sessions\/(\d+)$/)
     if (teacherSessionDelete && method === 'DELETE') {
+      const sessionId = Number(teacherSessionDelete[1])
+      const row = await env.DB.prepare('SELECT kind FROM teacher_sessions WHERE id = ?1 AND teacher_id = ?2')
+        .bind(sessionId, room.id)
+        .first<{ kind: string }>()
       await env.DB.prepare('DELETE FROM teacher_sessions WHERE id = ?1 AND teacher_id = ?2')
-        .bind(Number(teacherSessionDelete[1]), room.id)
+        .bind(sessionId, room.id)
         .run()
+      // Deleting a board session also deletes its strokes and page images.
+      if (row?.kind === 'board' && env.BOARD) {
+        await boardStub(env, sessionId).fetch('https://board/wipe', { method: 'POST' })
+      }
       return json({ ok: true })
     }
 

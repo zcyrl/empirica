@@ -5,7 +5,11 @@
   "type": "module",
   "scripts": {
     "build": "npm run build --prefix app && node scripts/build.mjs",
-    "deploy": "npm run build && npx wrangler pages deploy dist --project-name empirica",
+    "deploy": "npm run board:deploy && npm run build && npx wrangler pages deploy dist --project-name empirica",
+    "board:dev": "npx wrangler dev -c board-worker/wrangler.jsonc --port 8790",
+    "board:deploy": "npx wrangler deploy -c board-worker/wrangler.jsonc",
+    "db:migrate:boards": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-12-board-sessions.sql",
+    "db:migrate:boards:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-11-12-board-sessions.sql",
     "db:migrate": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-01-security-hardening.sql",
     "db:migrate:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-11-01-security-hardening.sql",
     "db:migrate:terms": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-08-terms-consent.sql",
@@ -19,7 +23,7 @@
     "db:cleanup-anonymous": "npx wrangler d1 execute empirica --remote --file=server/maintenance/cleanup-anonymous.sql",
     "db:cleanup-anonymous:local": "npx wrangler d1 execute empirica --local --file=server/maintenance/cleanup-anonymous.sql",
     "test": "node --test functions/api/*.test.mjs",
-    "typecheck:api": "npx wrangler types worker-configuration.d.ts && app/node_modules/.bin/tsc -p functions/tsconfig.json",
+    "typecheck:api": "npx wrangler types worker-configuration.d.ts && app/node_modules/.bin/tsc -p functions/tsconfig.json && app/node_modules/.bin/tsc -p board-worker/tsconfig.json",
     "livekit:install": "npm install --prefix server/livekit-express",
     "livekit:api": "npm run dev --prefix server/livekit-express"
   }
