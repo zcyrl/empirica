@@ -78,7 +78,7 @@ export default function NotificationBell({ mobile = false }: { mobile?: boolean 
             'animate-fade-up z-[80] overflow-hidden rounded-2xl border border-border bg-surface shadow-2xl',
             mobile
               ? 'fixed inset-x-2 bottom-[calc(4.4rem+env(safe-area-inset-bottom))] w-auto'
-              : 'absolute right-0 top-full mt-2 w-80',
+              : 'absolute left-0 top-full mt-2 w-80',
           )}
         >
           <div className="flex items-center justify-between border-b border-border/70 px-3.5 py-2.5">
