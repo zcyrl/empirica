@@ -12,6 +12,8 @@
     "jobs:deploy": "npx wrangler deploy -c jobs-worker/wrangler.jsonc",
     "db:migrate:payments": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-13-instapay-payments.sql",
     "db:migrate:payments:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-11-13-instapay-payments.sql",
+    "db:migrate:installment-splits": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-13-custom-installments.sql",
+    "db:migrate:installment-splits:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-11-13-custom-installments.sql",
     "db:migrate:boards": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-12-board-sessions.sql",
     "db:migrate:boards:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-11-12-board-sessions.sql",
     "db:migrate:money": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-12-money-ledger.sql",

@@ -96,7 +96,8 @@ Students pay teachers directly through InstaPay. The teacher saves an encrypted
 payment link in **Room & Plan**; each installment gets a unique `EMP-XXXX-XXXX`
 transaction code. The student pays in InstaPay, uploads a screenshot, and the
 teacher confirms or rejects it from **Payments**. Courses can be sold in full or
-in up to 3 installments (14/30/60-day intervals), with inbox/email reminders, a
+in up to 3 installments (14/30/60-day intervals), split equally or into custom
+amounts chosen by the teacher (validated to add up to the price), with inbox/email reminders, a
 14-day grace period, and automatic course lockout after it. Screenshot images
 are purged 12 months after confirmation; payment records are kept for 5 years.
 Apply `npm run db:migrate:payments` and deploy `jobs-worker/` before Pages. See

@@ -54,6 +54,55 @@ export function splitInstallments(totalMinor, count) {
   return parts
 }
 
+/**
+ * Validate a teacher-defined schedule (integer piastres). For one payment the
+ * only valid amount is the full price. For 2–3 payments every amount must be
+ * a whole EGP value of at least 1 EGP and the sum must equal the course price
+ * exactly — this is the server-side authority for the custom-split UI.
+ */
+export function validateInstallmentAmounts(amounts, totalMinor, count) {
+  if (!Number.isSafeInteger(totalMinor) || totalMinor <= 0 || totalMinor % 100 !== 0) {
+    return { ok: false, error: 'The course price must be a positive whole number of EGP.' }
+  }
+  if (!Number.isSafeInteger(count) || count < 1 || count > MAX_INSTALLMENTS) {
+    return { ok: false, error: `Installments must be between 1 and ${MAX_INSTALLMENTS}.` }
+  }
+  if (count === 1) {
+    if (amounts == null) return { ok: true, amounts: [totalMinor] }
+    if (!Array.isArray(amounts) || amounts.length !== 1) {
+      return { ok: false, error: 'A single payment must contain exactly one amount.' }
+    }
+    if (amounts[0] !== totalMinor) {
+      return {
+        ok: false,
+        error: 'A single payment must equal the full course price.',
+      }
+    }
+    return { ok: true, amounts: [totalMinor] }
+  }
+
+  if (!Array.isArray(amounts) || amounts.length !== count) {
+    return { ok: false, error: `Enter exactly ${count} installment amounts.` }
+  }
+  let sum = 0
+  for (const amount of amounts) {
+    if (!Number.isSafeInteger(amount) || amount < 100 || amount % 100 !== 0) {
+      return {
+        ok: false,
+        error: 'Each installment must be a whole number of EGP, at least 1 EGP.',
+      }
+    }
+    sum += amount
+  }
+  if (sum !== totalMinor) {
+    return {
+      ok: false,
+      error: `The installments add up to ${sum / 100} EGP, but the course price is ${totalMinor / 100} EGP.`,
+    }
+  }
+  return { ok: true, amounts: [...amounts] }
+}
+
 /** A random `EMP-XXXX-XXXX` code (Crockford Base32, 40 bits of entropy). */
 export function generatePaymentCode(randomBytes) {
   const bytes = randomBytes || crypto.getRandomValues(new Uint8Array(8))

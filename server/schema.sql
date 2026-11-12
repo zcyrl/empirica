@@ -124,6 +124,7 @@ CREATE TABLE IF NOT EXISTS courses (
   banner_url   TEXT,               -- uploaded course cover image (data URL)
   installments INTEGER NOT NULL DEFAULT 1,          -- 1, 2 or 3 payments
   installment_interval_days INTEGER NOT NULL DEFAULT 30, -- 14, 30 or 60 days
+  installment_amounts_minor TEXT,   -- JSON array of piastres; NULL = equal split
   created_at   INTEGER NOT NULL
 );
 

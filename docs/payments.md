@@ -87,7 +87,7 @@ Stages are sent once per installment by `payment_reminders` primary key:
 | Table | Purpose |
 | --- | --- |
 | `teachers.instapay_link_enc`, `instapay_updated_at` | Encrypted teacher payment link |
-| `courses.installments`, `installment_interval_days` | 1–3 payments, 14/30/60 days |
+| `courses.installments`, `installment_interval_days`, `installment_amounts_minor` | 1–3 payments; equal/custom amounts; 14/30/60 days |
 | `course_payment_plans` | Price/installment snapshot per enrollment |
 | `course_payments` | One row per installment, unique transaction code, status |
 | `payment_proofs` | Private screenshot data URL + MIME/size |
@@ -98,9 +98,13 @@ Payment statuses: `awaiting_payment`, `submitted`, `confirmed`, `rejected`,
 `refunded`, `waived`. Financial rows deliberately have **no cascade** on user,
 enrollment or course deletion; they are kept for accounting.
 
-All amounts are integer piastres (`*_minor`). `splitInstallments()` splits the
-price into whole-EGP parts and puts the remainder on the first payment
-(12,000 / 3 → 4,000 each; 10,000 / 3 → 3,334 / 3,333 / 3,333).
+All amounts are integer piastres (`*_minor`). The teacher chooses either an
+equal split or a custom schedule. Custom amounts must be whole EGP, at least
+1 EGP each, and **add up exactly to the course price** — validated in the
+teacher form and again on the server. The split is stored on the course as a
+JSON array (`courses.installment_amounts_minor`) and snapshotted into
+`course_payments` at enrollment. `splitInstallments()` remains the equal-split
+fallback (12,000 / 3 → 4,000 each; 10,000 / 3 → 3,334 / 3,333 / 3,333).
 
 ## Ledger integration
 
@@ -141,8 +145,10 @@ ledger call fails, the payment action fails loudly (except reminders/email).
 
 ```bash
 # 1. Schema
-npm run db:migrate:payments:local     # local
-npm run db:migrate:payments           # remote
+npm run db:migrate:payments:local
+npm run db:migrate:installment-splits:local
+npm run db:migrate:payments
+npm run db:migrate:installment-splits
 
 # 2. Scheduled worker (must exist before the Pages deploy so cron reminders work)
 npm run jobs:deploy
