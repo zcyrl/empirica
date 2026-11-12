@@ -322,7 +322,9 @@ deploying course payments (see [docs/payments.md](docs/payments.md)):
 
 ```bash
 npm run db:migrate:payments:local
+npm run db:migrate:installment-splits:local
 npm run db:migrate:payments
+npm run db:migrate:installment-splits
 npm run jobs:deploy
 ```
 
