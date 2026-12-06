@@ -102,7 +102,7 @@ function TherapistOnly({ children }: { children: ReactNode }) {
 
 function AppLayout() {
   return (
-    <div className="bg-bg flex h-dvh flex-col md:flex-row">
+    <div className="bg-bg flex h-dvh flex-col overflow-x-hidden md:flex-row">
       <Sidebar />
       <MobileNav />
       <TeacherInstapayGate />

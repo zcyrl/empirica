@@ -80,7 +80,7 @@ interface ContextMenuPos {
 
 const CONTEXT_MENU_WIDTH = 248
 const CONTEXT_MENU_HEIGHT = 176
-const PEEK_CLOSE_DELAY_MS = 190
+const PEEK_CLOSE_DELAY_MS = 220
 
 export default function Sidebar() {
   const user = useAuthStore((s) => s.user)
@@ -97,7 +97,7 @@ export default function Sidebar() {
 
   const themeMenuRef = useRef<HTMLDivElement>(null)
   const contextMenuRef = useRef<HTMLDivElement>(null)
-  const asideRef = useRef<HTMLElement>(null)
+  const railRef = useRef<HTMLDivElement>(null)
   const closeTimerRef = useRef<number | null>(null)
 
   const navigate = useNavigate()
@@ -166,7 +166,7 @@ export default function Sidebar() {
       const target = e.target as Node
       const insideTheme = themeMenuRef.current?.contains(target) ?? false
       const insideContext = contextMenuRef.current?.contains(target) ?? false
-      const insideAside = asideRef.current?.contains(target) ?? false
+      const insideRail = railRef.current?.contains(target) ?? false
 
       if (!insideTheme) {
         setThemeMenuOpen(false)
@@ -174,7 +174,7 @@ export default function Sidebar() {
       if (!insideContext) {
         setContextMenu(null)
       }
-      if (compact && !insideAside && !insideContext && !insideTheme) {
+      if (compact && !insideRail && !insideContext && !insideTheme) {
         clearCloseTimer()
         setPeekOpen(false)
       }
@@ -232,148 +232,135 @@ export default function Sidebar() {
   const initials = (name.slice(0, 1) || 'E').toUpperCase()
 
   const isVisible = !compact || peekOpen || Boolean(contextMenu)
+  const isCollapsed = compact && !isVisible
 
   return (
     <>
-      {/* Animated layout spacer so main content smoothly shifts when toggling Compact Mode */}
-      <div
-        aria-hidden="true"
-        className={cn(
-          'zen-sidebar-ease hidden shrink-0 transition-[width] duration-350 md:block',
-          compact ? 'w-0' : 'w-[268px]',
-        )}
-      />
-
-      {/* Left-edge hover trigger & subtle Zen pill indicator when Compact Mode is active */}
-      {compact && !isVisible && (
+      {/* Left-edge hover trigger & subtle Zen pill indicator when Compact Mode is collapsed */}
+      {isCollapsed && (
         <div
           onMouseEnter={openPeek}
           onClick={openPeek}
           onContextMenu={handleContextMenu}
           aria-label="Reveal sidebar"
           title="Hover to reveal sidebar · Right-click for options"
-          className="group fixed inset-y-0 left-0 z-40 hidden w-4 cursor-pointer md:flex md:items-center"
+          className="group fixed inset-y-0 left-0 z-50 hidden w-4 cursor-pointer md:flex md:items-center"
         >
-          <div className="zen-sidebar-ease ml-1 h-16 w-[3px] rounded-full bg-border/80 transition-all duration-200 group-hover:h-24 group-hover:w-1 group-hover:bg-accent/85 group-hover:shadow-[0_0_12px_var(--color-accent)]" />
+          <div className="zen-edge-pill ml-1 h-16 w-[3px] rounded-full bg-border/80 group-hover:h-24 group-hover:w-1 group-hover:bg-accent/85 group-hover:shadow-[0_0_12px_var(--color-accent)]" />
         </div>
       )}
 
-      {/* Floating Sidebar Panel */}
-      <aside
-        ref={asideRef}
-        onContextMenu={handleContextMenu}
+      {/* Synchronized Flex Rail: animates width 1:1 with the floating panel so main content adjusts smoothly with zero overlap */}
+      <div
+        ref={railRef}
+        data-collapsed={isCollapsed ? 'true' : 'false'}
         onMouseEnter={() => {
-          if (compact) clearCloseTimer()
+          if (compact && isVisible) clearCloseTimer()
         }}
         onMouseLeave={() => {
-          if (compact && !contextMenu && !themeMenuOpen) {
+          if (compact && isVisible && !contextMenu && !themeMenuOpen) {
             scheduleClosePeek()
           }
         }}
-        aria-hidden={compact && !isVisible}
-        className={cn(
-          'zen-sidebar-ease fixed top-3 bottom-3 left-3 z-50 hidden w-[252px] flex-col rounded-2xl border backdrop-blur-xl transition-[transform,opacity,box-shadow,background-color,border-color] duration-350 will-change-transform md:flex',
-          !compact &&
-            'translate-x-0 scale-100 opacity-100 pointer-events-auto border-border/80 bg-surface/95 shadow-[0_12px_36px_-14px_rgba(0,0,0,0.42),0_0_0_1px_rgba(255,255,255,0.03)_inset]',
-          compact &&
-            isVisible &&
-            'translate-x-0 scale-100 opacity-100 pointer-events-auto border-border bg-surface/92 backdrop-blur-2xl shadow-[0_24px_60px_-14px_rgba(0,0,0,0.68),0_0_0_1px_rgba(255,255,255,0.05)_inset]',
-          compact &&
-            !isVisible &&
-            '-translate-x-[calc(100%+24px)] scale-[0.975] opacity-0 pointer-events-none border-border/70 bg-surface/92 shadow-none',
-        )}
+        className="zen-sidebar-rail relative z-40 hidden h-full shrink-0 md:block"
       >
-        {/* Top Header Row with Logo, Notifications, Theme Switcher & Pin (when peeking) */}
-        <div className="flex items-center justify-between border-b border-border/50 px-4 pt-4 pb-3.5">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className="shrink-0 transition-transform duration-200 hover:scale-105">
-              {inTherapyArea ? (
-                <TherapyLogo size={38} />
-              ) : user?.teacherPlan && (user.role === 'teacher' || (inTeacherArea && teacher)) ? (
-                <PlanIcon tier={user.teacherPlan} size={38} />
-              ) : (
-                <Logo size={38} />
-              )}
-            </div>
-            <div className="min-w-0">
-              <h1 className="truncate text-[15px] leading-tight font-semibold">Empirica</h1>
-              <p className="font-ui truncate text-[10.5px] font-medium text-muted">
-                {inTeacherArea
-                  ? 'Teacher Portal'
-                  : inTherapyArea
-                    ? 'Therapy Portal'
-                    : 'Your partner in IGCSE success'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-0.5">
-            {compact && (
-              <button
-                type="button"
-                onClick={handleToggleCompact}
-                className="rounded-lg p-1.5 text-muted transition-colors hover:bg-accent-soft hover:text-accent cursor-pointer"
-                title="Pin sidebar (Exit Compact Mode)"
-                aria-label="Pin sidebar"
-              >
-                <Pin size={15} />
-              </button>
-            )}
-            <NotificationBell />
-            <div className="relative" ref={themeMenuRef}>
-              <button
-                type="button"
-                onClick={() => setThemeMenuOpen(!themeMenuOpen)}
-                className={cn(
-                  'rounded-lg p-1.5 text-muted transition-colors hover:bg-accent-soft hover:text-accent cursor-pointer',
-                  themeMenuOpen && 'bg-accent-soft text-accent',
+        {/* Floating Sidebar Panel anchored to the rail's right edge */}
+        <aside
+          onContextMenu={handleContextMenu}
+          aria-hidden={isCollapsed}
+          className="zen-sidebar-card absolute top-3 right-0 bottom-3 flex w-[260px] flex-col rounded-2xl border border-border/80 bg-surface shadow-[0_12px_32px_-14px_rgba(0,0,0,0.45),0_0_0_1px_rgba(255,255,255,0.03)_inset]"
+        >
+          {/* Top Header Row with Logo, Notifications, Theme Switcher & Pin (when peeking) */}
+          <div className="flex items-center justify-between gap-2 border-b border-border/50 px-4 pt-4 pb-3.5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="shrink-0 transition-transform duration-200 hover:scale-105">
+                {inTherapyArea ? (
+                  <TherapyLogo size={36} />
+                ) : user?.teacherPlan && (user.role === 'teacher' || (inTeacherArea && teacher)) ? (
+                  <PlanIcon tier={user.teacherPlan} size={36} />
+                ) : (
+                  <Logo size={36} />
                 )}
-                title="Switch theme"
-                aria-label="Switch theme"
-                aria-expanded={themeMenuOpen}
-              >
-                <Sun size={17} />
-              </button>
+              </div>
+              <div className="min-w-0">
+                <h1 className="truncate text-[15px] leading-tight font-semibold">Empirica</h1>
+                <p className="font-ui text-[10.5px] leading-snug font-medium text-muted">
+                  {inTeacherArea
+                    ? 'Teacher Portal'
+                    : inTherapyArea
+                      ? 'Therapy Portal'
+                      : 'IGCSE success partner'}
+                </p>
+              </div>
+            </div>
 
-              {themeMenuOpen && (
-                <div
-                  className="animate-context-menu absolute right-0 top-full z-[60] mt-2 w-48 rounded-2xl border border-border p-2 shadow-2xl backdrop-blur-xl"
-                  style={{ backgroundColor: 'var(--color-surface-2)' }}
+            <div className="flex shrink-0 items-center gap-0.5">
+              {compact && (
+                <button
+                  type="button"
+                  onClick={handleToggleCompact}
+                  className="rounded-lg p-1.5 text-muted transition-colors hover:bg-accent-soft hover:text-accent cursor-pointer"
+                  title="Pin sidebar (Exit Compact Mode)"
+                  aria-label="Pin sidebar"
                 >
-                  {THEME_OPTIONS.map((t) => {
-                    const isActive = resolvedTheme === t.id
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => {
-                          setTheme(t.id)
-                          setThemeMenuOpen(false)
-                        }}
-                        className={cn(
-                          'w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors text-left cursor-pointer',
-                          isActive
-                            ? 'bg-accent/15 text-accent font-semibold'
-                            : 'text-text hover:bg-accent/10',
-                        )}
-                      >
-                        <span
-                          className="w-4 h-4 rounded-full shrink-0 border border-border/80 shadow-xs"
-                          style={{ background: t.swatch }}
-                        />
-                        <span className="flex-1">{t.name}</span>
-                        {isActive && <Check size={14} className="shrink-0 text-accent" />}
-                      </button>
-                    )
-                  })}
-                </div>
+                  <Pin size={15} />
+                </button>
               )}
+              <NotificationBell />
+              <div className="relative" ref={themeMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setThemeMenuOpen(!themeMenuOpen)}
+                  className={cn(
+                    'rounded-lg p-1.5 text-muted transition-colors hover:bg-accent-soft hover:text-accent cursor-pointer',
+                    themeMenuOpen && 'bg-accent-soft text-accent',
+                  )}
+                  title="Switch theme"
+                  aria-label="Switch theme"
+                  aria-expanded={themeMenuOpen}
+                >
+                  <Sun size={17} />
+                </button>
+
+                {themeMenuOpen && (
+                  <div
+                    className="animate-context-menu absolute right-0 top-full z-[60] mt-2 w-48 rounded-2xl border border-border p-2 shadow-2xl"
+                    style={{ backgroundColor: 'var(--color-surface-2)' }}
+                  >
+                    {THEME_OPTIONS.map((t) => {
+                      const isActive = resolvedTheme === t.id
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            setTheme(t.id)
+                            setThemeMenuOpen(false)
+                          }}
+                          className={cn(
+                            'w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors text-left cursor-pointer',
+                            isActive
+                              ? 'bg-accent/15 text-accent font-semibold'
+                              : 'text-text hover:bg-accent/10',
+                          )}
+                        >
+                          <span
+                            className="w-4 h-4 rounded-full shrink-0 border border-border/80 shadow-xs"
+                            style={{ background: t.swatch }}
+                          />
+                          <span className="flex-1">{t.name}</span>
+                          {isActive && <Check size={14} className="shrink-0 text-accent" />}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
-        </div>
 
         {/* Navigation Area */}
-        <nav className="no-scrollbar flex flex-1 flex-col gap-1 overflow-y-auto px-3 py-3">
+        <nav className="no-scrollbar zen-nav-scroll flex flex-1 flex-col gap-1 overflow-y-auto px-3 py-3">
           {/* Portal entry tabs */}
           {teacher && !inTeacherArea && (
             <NavLink
@@ -618,6 +605,7 @@ export default function Sidebar() {
           </Link>
         </div>
       </aside>
+      </div>
 
       {/* Right-Click Zen-Style Context Menu */}
       {contextMenu &&
