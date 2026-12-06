@@ -36,14 +36,21 @@ writeFileSync(
   X-Permitted-Cross-Domain-Policies: none
   Referrer-Policy: strict-origin-when-cross-origin
   Strict-Transport-Security: max-age=31536000; includeSubDomains
-  Permissions-Policy: camera=(self), microphone=(self), display-capture=(self), autoplay=(self), fullscreen=(self), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()
-  Content-Security-Policy: default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' data: https://challenges.cloudflare.com https://*.livekit.cloud wss://*.livekit.cloud; frame-src https://challenges.cloudflare.com https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'; upgrade-insecure-requests
+  Permissions-Policy: camera=(self "https://meet.google.com" "https://zoom.us" "https://*.zoom.us"), microphone=(self "https://meet.google.com" "https://zoom.us" "https://*.zoom.us"), display-capture=(self "https://meet.google.com" "https://zoom.us" "https://*.zoom.us"), autoplay=(self "https://meet.google.com" "https://zoom.us" "https://*.zoom.us"), fullscreen=(self "https://meet.google.com" "https://zoom.us" "https://*.zoom.us"), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' data: https://challenges.cloudflare.com https://*.livekit.cloud wss://*.livekit.cloud; frame-src https://challenges.cloudflare.com https://www.youtube-nocookie.com https://meet.google.com https://zoom.us https://*.zoom.us https://*.zoom.com; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'; upgrade-insecure-requests
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Resource-Policy: same-origin
 
 # Long-lived immutable assets (hashed filenames / static artwork).
 /img/*
   Cache-Control: public, max-age=31536000, immutable
+
+# OpenGraph share preview banners must remain fetchable cross-origin by WhatsApp / messaging previews.
+/img/share-*.png
+  ! Cross-Origin-Resource-Policy
+  Cross-Origin-Resource-Policy: cross-origin
+  ! Cache-Control
+  Cache-Control: public, max-age=86400
 /app/assets/*
   Cache-Control: public, max-age=31536000, immutable
 

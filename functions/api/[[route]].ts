@@ -26,8 +26,29 @@ import {
   splitInstallments,
   validateInstallmentAmounts,
   validateInstapayLink,
+  validateSenderNumber,
 } from './_payments.js'
 import { scanPaymentReminders } from './_payment-reminders.js'
+import {
+  CONFERENCE_MODES,
+  PLANS as ROOM_PLANS,
+  PLAN_ORDER,
+  STUDENT_TIERS,
+  STUDENT_TIER_ORDER,
+  calculatePlanQuote,
+  computePlanActivation,
+  computePlanSavingsVsMonthly,
+  getConferenceMatrix,
+  getIgcseSessionWindow,
+  getTierMatrix,
+  normalizeConferenceMode,
+  normalizeStudentTier,
+} from './_room-plans.js'
+import {
+  effectivePlanExpiresAt,
+  handleAdminRoomSubscriptionRoute,
+  handleTeacherRoomSubscriptionRoute,
+} from './_room-subscriptions'
 
 export interface Env {
   DB: D1Database
@@ -37,6 +58,8 @@ export interface Env {
   EMAIL_FROM?: string
   ADMIN_EMAIL?: string
   TOKEN_ENC_KEY?: string
+  PLATFORM_INSTAPAY_LINK?: string
+  PLATFORM_INSTAPAY_LINK_ENC?: string
   /* Turnstile secret (`wrangler pages secret put TURNSTILE_SECRET`) */
   TURNSTILE_SECRET?: string
   /* Canonical custom domain used to redirect *.pages.dev traffic */
@@ -62,73 +85,37 @@ export interface Env {
   PAYMENTS_APP_URL?: string
 }
 
-/* ── Room plans (prices are placeholders until running costs are known) ── */
+/* ── Room plans (costed from Cloudflare R2/DO + LiveKit + 15% profit) ── */
 export interface RoomPlan {
-  key: 'free' | 'monthly' | 'yearly'
+  key: 'free' | 'monthly' | 'quarterly' | 'yearly'
+  conferenceMode?: 'empirica' | 'external'
   label: string
+  badge: string | null
   priceEgp: number
+  baseCostUsd: number
+  baseCostEgp: number
+  profitMarginPct: number
   days: number
+  months?: number
+  billingType: 'trial' | 'fixed' | 'igcse_session'
+  studentTier?: string
+  studentTierLabel?: string
+  maxStudents: number
   maxCourses: number
   maxLessons: number
-  maxOnlineSessions: number
+  maxStorageGb: number
+  maxOnlineSessions: number | null
+  maxBoardSessions: number
+  maxVideoQuality: '720p' | '1080p'
+  maxHeight: number
+  maxBitrateBps: number
+  maxSessionMinutes: number
+  allowBoardCamera: boolean
   tagline: string
+  perksHeader: string
   perks: string[]
 }
-export const PLANS: Record<RoomPlan['key'], RoomPlan> = {
-  free: {
-    key: 'free',
-    label: 'Free Trial',
-    priceEgp: 0,
-    days: 7,
-    maxCourses: 1,
-    maxLessons: 3,
-    maxOnlineSessions: 5,
-    tagline: 'Try Empirica for 7 days',
-    perks: [
-      'Your own private Teacher Room',
-      'Host up to 3 recorded lessons',
-      'Run 5 live online sessions',
-      'Homework & student tracking included',
-      'No payment details needed',
-    ],
-  },
-  monthly: {
-    key: 'monthly',
-    label: 'Monthly',
-    priceEgp: 450,
-    days: 31,
-    maxCourses: 5,
-    maxLessons: 60,
-    maxOnlineSessions: 40,
-    tagline: 'For active teachers, month to month',
-    perks: [
-      'Up to 5 courses in your Room',
-      'Host up to 60 recorded lessons',
-      '40 live online sessions per month',
-      'Priority video encoding & storage',
-      'Homework, announcements & analytics',
-      'Cancel anytime — no lock-in',
-    ],
-  },
-  yearly: {
-    key: 'yearly',
-    label: 'Year Session',
-    priceEgp: 4300,
-    days: 365,
-    maxCourses: 20,
-    maxLessons: 400,
-    maxOnlineSessions: 300,
-    tagline: 'A full academic year, one payment',
-    perks: [
-      'Everything in Monthly',
-      'Up to 20 courses in your Room',
-      'Host up to 400 recorded lessons',
-      '300 live online sessions across the year',
-      'Custom Room branding & landing feature',
-      'Two months free vs. monthly pricing',
-    ],
-  },
-}
+export const PLANS: Record<RoomPlan['key'], RoomPlan> = ROOM_PLANS as Record<RoomPlan['key'], RoomPlan>
 
 /* ───────────────────────────── helpers ───────────────────────────── */
 
@@ -146,7 +133,7 @@ const PBKDF2_DEFAULT_ITERATIONS = 50_000
 const PBKDF2_MIN_ITERATIONS = 50_000
 const PBKDF2_MAX_ITERATIONS = 600_000
 /** Version of /terms/ that is accepted by continuing to use the service. */
-const TERMS_VERSION = '2026-11-12'
+const TERMS_VERSION = '2026-11-14'
 const BAN_RETENTION_DAYS = 90
 const BAN_RETENTION_MS = BAN_RETENTION_DAYS * 24 * 60 * 60 * 1000
 const ANONYMOUS_RETENTION_DAYS = 7
@@ -392,6 +379,16 @@ function parsePaymentProof(
   const declared = `image/${match[1].toLowerCase()}`
   if (declared !== mime) return { error: 'The screenshot content does not match its file type.' }
   return { dataUrl: trimmed, mime, size: bytes.length }
+}
+
+function proofBytesFromDataUrl(dataUrl: string, mime: string): { body: ArrayBuffer; ext: string } | null {
+  const match = PAYMENT_PROOF_DATA_RE.exec(dataUrl)
+  const bytes = match ? base64ToBytes(match[2]) : null
+  if (!bytes) return null
+  const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg'
+  const body = new ArrayBuffer(bytes.byteLength)
+  new Uint8Array(body).set(bytes)
+  return { body, ext }
 }
 
 const cairoDate = (ts: number) =>
@@ -1069,8 +1066,41 @@ const publicUser = (u: UserRow) => ({
   banReason: u.ban_reason,
   bannedAt: u.banned_at,
   banDeleteAt: u.banned_at ? u.banned_at + BAN_RETENTION_MS : null,
+  studentTourDone: Boolean((u as { student_tour_done_at?: number | null }).student_tour_done_at),
   createdAt: u.created_at,
 })
+
+type TeacherPlanTier = 'free' | 'monthly' | 'quarterly' | 'yearly'
+
+async function resolveTeacherPlan(env: Env, u: UserRow): Promise<TeacherPlanTier | null> {
+  if (u.role !== 'teacher' && u.is_admin !== 1) return null
+  try {
+    const t = await env.DB.prepare(
+      'SELECT plan, plan_started_at, plan_expires_at, room_status FROM teachers WHERE user_id = ?1 LIMIT 1',
+    )
+      .bind(u.id)
+      .first<{
+        plan: string | null
+        plan_started_at: number | null
+        plan_expires_at: number | null
+        room_status: string | null
+      }>()
+    if (!t || !t.plan || t.room_status !== 'active') return null
+    if (!['free', 'monthly', 'quarterly', 'yearly'].includes(t.plan)) return null
+    const expiresAt = effectivePlanExpiresAt(t.plan, t.plan_started_at, t.plan_expires_at)
+    if (expiresAt && expiresAt <= Date.now()) return null
+    return t.plan as TeacherPlanTier
+  } catch {
+    return null
+  }
+}
+
+async function publicUserWithPlan(env: Env, u: UserRow) {
+  return {
+    ...publicUser(u),
+    teacherPlan: await resolveTeacherPlan(env, u),
+  }
+}
 
 /**
  * Assign the stable public ID on first use and persist it. The ID is derived
@@ -1534,7 +1564,7 @@ async function handleLogin(request: Request, env: Env): Promise<Response> {
   // "By continuing you agree…" — record consent for this Terms version.
   await recordTermsAcceptance(env, row.id)
 
-  return json(publicUser(row), 200, {}, await createSession(env, row, request))
+  return json(await publicUserWithPlan(env, row), 200, {}, await createSession(env, row, request))
 }
 
 async function handleLogout(request: Request, env: Env): Promise<Response> {
@@ -1652,7 +1682,7 @@ async function handleResetPassword(request: Request, env: Env): Promise<Response
 
   // Create new session
   const cookies = await createSession(env, user, request)
-  return json({ ok: true, user: publicUser(user) }, 200, {}, cookies)
+  return json({ ok: true, user: await publicUserWithPlan(env, user) }, 200, {}, cookies)
 }
 
 async function handleMagicLinkRequest(request: Request, env: Env): Promise<Response> {
@@ -1855,14 +1885,149 @@ const aliasFor = (userId: string) => {
   return 'Student-' + h.toString(16).slice(0, 6)
 }
 
-/* ── Google Meet (Calendar API) ─────────────────────────────────────── */
+/* ── External conference links (Google Meet + Zoom) & 15m host auto-stop ─ */
+
+const HOST_ABSENT_AUTO_END_MS = 15 * 60 * 1000
 
 const isGoogleMeetUrl = (value: string): boolean => {
   try {
     const u = new URL(value)
-    return u.protocol === 'https:' && u.hostname === 'meet.google.com' && u.pathname !== '/'
+    return u.protocol === 'https:' && u.hostname === 'meet.google.com' && u.pathname !== '/' && !u.username && !u.password
   } catch {
     return false
+  }
+}
+
+const isZoomUrl = (value: string): boolean => {
+  try {
+    const u = new URL(value)
+    if (u.protocol !== 'https:' || u.username || u.password) return false
+    const host = u.hostname.toLowerCase()
+    const validHost =
+      host === 'zoom.us' ||
+      host.endsWith('.zoom.us') ||
+      host === 'zoom.com' ||
+      host.endsWith('.zoom.com')
+    if (!validHost) return false
+    return /^\/(j|wc|my)\/[A-Za-z0-9._-]+/i.test(u.pathname)
+  } catch {
+    return false
+  }
+}
+
+function parseExternalMeetingUrl(value: string): {
+  provider: 'google_meet' | 'zoom'
+  url: string
+  embedUrl: string
+} | null {
+  const raw = value.trim()
+  if (!raw || raw.length > 500) return null
+  if (isGoogleMeetUrl(raw)) {
+    const u = new URL(raw)
+    return { provider: 'google_meet', url: u.toString(), embedUrl: u.toString() }
+  }
+  if (isZoomUrl(raw)) {
+    const u = new URL(raw)
+    // Zoom Web Client embeds reliably at /wc/join/{meetingId} while preserving pwd query parameter.
+    let embedUrl = u.toString()
+    const jMatch = u.pathname.match(/^\/j\/(\d+)/i)
+    if (jMatch) {
+      const eu = new URL(u.toString())
+      eu.pathname = `/wc/${jMatch[1]}/join`
+      embedUrl = eu.toString()
+    }
+    return { provider: 'zoom', url: u.toString(), embedUrl }
+  }
+  return null
+}
+
+/** Auto-stop any live/board session where the host (teacher) has been away > 15 minutes. */
+async function reapAbandonedSessions(env: Env, teacherId?: number): Promise<void> {
+  const now = Date.now()
+  const cutoff = now - HOST_ABSENT_AUTO_END_MS
+  try {
+    const query = teacherId
+      ? `SELECT ts.id, ts.teacher_id, ts.kind, ts.provider, ts.started_at, ts.host_last_seen_at, ts.host_left_at,
+                t.user_id AS teacher_user_id
+         FROM teacher_sessions ts
+         JOIN teachers t ON t.id = ts.teacher_id
+         WHERE ts.teacher_id = ?1 AND ts.started_at IS NOT NULL AND ts.ended_at IS NULL`
+      : `SELECT ts.id, ts.teacher_id, ts.kind, ts.provider, ts.started_at, ts.host_last_seen_at, ts.host_left_at,
+                t.user_id AS teacher_user_id
+         FROM teacher_sessions ts
+         JOIN teachers t ON t.id = ts.teacher_id
+         WHERE ts.started_at IS NOT NULL AND ts.ended_at IS NULL
+         LIMIT 50`
+
+    const { results } = await (teacherId
+      ? env.DB.prepare(query).bind(teacherId)
+      : env.DB.prepare(query)
+    ).all<{
+      id: number
+      teacher_id: number
+      kind: string | null
+      provider: string | null
+      started_at: number
+      host_last_seen_at: number | null
+      host_left_at: number | null
+      teacher_user_id: string | null
+    }>()
+
+    for (const s of results || []) {
+      const anchor = s.host_left_at ?? s.host_last_seen_at ?? s.started_at
+      if (!anchor || anchor > cutoff) continue
+
+      if (s.kind === 'board' && env.BOARD) {
+        try {
+          const infoRes = await boardStub(env, s.id).fetch('https://board/info')
+          if (infoRes.ok) {
+            const info = (await infoRes.json()) as {
+              teacher?: boolean
+              ended?: boolean
+              hostLeftAt?: number | null
+              endedReason?: string | null
+            }
+            if (info.teacher) {
+              await env.DB.prepare(
+                'UPDATE teacher_sessions SET host_last_seen_at = ?1, host_left_at = NULL WHERE id = ?2',
+              )
+                .bind(now, s.id)
+                .run()
+              continue
+            }
+            if (!info.ended) {
+              await boardStub(env, s.id).fetch('https://board/end?reason=host_absent', { method: 'POST' })
+            }
+          }
+        } catch {
+          /* DO unavailable */
+        }
+      } else if (s.kind !== 'board' && s.provider !== 'google_meet' && s.provider !== 'zoom') {
+        const roomName = liveRoomName(s.teacher_id)
+        if (s.teacher_user_id && (await isTeacherInRoom(env, roomName, s.teacher_user_id))) {
+          await env.DB.prepare(
+            'UPDATE teacher_sessions SET host_last_seen_at = ?1, host_left_at = NULL WHERE id = ?2',
+          )
+            .bind(now, s.id)
+            .run()
+          continue
+        }
+        if (liveKitConfig(env)) {
+          await livekitRoomApi(env, 'DeleteRoom', { room: roomName }, { room: roomName, roomAdmin: true }).catch(() => {})
+          const speakerRoom = liveSpeakerRoomName(s.teacher_id)
+          await livekitRoomApi(env, 'DeleteRoom', { room: speakerRoom }, { room: speakerRoom, roomAdmin: true }).catch(() => {})
+        }
+      }
+
+      const endedAt = Math.min(now, anchor + HOST_ABSENT_AUTO_END_MS)
+      await env.DB.prepare(
+        "UPDATE teacher_sessions SET ended_at = ?1, ended_reason = 'host_absent' WHERE id = ?2 AND ended_at IS NULL",
+      )
+        .bind(endedAt, s.id)
+        .run()
+    }
+  } catch {
+    /* Non-blocking safety sweep on older schemas without host_* columns */
   }
 }
 
@@ -1982,7 +2147,10 @@ async function myTeacherRow(
   bio: string | null
   subjects: string | null
   plan: string | null
+  conference_mode: string | null
+  student_tier: string | null
   plan_started_at: number | null
+  plan_expires_at: number | null
   room_status: string
   override_unlimited: number
   override_max_courses: number | null
@@ -1991,16 +2159,93 @@ async function myTeacherRow(
   instapay_link_enc: string | null
   instapay_updated_at: number | null
   instapay_configured: number
+  external_meet_url_enc: string | null
+  external_provider: string | null
 } | null> {
   return env.DB.prepare(
-    `SELECT id, name, title, bio, subjects, plan, plan_started_at, room_status,
+    `SELECT id, name, title, bio, subjects, plan, COALESCE(conference_mode, 'empirica') AS conference_mode,
+            student_tier, plan_started_at, plan_expires_at, room_status,
             override_unlimited, override_max_courses, override_max_lessons, override_max_sessions,
             instapay_link_enc, instapay_updated_at,
-            (instapay_link_enc IS NOT NULL) AS instapay_configured
+            (instapay_link_enc IS NOT NULL) AS instapay_configured,
+            external_meet_url_enc, external_provider
      FROM teachers WHERE user_id = ?1`,
   )
     .bind(userId)
     .first()
+}
+
+/** Non-blocking usage & quality enforcement event logger. */
+export async function logRoomUsage(
+  env: Env,
+  entry: {
+    teacherId: number
+    sessionId?: number | null
+    kind: string
+    roomName?: string | null
+    durationSec?: number
+    participants?: number
+    bytesEstimated?: number
+    quality?: string | null
+    note?: string | null
+  },
+): Promise<void> {
+  try {
+    await env.DB.prepare(
+      `INSERT INTO room_usage_logs
+         (teacher_id, session_id, kind, room_name, duration_sec, participants, bytes_estimated, quality, note, created_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
+    )
+      .bind(
+        entry.teacherId,
+        entry.sessionId ?? null,
+        entry.kind,
+        entry.roomName ?? null,
+        Math.max(0, Math.round(entry.durationSec ?? 0)),
+        Math.max(0, Math.round(entry.participants ?? 0)),
+        Math.max(0, Math.round(entry.bytesEstimated ?? 0)),
+        entry.quality ?? null,
+        entry.note ? entry.note.slice(0, 300) : null,
+        Date.now(),
+      )
+      .run()
+  } catch {
+    // Telemetry must never break classroom or enrollment flow.
+  }
+}
+
+/** Check enrolled distinct students against a teacher's plan student tier limit. */
+async function teacherStudentCapacity(env: Env, teacherId: number): Promise<{
+  enrolled: number
+  maxStudents: number | null
+  unlimited: boolean
+  studentTier: string
+  planKey: string
+}> {
+  const row = await env.DB.prepare(
+    'SELECT plan, student_tier, override_unlimited FROM teachers WHERE id = ?1',
+  )
+    .bind(teacherId)
+    .first<{ plan: string | null; student_tier: string | null; override_unlimited: number | null }>()
+  const enrolledRow = await env.DB.prepare(
+    'SELECT COUNT(DISTINCT e.user_id) AS n FROM enrollments e JOIN courses c ON c.id = e.course_id WHERE c.teacher_id = ?1',
+  )
+    .bind(teacherId)
+    .first<{ n: number }>()
+  const unlimited = row?.override_unlimited === 1
+  const planKey = row?.plan || 'free'
+  const studentTier = planKey === 'free' ? 'free' : normalizeStudentTier(row?.student_tier)
+  const quote = calculatePlanQuote(
+    PLAN_ORDER.includes(planKey) ? planKey : 'free',
+    studentTier === 'free' ? 's15' : studentTier,
+  )
+  return {
+    enrolled: enrolledRow?.n ?? 0,
+    maxStudents: unlimited ? null : quote.maxStudents,
+    unlimited,
+    studentTier,
+    planKey,
+  }
 }
 
 /* ─────────────────────────── LiveKit ─────────────────────────────── */
@@ -2067,12 +2312,16 @@ interface LiveTeacherRow {
   id: number
   name: string
   plan: string | null
+  conference_mode: string | null
+  student_tier: string | null
+  override_unlimited: number | null
   plan_started_at: number | null
+  plan_expires_at: number | null
   room_status: string
 }
 async function liveTeacherRow(env: Env, userId: string): Promise<LiveTeacherRow | null> {
   return env.DB.prepare(
-    'SELECT id, name, plan, plan_started_at, room_status FROM teachers WHERE user_id = ?1',
+    "SELECT id, name, plan, COALESCE(conference_mode, 'empirica') AS conference_mode, student_tier, override_unlimited, plan_started_at, plan_expires_at, room_status FROM teachers WHERE user_id = ?1",
   )
     .bind(userId)
     .first<LiveTeacherRow>()
@@ -2097,7 +2346,7 @@ interface LiveKitConfig {
 const cleanEnvValue = (value: string | undefined): string =>
   (value || '').trim().replace(/^["']+|["']+$/g, '').trim()
 
-const liveKitConfig = (env: Env): LiveKitConfig | null => {
+export const liveKitConfig = (env: Env): LiveKitConfig | null => {
   const url = cleanEnvValue(env.LIVEKIT_URL).replace(/\/+$/, '')
   const apiKey = cleanEnvValue(env.LIVEKIT_API_KEY)
   const apiSecret = cleanEnvValue(env.LIVEKIT_API_SECRET)
@@ -2213,7 +2462,7 @@ async function livekitTwirp<T>(
   return data as T
 }
 
-async function livekitRoomApi<T>(
+export async function livekitRoomApi<T>(
   env: Env,
   method: string,
   body: Record<string, unknown>,
@@ -2253,25 +2502,21 @@ async function createTeacherScreenIngress(
   env: Env,
   teacherId: number,
   user: UserRow,
-): Promise<{ ingressId: string; url: string; streamKey: string; participantIdentity: string }> {
+  maxHeight = 720,
+): Promise<{ ingressId: string; url: string; streamKey: string; participantIdentity: string; maxHeight: number }> {
   const roomName = liveRoomName(teacherId)
   const participantIdentity = await liveTeacherScreenIdentity(user.id)
   const existing = (await listRoomIngress(env, roomName)).find(
     (ingress) => ingressIdentityOf(ingress) === participantIdentity,
   )
-  if (existing && existing.enabled !== false) {
-    const url = existing.url || ''
-    const streamKey = existing.streamKey || existing.stream_key || ''
-    const ingressId = ingressIdOf(existing)
-    if (url && streamKey && ingressId)
-      return { ingressId, url, streamKey, participantIdentity }
-  }
+  // Always recreate existing Ingress if quality tier changed or to enforce current plan preset cleanly.
   if (existing) {
     const existingId = ingressIdOf(existing)
     if (existingId)
       await livekitTwirp(env, 'Ingress', 'DeleteIngress', { ingressId: existingId }, { ingressAdmin: true })
   }
 
+  const videoPreset = maxHeight <= 720 ? 'H264_720P_30FPS_3_LAYERS' : 'H264_1080P_30FPS_3_LAYERS'
   const info = await livekitTwirp<LiveIngressInfo>(
     env,
     'Ingress',
@@ -2288,7 +2533,7 @@ async function createTeacherScreenIngress(
       }),
       enableTranscoding: true,
       enabled: true,
-      video: { source: 'SCREEN_SHARE', name: 'screen' },
+      video: { source: 'SCREEN_SHARE', name: 'screen', preset: videoPreset },
       audio: { source: 'SCREEN_SHARE_AUDIO', name: 'screen-audio' },
     },
     { ingressAdmin: true },
@@ -2298,7 +2543,7 @@ async function createTeacherScreenIngress(
   const ingressId = ingressIdOf(info)
   if (!url || !streamKey || !ingressId)
     throw new Error('LiveKit did not return an RTMP URL and stream key.')
-  return { ingressId, url, streamKey, participantIdentity }
+  return { ingressId, url, streamKey, participantIdentity, maxHeight }
 }
 
 async function deleteTeacherScreenIngress(env: Env, teacherId: number, userId: string): Promise<void> {
@@ -2428,6 +2673,11 @@ interface StudentRoomAccess {
   teacherId: number
   teacherUserId: string
   teacherName: string
+  maxVideoQuality: '720p' | '1080p'
+  maxHeight: number
+  maxBitrateBps: number
+  maxSessionMinutes: number
+  maxStudents: number | null
 }
 
 /** Parses the room name and checks the student's enrollment server-side.
@@ -2436,19 +2686,40 @@ async function studentRoomAccess(env: Env, userId: string, roomName: string): Pr
   const teacherId = liveTeacherRoomId(roomName)
   if (!teacherId) return null
   const teacher = await env.DB.prepare(
-    'SELECT id, user_id, name, room_status FROM teachers WHERE id = ?1',
+    "SELECT id, user_id, name, room_status, plan, COALESCE(conference_mode, 'empirica') AS conference_mode, student_tier, override_unlimited FROM teachers WHERE id = ?1",
   )
     .bind(teacherId)
-    .first<{ id: number; user_id: string | null; name: string; room_status: string }>()
+    .first<{
+      id: number
+      user_id: string | null
+      name: string
+      room_status: string
+      plan: string | null
+      conference_mode: string | null
+      student_tier: string | null
+      override_unlimited: number | null
+    }>()
   if (!teacher || !teacher.user_id || teacher.room_status !== 'active') return null
 
   if (!(await accessToTeacher(env, userId, teacher.id))) return null
+
+  const unlimited = teacher.override_unlimited === 1
+  const quote = calculatePlanQuote(
+    PLAN_ORDER.includes(teacher.plan || '') ? teacher.plan! : 'free',
+    normalizeStudentTier(teacher.student_tier),
+    normalizeConferenceMode(teacher.conference_mode),
+  )
 
   return {
     roomName,
     teacherId: teacher.id,
     teacherUserId: teacher.user_id,
     teacherName: teacher.name,
+    maxVideoQuality: unlimited ? '1080p' : quote.maxVideoQuality,
+    maxHeight: unlimited ? 1080 : quote.maxHeight,
+    maxBitrateBps: unlimited ? 2_000_000 : quote.maxBitrateBps,
+    maxSessionMinutes: unlimited ? 120 : quote.maxSessionMinutes,
+    maxStudents: unlimited ? null : quote.maxStudents,
   }
 }
 
@@ -2544,6 +2815,9 @@ interface StudentTokenResponse {
   teacherIdentity: string
   teacherName: string
   speakerRoomName: string
+  maxVideoQuality: '720p' | '1080p'
+  maxHeight: number
+  maxBitrateBps: number
   expiresIn: number
 }
 
@@ -2556,6 +2830,7 @@ async function issueStudentLiveToken(
   if (!cfg) throw new Error('LiveKit is not configured on this server.')
   const identity = await liveIdentity('student', user.id)
   const teacherIdentity = await liveIdentity('teacher', access.teacherUserId)
+  const ttlSeconds = Math.min(LIVEKIT_TOKEN_TTL, access.maxSessionMinutes * 60)
   const token = await signLiveKitJwt(
     env,
     identity,
@@ -2574,7 +2849,7 @@ async function issueStudentLiveToken(
         alias: aliasFor(user.id),
         handRaised: false,
       }),
-      ttlSeconds: LIVEKIT_TOKEN_TTL,
+      ttlSeconds,
     },
   )
   return {
@@ -2586,7 +2861,10 @@ async function issueStudentLiveToken(
     teacherIdentity,
     teacherName: access.teacherName,
     speakerRoomName: liveSpeakerRoomName(access.teacherId),
-    expiresIn: LIVEKIT_TOKEN_TTL,
+    maxVideoQuality: access.maxVideoQuality,
+    maxHeight: access.maxHeight,
+    maxBitrateBps: access.maxBitrateBps,
+    expiresIn: ttlSeconds,
   }
 }
 
@@ -2596,12 +2874,21 @@ async function issueStudentLiveToken(
  * Admin overrides replace plan limits (unlimited wins).
  */
 async function roomState(env: Env, row: NonNullable<Awaited<ReturnType<typeof myTeacherRow>>>) {
-  const plan = (row.plan && PLANS[row.plan as RoomPlan['key']]) || null
+  const planKey = row.plan && PLAN_ORDER.includes(row.plan) ? row.plan : null
+  const conferenceMode = normalizeConferenceMode(row.conference_mode)
+  const studentTier = planKey === 'free' ? 'free' : normalizeStudentTier(row.student_tier)
+  const plan = planKey
+    ? (calculatePlanQuote(planKey, studentTier === 'free' ? 's15' : studentTier, conferenceMode) as RoomPlan)
+    : null
   const startedAt = row.plan_started_at
-  const expiresAt = plan && startedAt ? startedAt + plan.days * 86400000 : null
+  const expiresAt = effectivePlanExpiresAt(row.plan, startedAt, row.plan_expires_at)
   const unlimited = row.override_unlimited === 1
   const active = !!plan && row.room_status === 'active' && (!expiresAt || expiresAt > Date.now())
   const authorized = active
+  let externalMeetUrl: string | null = null
+  if (row.external_meet_url_enc) {
+    externalMeetUrl = await decryptAtRest(env, row.external_meet_url_enc).catch(() => null)
+  }
   const courses = await env.DB.prepare('SELECT COUNT(*) AS n FROM courses WHERE teacher_id = ?1')
     .bind(row.id)
     .first<{ n: number }>()
@@ -2610,25 +2897,59 @@ async function roomState(env: Env, row: NonNullable<Awaited<ReturnType<typeof my
   )
     .bind(row.id)
     .first<{ n: number }>()
+  let storageBytes = 0
+  try {
+    const sbRow = await env.DB.prepare(
+      'SELECT COALESCE(SUM(l.size_bytes), 0) AS bytes FROM lessons l JOIN courses c ON c.id = l.course_id WHERE c.teacher_id = ?1',
+    )
+      .bind(row.id)
+      .first<{ bytes: number }>()
+    storageBytes = sbRow?.bytes ?? 0
+  } catch {
+    storageBytes = 0
+  }
   const students = await env.DB.prepare(
     'SELECT COUNT(DISTINCT e.user_id) AS n FROM enrollments e JOIN courses c ON c.id = e.course_id WHERE c.teacher_id = ?1',
   )
     .bind(row.id)
     .first<{ n: number }>()
-  const sessions = await env.DB.prepare(
-    'SELECT COUNT(*) AS n FROM teacher_sessions WHERE teacher_id = ?1 AND starts_at >= ?2',
+  const liveSessions = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM teacher_sessions WHERE teacher_id = ?1 AND starts_at >= ?2 AND COALESCE(kind, 'live') != 'board'",
+  )
+    .bind(row.id, startedAt ?? 0)
+    .first<{ n: number }>()
+  const boardSessions = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM teacher_sessions WHERE teacher_id = ?1 AND starts_at >= ?2 AND kind = 'board'",
   )
     .bind(row.id, startedAt ?? 0)
     .first<{ n: number }>()
 
   const maxCourses = unlimited ? null : (row.override_max_courses ?? plan?.maxCourses ?? 0)
   const maxLessons = unlimited ? null : (row.override_max_lessons ?? plan?.maxLessons ?? 0)
-  const maxSessions = unlimited ? null : (row.override_max_sessions ?? plan?.maxOnlineSessions ?? 0)
+  const maxSessions =
+    unlimited || conferenceMode === 'external'
+      ? null
+      : (row.override_max_sessions ?? plan?.maxOnlineSessions ?? 0)
+  const maxBoardSessions = unlimited ? null : (row.override_max_sessions ?? plan?.maxBoardSessions ?? 0)
+  const maxStudents = unlimited ? null : (plan?.maxStudents ?? 0)
+  let welcomeSeenStartedAt: number | null = null
+  try {
+    const wr = await env.DB.prepare('SELECT welcome_seen_started_at FROM teachers WHERE id = ?1')
+      .bind(row.id)
+      .first<{ welcome_seen_started_at: number | null }>()
+    welcomeSeenStartedAt = wr?.welcome_seen_started_at ?? null
+  } catch {
+    welcomeSeenStartedAt = null
+  }
+  const welcomePending = authorized && !!startedAt && welcomeSeenStartedAt !== startedAt
   const usage = {
     courses: courses?.n ?? 0,
     lessons: lessons?.n ?? 0,
     students: students?.n ?? 0,
-    sessions: sessions?.n ?? 0,
+    sessions: liveSessions?.n ?? 0,
+    boardSessions: boardSessions?.n ?? 0,
+    storageBytes,
+    storageGb: Number((storageBytes / (1024 * 1024 * 1024)).toFixed(3)),
   }
 
   return {
@@ -2637,28 +2958,62 @@ async function roomState(env: Env, row: NonNullable<Awaited<ReturnType<typeof my
       configured: row.instapay_configured === 1,
       updatedAt: row.instapay_updated_at ?? null,
     },
+    externalMeeting: {
+      configured: Boolean(externalMeetUrl),
+      provider: (row.external_provider as 'google_meet' | 'zoom' | null) ?? null,
+      url: externalMeetUrl,
+    },
+    conferenceMode,
     authorized,
     unlimited,
+    trialUsed: !!startedAt,
+    welcomePending,
+    studentTier: row.student_tier || 's15',
     plan: plan
       ? {
           ...plan,
+          conferenceMode,
           startedAt,
           expiresAt,
           active,
+          maxStudents,
           maxCourses,
           maxLessons,
           maxOnlineSessions: maxSessions,
+          maxBoardSessions,
+          maxVideoQuality: unlimited ? '1080p' : plan.maxVideoQuality,
+          maxHeight: unlimited ? 1080 : plan.maxHeight,
+          maxBitrateBps: unlimited ? 2_000_000 : plan.maxBitrateBps,
+          maxSessionMinutes: unlimited ? 120 : plan.maxSessionMinutes,
+          allowBoardCamera: unlimited ? true : plan.allowBoardCamera,
           usage,
         }
       : {
           key: null,
+          conferenceMode,
           label: 'No plan',
+          badge: null,
           priceEgp: 0,
+          baseCostUsd: 0,
+          baseCostEgp: 0,
+          profitMarginPct: 15,
           days: 0,
+          billingType: 'fixed',
+          studentTier: 's15',
+          studentTierLabel: '1–15 Students',
+          maxStudents: 0,
           maxCourses: 0,
           maxLessons: 0,
-          maxOnlineSessions: 0,
+          maxStorageGb: 0,
+          maxOnlineSessions: conferenceMode === 'external' ? null : 0,
+          maxBoardSessions: 0,
+          maxVideoQuality: '720p' as const,
+          maxHeight: 720,
+          maxBitrateBps: 900_000,
+          maxSessionMinutes: 60,
+          allowBoardCamera: false,
           tagline: '',
+          perksHeader: '',
           perks: [],
           startedAt: null,
           expiresAt: null,
@@ -3020,6 +3375,35 @@ function appBaseUrl(env: Env): string {
   return (env.PAYMENTS_APP_URL || 'https://empirica.pages.dev').replace(/\/+$/, '')
 }
 
+function buildRoomSubDeps(
+  request: Request,
+  env: Env,
+  path: string,
+  method: string,
+  user: UserRow,
+) {
+  return {
+    request,
+    env,
+    path,
+    method,
+    user,
+    json,
+    readJson,
+    clean,
+    checkRate,
+    parsePaymentProof,
+    proofBytesFromDataUrl,
+    createNotification,
+    auditAdmin,
+    decryptAtRest,
+    appBaseUrl,
+    escapeHtml,
+    getResendToken,
+    securityHeaders: SECURITY_HEADERS,
+  }
+}
+
 function courseAccessDenied(access: Awaited<ReturnType<typeof courseAccess>>): Response | null {
   if (access.allowed) return null
   if (!access.enrolled) return json({ error: 'Enroll in this course first.' }, 403)
@@ -3117,7 +3501,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     if (!user) return json({ error: 'Unauthorized' }, 401)
     if (user.banned === 1) return bannedResponse(env, user)
     await ensureStudentCode(env, user)
-    return json(publicUser(user))
+    return json(await publicUserWithPlan(env, user))
   }
 
   if (path === '/api/auth/profile' && method === 'PUT') {
@@ -3179,7 +3563,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
 
     const row = await env.DB.prepare('SELECT * FROM users WHERE id = ?1').bind(user.id).first<UserRow>()
     await ensureStudentCode(env, row!)
-    return json(publicUser(row!))
+    return json(await publicUserWithPlan(env, row!))
   }
 
   if (path === '/api/auth/change-password' && method === 'POST') {
@@ -3318,6 +3702,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         checkRate,
         verifyPassword: (pw, stored, salt) => verifyPassword(pw, stored, salt),
         audit: (action, target, detail) => auditAdmin(env, user.id, action, target, detail),
+        proofBytesFromDataUrl,
         plans: PLANS,
       })
     }
@@ -3328,7 +3713,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         `SELECT u.id, u.email, u.first_name, u.last_name, u.display_name, u.student_code, u.role, u.is_admin,
                 u.banned, u.ban_reason, u.banned_at, u.created_at, u.last_active, u.avatar_url, u.banner_url,
                 u.newsletter_opt_in,
-                t.id AS teacher_id, t.plan, t.plan_started_at, t.room_status, t.override_unlimited
+                t.id AS teacher_id, t.plan, t.plan_started_at, t.plan_expires_at, t.room_status, t.override_unlimited
          FROM users u LEFT JOIN teachers t ON t.user_id = u.id
          ORDER BY u.created_at DESC LIMIT 1000`,
       ).all<Record<string, unknown>>()
@@ -3336,7 +3721,11 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         (results || []).map((u) => {
           const planDef = u.plan && PLANS[u.plan as RoomPlan['key']] ? PLANS[u.plan as RoomPlan['key']] : null
           const startedAt = (u.plan_started_at as number | null) ?? null
-          const expiresAt = planDef && startedAt ? startedAt + planDef.days * 86400000 : null
+          const expiresAt = effectivePlanExpiresAt(
+            u.plan as string | null,
+            startedAt,
+            (u.plan_expires_at as number | null) ?? null,
+          )
           const authorized =
             !!planDef && u.room_status === 'active' && (!expiresAt || expiresAt > Date.now())
           return {
@@ -3458,6 +3847,35 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         .bind(decodeURIComponent(grantEnroll[1]).toLowerCase())
         .first<UserRow>()
       if (!target) return json({ error: 'User not found.' }, 404)
+      const courseRow = await env.DB.prepare('SELECT teacher_id FROM courses WHERE id = ?1')
+        .bind(courseId)
+        .first<{ teacher_id: number }>()
+      if (!courseRow) return json({ error: 'Course not found.' }, 404)
+
+      if (target.is_admin !== 1) {
+        const alreadyWithTeacher = await env.DB.prepare(
+          'SELECT 1 AS ok FROM enrollments e JOIN courses c ON c.id = e.course_id WHERE c.teacher_id = ?1 AND e.user_id = ?2 LIMIT 1',
+        )
+          .bind(courseRow.teacher_id, target.id)
+          .first<{ ok: number }>()
+        if (!alreadyWithTeacher) {
+          const cap = await teacherStudentCapacity(env, courseRow.teacher_id)
+          if (!cap.unlimited && cap.maxStudents !== null && cap.enrolled >= cap.maxStudents) {
+            await logRoomUsage(env, {
+              teacherId: courseRow.teacher_id,
+              kind: 'limit_block',
+              note: `Admin enroll blocked at ${cap.enrolled}/${cap.maxStudents} student cap`,
+            })
+            return json(
+              {
+                error: `This teacher has reached their plan student limit (${cap.maxStudents}). Upgrade student range first.`,
+              },
+              409,
+            )
+          }
+        }
+      }
+
       try {
         await env.DB.prepare('INSERT INTO enrollments (user_id, course_id, price_paid, created_at) VALUES (?1, ?2, 0, ?3)')
           .bind(target.id, courseId, Date.now())
@@ -3709,29 +4127,72 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
 
     const teacherPlan = path.match(/^\/api\/admin\/teachers\/(\d+)\/plan$/)
     if (teacherPlan && method === 'POST') {
-      const body = await readJson<{ plan?: string; roomStatus?: string }>(request)
+      const body = await readJson<{
+        plan?: string
+        roomStatus?: string
+        conferenceMode?: string
+        studentTier?: string
+      }>(request)
+      const teacherId = Number(teacherPlan[1])
       if (body.plan !== undefined) {
         if (!PLANS[body.plan as RoomPlan['key']]) return json({ error: 'Unknown plan.' }, 400)
-        await env.DB.prepare('UPDATE teachers SET plan = ?1, plan_started_at = ?2 WHERE id = ?3')
-          .bind(body.plan, Date.now(), Number(teacherPlan[1]))
+        const existing = await env.DB.prepare(
+          "SELECT plan, COALESCE(conference_mode, 'empirica') AS conference_mode, student_tier, plan_started_at, plan_expires_at, room_status FROM teachers WHERE id = ?1",
+        )
+          .bind(teacherId)
+          .first<{
+            plan: string | null
+            conference_mode: string | null
+            student_tier: string | null
+            plan_started_at: number | null
+            plan_expires_at: number | null
+            room_status: string
+          }>()
+        const now = Date.now()
+        const targetMode = normalizeConferenceMode(body.conferenceMode ?? existing?.conference_mode)
+        const targetTier = normalizeStudentTier(body.studentTier ?? existing?.student_tier)
+        const activation = computePlanActivation({
+          planKey: body.plan,
+          studentTier: targetTier,
+          conferenceMode: targetMode,
+          now,
+          currentPlanKey: existing?.plan ?? null,
+          currentExpiresAt: effectivePlanExpiresAt(
+            existing?.plan,
+            existing?.plan_started_at,
+            existing?.plan_expires_at,
+          ),
+          currentRoomStatus: existing?.room_status ?? null,
+        })
+        await env.DB.prepare(
+          'UPDATE teachers SET plan = ?1, conference_mode = ?2, student_tier = ?3, plan_started_at = ?4, plan_expires_at = ?5 WHERE id = ?6',
+        )
+          .bind(body.plan, targetMode, targetTier, now, activation.targetExpiresAt, teacherId)
           .run()
-        await env.DB.prepare('INSERT INTO teacher_plan_history (teacher_id, plan, started_at, created_at) VALUES (?1, ?2, ?3, ?4)')
-          .bind(Number(teacherPlan[1]), body.plan, Date.now(), Date.now())
+        await env.DB.prepare(
+          'INSERT INTO teacher_plan_history (teacher_id, plan, conference_mode, student_tier, started_at, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)',
+        )
+          .bind(teacherId, body.plan, targetMode, targetTier, now, activation.targetExpiresAt, now)
+          .run()
+      } else if (body.conferenceMode !== undefined) {
+        const targetMode = normalizeConferenceMode(body.conferenceMode)
+        await env.DB.prepare('UPDATE teachers SET conference_mode = ?1 WHERE id = ?2')
+          .bind(targetMode, teacherId)
           .run()
       }
       if (body.roomStatus !== undefined) {
         if (!['active', 'suspended'].includes(body.roomStatus)) return json({ error: 'Bad status.' }, 400)
         await env.DB.prepare('UPDATE teachers SET room_status = ?1 WHERE id = ?2')
-          .bind(body.roomStatus, Number(teacherPlan[1]))
+          .bind(body.roomStatus, teacherId)
           .run()
       }
       // An active paid plan is money received by the platform.
-      await ledgerPlanPayment(env, Number(teacherPlan[1]), PLANS, user.id)
+      await ledgerPlanPayment(env, teacherId, PLANS, user.id)
       await auditAdmin(
         env,
         user.id,
         'teacher.plan',
-        String(Number(teacherPlan[1])),
+        String(teacherId),
         [body.plan ? `plan=${body.plan}` : '', body.roomStatus ? `status=${body.roomStatus}` : '']
           .filter(Boolean)
           .join(' '),
@@ -3751,10 +4212,19 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         .first<Record<string, unknown>>()
       if (!t) return json({ error: 'Teacher room not found.' }, 404)
 
-      const planDef = t.plan && PLANS[t.plan as RoomPlan['key']] ? PLANS[t.plan as RoomPlan['key']] : null
-      const startedAt = (t.plan_started_at as number | null) ?? null
-      const expiresAt = planDef && startedAt ? startedAt + planDef.days * 86400000 : null
       const unlimited = t.override_unlimited === 1
+      const confMode = normalizeConferenceMode(t.conference_mode as string | null)
+      const tierKey = normalizeStudentTier(t.student_tier as string | null)
+      const planDef =
+        t.plan && PLAN_ORDER.includes(String(t.plan))
+          ? calculatePlanQuote(String(t.plan), tierKey, confMode)
+          : null
+      const startedAt = (t.plan_started_at as number | null) ?? null
+      const expiresAt = effectivePlanExpiresAt(
+        t.plan as string | null,
+        startedAt,
+        (t.plan_expires_at as number | null) ?? null,
+      )
       const authorized =
         !!planDef && t.room_status === 'active' && (!expiresAt || expiresAt > Date.now())
 
@@ -3802,7 +4272,11 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       const hostedCount = (videoRows.results || []).filter((v) => v.hosted === 1).length
       const maxCourses = unlimited ? null : ((t.override_max_courses as number | null) ?? planDef?.maxCourses ?? 0)
       const maxLessons = unlimited ? null : ((t.override_max_lessons as number | null) ?? planDef?.maxLessons ?? 0)
-      const maxSessions = unlimited ? null : ((t.override_max_sessions as number | null) ?? planDef?.maxOnlineSessions ?? 0)
+      const maxSessions =
+        unlimited || confMode === 'external'
+          ? null
+          : ((t.override_max_sessions as number | null) ?? planDef?.maxOnlineSessions ?? 0)
+      const maxStudents = unlimited ? null : (planDef?.maxStudents ?? 0)
 
       return json({
         id: t.id,
@@ -3814,12 +4288,27 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         userName: t.user_name,
         avatarUrl: t.avatar_url,
         roomStatus: t.room_status,
+        conferenceMode: confMode,
+        studentTier: t.student_tier || 's15',
         authorized,
         unlimited,
         plan: planDef
-          ? { key: planDef.key, label: planDef.label, priceEgp: planDef.priceEgp, days: planDef.days, startedAt, expiresAt, active: authorized }
+          ? {
+              key: planDef.key,
+              conferenceMode: confMode,
+              label: planDef.label,
+              studentTier: planDef.studentTier,
+              studentTierLabel: planDef.studentTierLabel,
+              maxStudents: planDef.maxStudents,
+              maxVideoQuality: unlimited ? '1080p' : planDef.maxVideoQuality,
+              priceEgp: planDef.priceEgp,
+              days: planDef.days,
+              startedAt,
+              expiresAt,
+              active: authorized,
+            }
           : null,
-        limits: { maxCourses, maxLessons, maxOnlineSessions: maxSessions },
+        limits: { maxStudents, maxCourses, maxLessons, maxOnlineSessions: maxSessions },
         overrides: {
           unlimited,
           maxCourses: t.override_max_courses,
@@ -3888,18 +4377,79 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     // register an encoded HLS video on a lesson (admin runs the ingest pipeline)
     const lessonVideo = path.match(/^\/api\/admin\/lessons\/(\d+)\/video$/)
     if (lessonVideo && method === 'POST') {
-      const body = await readJson<{ storagePath?: string; keyHex?: string }>(request)
+      const lessonIdNum = Number(lessonVideo[1])
+      const body = await readJson<{
+        storagePath?: string
+        keyHex?: string
+        sourceHeight?: number
+        maxHeight?: number
+        sizeBytes?: number
+      }>(request)
       const storagePath = clean(body.storagePath, 300)
       const keyHex = (body.keyHex ?? '').trim()
       if (!storagePath || !/^[0-9a-fA-F]{32}$/.test(keyHex))
         return json({ error: 'storagePath and a 32-char hex AES-128 key are required.' }, 400)
+      const lessonOwner = await env.DB.prepare(
+        `SELECT t.id AS teacher_id, t.plan, t.student_tier, t.override_unlimited
+         FROM lessons l
+         JOIN courses c ON c.id = l.course_id
+         JOIN teachers t ON t.id = c.teacher_id
+         WHERE l.id = ?1`,
+      )
+        .bind(lessonIdNum)
+        .first<{ teacher_id: number; plan: string | null; student_tier: string | null; override_unlimited: number | null }>()
+      if (!lessonOwner) return json({ error: 'Lesson not found.' }, 404)
+
       const keyEnc = await encryptAtRest(env, keyHex.toLowerCase())
       if (!keyEnc) return json({ error: 'TOKEN_ENC_KEY secret is not configured.' }, 500)
-      await env.DB.prepare('UPDATE lessons SET storage_path = ?1, video_key_enc = ?2 WHERE id = ?3')
-        .bind(storagePath, keyEnc, Number(lessonVideo[1]))
+
+      const unlimited = lessonOwner.override_unlimited === 1
+      const planQuote = calculatePlanQuote(
+        PLAN_ORDER.includes(lessonOwner.plan || '') ? lessonOwner.plan! : 'free',
+        normalizeStudentTier(lessonOwner.student_tier),
+      )
+      const sourceHeight = Number.isFinite(Number(body.sourceHeight)) && Number(body.sourceHeight) > 0
+        ? Math.round(Number(body.sourceHeight))
+        : null
+      const reqMaxHeight = Number.isFinite(Number(body.maxHeight)) && Number(body.maxHeight) > 0
+        ? Math.round(Number(body.maxHeight))
+        : planQuote.maxHeight
+      const enforcedMaxHeight = unlimited ? (sourceHeight || reqMaxHeight) : Math.min(reqMaxHeight, planQuote.maxHeight)
+      const sizeBytes = Number.isFinite(Number(body.sizeBytes)) && Number(body.sizeBytes) > 0
+        ? Math.round(Number(body.sizeBytes))
+        : null
+
+      await env.DB.prepare(
+        'UPDATE lessons SET storage_path = ?1, video_key_enc = ?2, max_height = ?3, source_height = ?4, size_bytes = ?5 WHERE id = ?6',
+      )
+        .bind(storagePath, keyEnc, enforcedMaxHeight, sourceHeight, sizeBytes, lessonIdNum)
         .run()
-      await auditAdmin(env, user.id, 'lesson.video', String(Number(lessonVideo[1])), storagePath)
-      return json({ ok: true })
+
+      if (sizeBytes) {
+        await logRoomUsage(env, {
+          teacherId: lessonOwner.teacher_id,
+          kind: 'r2_upload',
+          bytesEstimated: sizeBytes,
+          quality: `${enforcedMaxHeight}p`,
+          note: `HLS upload ${storagePath}`,
+        })
+      }
+      if (sourceHeight && sourceHeight > enforcedMaxHeight) {
+        await logRoomUsage(env, {
+          teacherId: lessonOwner.teacher_id,
+          kind: 'downscale_lesson',
+          quality: `${enforcedMaxHeight}p`,
+          note: `Admin HLS cap: ${sourceHeight}p → ${enforcedMaxHeight}p`,
+        })
+      }
+
+      await auditAdmin(env, user.id, 'lesson.video', String(lessonIdNum), storagePath)
+      return json({
+        ok: true,
+        maxHeight: enforcedMaxHeight,
+        sourceHeight,
+        downscaled: !!(sourceHeight && sourceHeight > enforcedMaxHeight),
+      })
     }
 
     // announcements / email broadcast via Resend
@@ -3981,6 +4531,13 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         delivered: broadcastResult.sent,
         errors: broadcastResult.errors,
       })
+    }
+
+    if (path.startsWith('/api/admin/room-payments')) {
+      const handled = await handleAdminRoomSubscriptionRoute(
+        buildRoomSubDeps(request, env, path, method, user),
+      )
+      if (handled) return handled
     }
 
       return json({ error: 'Not found' }, 404)
@@ -4128,6 +4685,19 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       .bind(roomName, user.id, identity, access.teacherId, now, now + LIVE_JOIN_PENDING_TTL)
       .run()
 
+    try {
+      const dayKey = new Date(now).toISOString().slice(0, 10)
+      await env.DB.prepare(
+        `INSERT INTO student_session_attendance (user_id, session_key, kind, title, attended_at)
+         VALUES (?1, ?2, 'live', ?3, ?4)
+         ON CONFLICT (user_id, session_key) DO NOTHING`,
+      )
+        .bind(user.id, `lk-${roomName}-${dayKey}`, access.teacherName, now)
+        .run()
+    } catch {
+      /* non-fatal */
+    }
+
     return json({
       status: 'pending',
       teacherPresent,
@@ -4229,11 +4799,27 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       if (requestedRole === 'teacher') {
         const room = await liveTeacherRow(env, user.id)
         if (!room) return json({ error: 'Open your Teacher Room before starting a class.' }, 403)
+        await reapAbandonedSessions(env, room.id)
         // Check plan validity without running the usage-count query: a live
         // session should not depend on unrelated reporting tables.
-        const plan = room.plan ? PLANS[room.plan as RoomPlan['key']] : null
+        const unlimited = room.override_unlimited === 1
+        const conferenceMode = normalizeConferenceMode(room.conference_mode)
+        if (conferenceMode === 'external' && !unlimited) {
+          return json(
+            {
+              error:
+                'Your room uses External Conference (Google Meet / Zoom). Start and embed your class from Live Sessions instead.',
+              externalConference: true,
+            },
+            409,
+          )
+        }
+        const plan =
+          room.plan && PLAN_ORDER.includes(room.plan)
+            ? calculatePlanQuote(room.plan, normalizeStudentTier(room.student_tier), conferenceMode)
+            : null
         const startedAt = room.plan_started_at
-        const expiresAt = plan && startedAt ? startedAt + plan.days * 86400000 : null
+        const expiresAt = effectivePlanExpiresAt(room.plan, startedAt, room.plan_expires_at)
         const authorized =
           !!plan && room.room_status === 'active' && (!expiresAt || expiresAt > Date.now())
         if (!authorized) return json({ error: 'Your room plan is not active.' }, 403)
@@ -4245,6 +4831,68 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         const identity = await liveIdentity('teacher', user.id)
         if (body.identity && clean(body.identity, 120) !== identity)
           return json({ error: 'Identity must match the signed-in user.' }, 403)
+
+        const now = Date.now()
+        const ttlSeconds = unlimited
+          ? LIVEKIT_TOKEN_TTL
+          : Math.min(LIVEKIT_TOKEN_TTL, plan!.maxSessionMinutes * 60)
+
+        // Ensure an active or instant teacher_sessions row exists for History & 15m auto-stop
+        let sessionId: number | null = null
+        try {
+          const activeRow = await env.DB.prepare(
+            "SELECT id FROM teacher_sessions WHERE teacher_id = ?1 AND COALESCE(kind, 'live') = 'live' AND started_at IS NOT NULL AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1",
+          )
+            .bind(room.id)
+            .first<{ id: number }>()
+          if (activeRow) {
+            sessionId = activeRow.id
+            await env.DB.prepare(
+              'UPDATE teacher_sessions SET host_last_seen_at = ?1, host_left_at = NULL WHERE id = ?2',
+            )
+              .bind(now, sessionId)
+              .run()
+          } else {
+            const scheduled = await env.DB.prepare(
+              "SELECT id FROM teacher_sessions WHERE teacher_id = ?1 AND COALESCE(kind, 'live') = 'live' AND started_at IS NULL AND ended_at IS NULL AND starts_at <= ?2 AND ends_at >= ?3 ORDER BY starts_at ASC LIMIT 1",
+            )
+              .bind(room.id, now + 15 * 60_000, now)
+              .first<{ id: number }>()
+            if (scheduled) {
+              sessionId = scheduled.id
+              await env.DB.prepare(
+                "UPDATE teacher_sessions SET started_at = ?1, host_last_seen_at = ?1, host_left_at = NULL, ended_at = NULL, ended_reason = NULL WHERE id = ?2",
+              )
+                .bind(now, sessionId)
+                .run()
+            } else {
+              if (!unlimited && plan!.maxOnlineSessions !== null) {
+                const usedRow = await env.DB.prepare(
+                  "SELECT COUNT(*) AS n FROM teacher_sessions WHERE teacher_id = ?1 AND starts_at >= ?2 AND COALESCE(kind, 'live') != 'board'",
+                )
+                  .bind(room.id, startedAt ?? 0)
+                  .first<{ n: number }>()
+                if ((usedRow?.n ?? 0) >= plan!.maxOnlineSessions) {
+                  return json(
+                    {
+                      error: `Your plan allows ${plan!.maxOnlineSessions} live online sessions. Upgrade or renew to add more.`,
+                    },
+                    403,
+                  )
+                }
+              }
+              const endsAt = now + ttlSeconds * 1000
+              const inserted = await env.DB.prepare(
+                "INSERT INTO teacher_sessions (teacher_id, title, starts_at, ends_at, created_at, kind, provider, started_at, host_last_seen_at) VALUES (?1, 'Live class', ?2, ?3, ?2, 'live', 'empirica', ?2, ?2)",
+              )
+                .bind(room.id, now, endsAt)
+                .run()
+              sessionId = Number(inserted.meta.last_row_id) || null
+            }
+          }
+        } catch {
+          sessionId = null
+        }
 
         const token = await signLiveKitJwt(
           env,
@@ -4261,7 +4909,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           {
             name: displayNameFor(user),
             metadata: JSON.stringify({ role: 'teacher' }),
-            ttlSeconds: LIVEKIT_TOKEN_TTL,
+            ttlSeconds,
           },
         )
 
@@ -4269,13 +4917,21 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           token,
           wsUrl: cfg.wsUrl,
           roomName,
+          teacherId: room.id,
+          sessionId,
           identity,
           role: 'teacher',
           teacherIdentity: identity,
           teacherName: displayNameFor(user),
           speakerRoomName: liveSpeakerRoomName(room.id),
           speakerToken: await teacherSpeakerToken(env, room.id, user),
-          expiresIn: LIVEKIT_TOKEN_TTL,
+          studentTier: plan!.studentTier,
+          maxStudents: unlimited ? null : plan!.maxStudents,
+          maxVideoQuality: unlimited ? '1080p' : plan!.maxVideoQuality,
+          maxHeight: unlimited ? 1080 : plan!.maxHeight,
+          maxBitrateBps: unlimited ? 2_000_000 : plan!.maxBitrateBps,
+          maxSessionMinutes: unlimited ? 120 : plan!.maxSessionMinutes,
+          expiresIn: ttlSeconds,
         })
       }
 
@@ -4423,13 +5079,43 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     const identity = clean(body.identity, 80)
     if (!identity.startsWith('s_')) return json({ error: 'Invalid student identity.' }, 400)
 
+    const unlimited = room.override_unlimited === 1
+    const plan = calculatePlanQuote(
+      PLAN_ORDER.includes(room.plan || '') ? room.plan! : 'free',
+      normalizeStudentTier(room.student_tier),
+      normalizeConferenceMode(room.conference_mode),
+    )
     const now = Date.now()
+    const roomName = liveRoomName(room.id)
+    if (!unlimited) {
+      const approvedRow = await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM live_join_requests
+         WHERE room_name = ?1 AND status = 'approved' AND expires_at > ?2`,
+      )
+        .bind(roomName, now)
+        .first<{ n: number }>()
+      if ((approvedRow?.n ?? 0) >= plan.maxStudents) {
+        await logRoomUsage(env, {
+          teacherId: room.id,
+          kind: 'limit_block',
+          roomName,
+          note: `Live waiting/accept blocked at ${approvedRow?.n ?? 0}/${plan.maxStudents} student cap`,
+        })
+        return json(
+          {
+            error: `Live classroom capacity (${plan.maxStudents} students on ${plan.studentTierLabel}) is full. Upgrade your student tier to admit more.`,
+          },
+          403,
+        )
+      }
+    }
+
     const result = await env.DB.prepare(
       `UPDATE live_join_requests
        SET status = 'approved', decided_at = ?1, expires_at = ?2
        WHERE room_name = ?3 AND identity = ?4 AND status = 'pending' AND expires_at > ?5`,
     )
-      .bind(now, now + LIVE_JOIN_APPROVED_TTL, liveRoomName(room.id), identity, now)
+      .bind(now, now + LIVE_JOIN_APPROVED_TTL, roomName, identity, now)
       .run()
     if (!result.meta.changes)
       return json({ error: 'That request has expired or was already handled.' }, 404)
@@ -4677,7 +5363,17 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       return json({ error: 'Too many screen-share requests. Wait a moment.' }, 429)
 
     try {
-      const ingress = await createTeacherScreenIngress(env, room.id, user)
+      const unlimited = room.override_unlimited === 1
+      const plan = calculatePlanQuote(
+        PLAN_ORDER.includes(room.plan || '') ? room.plan! : 'free',
+        normalizeStudentTier(room.student_tier),
+      )
+      const ingress = await createTeacherScreenIngress(
+        env,
+        room.id,
+        user,
+        unlimited ? 1080 : plan.maxHeight,
+      )
       return json({ ok: true, ...ingress, roomName: liveRoomName(room.id) })
     } catch (err) {
       return json(
@@ -4753,6 +5449,20 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     }
   }
 
+  /** Teacher: signal temporary exit from live room (starts 15-min host-absence auto-stop clock). */
+  if (path === '/api/livekit/room/leave' && method === 'POST') {
+    if (!teacher) return json({ error: 'Forbidden — teachers only.' }, 403)
+    const room = await liveTeacherRow(env, user.id)
+    if (!room) return json({ error: 'No teacher room linked to this account.' }, 403)
+    await env.DB.prepare(
+      "UPDATE teacher_sessions SET host_left_at = ?1 WHERE teacher_id = ?2 AND COALESCE(kind, 'live') = 'live' AND started_at IS NOT NULL AND ended_at IS NULL AND host_left_at IS NULL",
+    )
+      .bind(Date.now(), room.id)
+      .run()
+      .catch(() => {})
+    return json({ ok: true })
+  }
+
   /** Teacher: end the class for everyone. */
   if (path === '/api/livekit/room/end' && method === 'POST') {
     if (!teacher) return json({ error: 'Forbidden — teachers only.' }, 403)
@@ -4782,7 +5492,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           /* waiting-room table may not exist on an older deployment */
         })
       await env.DB.prepare(
-        'UPDATE teacher_sessions SET ended_at = ?1 WHERE teacher_id = ?2 AND started_at IS NOT NULL AND ended_at IS NULL',
+        "UPDATE teacher_sessions SET ended_at = ?1, ended_reason = COALESCE(ended_reason, 'manual'), host_left_at = NULL WHERE teacher_id = ?2 AND started_at IS NOT NULL AND ended_at IS NULL",
       )
         .bind(Date.now(), room.id)
         .run()
@@ -4819,6 +5529,99 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     }
   }
 
+  if (path === '/api/livekit/usage-ping' && method === 'POST') {
+    if (!teacher) return json({ error: 'Forbidden — teachers only.' }, 403)
+    const room = await liveTeacherRow(env, user.id)
+    if (!room) return json({ error: 'No teacher room linked to this account.' }, 403)
+    const body = await readJson<{
+      roomName?: string
+      durationSec?: number
+      participants?: number
+      bytesEstimated?: number
+      quality?: string
+      downscaledFromHeight?: number
+      sourceLabel?: string
+    }>(request)
+    const durationSec = Math.max(0, Math.min(180, Math.round(Number(body.durationSec ?? 30))))
+    const participants = Math.max(1, Math.min(1000, Math.round(Number(body.participants ?? 1))))
+    const bytesEstimated = Math.max(0, Math.round(Number(body.bytesEstimated ?? 0)))
+    const plan = calculatePlanQuote(
+      PLAN_ORDER.includes(room.plan || '') ? room.plan! : 'free',
+      normalizeStudentTier(room.student_tier),
+      normalizeConferenceMode(room.conference_mode),
+    )
+    const roomName = clean(body.roomName, 80) || liveRoomName(room.id)
+    const quality = body.quality === '1080p' ? '1080p' : plan.maxVideoQuality
+
+    await env.DB.prepare(
+      "UPDATE teacher_sessions SET host_last_seen_at = ?1, host_left_at = NULL WHERE teacher_id = ?2 AND COALESCE(kind, 'live') = 'live' AND started_at IS NOT NULL AND ended_at IS NULL",
+    )
+      .bind(Date.now(), room.id)
+      .run()
+      .catch(() => {})
+
+    await logRoomUsage(env, {
+      teacherId: room.id,
+      kind: 'live_ping',
+      roomName,
+      durationSec,
+      participants,
+      bytesEstimated,
+      quality,
+    })
+
+    if (
+      body.downscaledFromHeight &&
+      Number(body.downscaledFromHeight) > plan.maxHeight &&
+      room.override_unlimited !== 1
+    ) {
+      await logRoomUsage(env, {
+        teacherId: room.id,
+        kind: 'downscale_live',
+        roomName,
+        quality: `${plan.maxHeight}p`,
+        note: `${clean(body.sourceLabel, 40) || 'stream'} ${Math.round(Number(body.downscaledFromHeight))}p → ${plan.maxHeight}p`,
+      })
+    }
+    return json({ ok: true })
+  }
+
+  if (path === '/api/teacher/room/usage-ping' && method === 'POST') {
+    if (!teacher) return json({ error: 'Forbidden — teachers only.' }, 403)
+    const room = await liveTeacherRow(env, user.id)
+    if (!room) return json({ error: 'No teacher room linked to this account.' }, 403)
+    const body = await readJson<{
+      sessionId?: number
+      kind?: string
+      durationSec?: number
+      participants?: number
+      bytesEstimated?: number
+      quality?: string
+      note?: string
+    }>(request)
+    const kind = body.kind === 'downscale_live' ? 'downscale_live' : 'board_ping'
+    if (body.sessionId) {
+      await env.DB.prepare(
+        'UPDATE teacher_sessions SET host_last_seen_at = ?1, host_left_at = NULL WHERE id = ?2 AND teacher_id = ?3 AND ended_at IS NULL',
+      )
+        .bind(Date.now(), Number(body.sessionId), room.id)
+        .run()
+        .catch(() => {})
+    }
+    await logRoomUsage(env, {
+      teacherId: room.id,
+      sessionId: body.sessionId ? Number(body.sessionId) : null,
+      kind,
+      roomName: body.sessionId ? `board-${Number(body.sessionId)}` : null,
+      durationSec: Math.max(0, Math.min(180, Math.round(Number(body.durationSec ?? 30)))),
+      participants: Math.max(1, Math.min(1000, Math.round(Number(body.participants ?? 1)))),
+      bytesEstimated: Math.max(0, Math.round(Number(body.bytesEstimated ?? 0))),
+      quality: clean(body.quality, 24) || 'audio',
+      note: clean(body.note, 200) || null,
+    })
+    return json({ ok: true })
+  }
+
   if (path === '/api/courses/enroll' && method === 'POST') {
     const body = await readJson<{ courseId?: number; installments?: number }>(request)
     const courseId = Number(body.courseId)
@@ -4849,6 +5652,30 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     const priceEgp = Math.round(Number(course.price ?? 0))
     const free = priceEgp <= 0
     const isAdmin = user.is_admin === 1
+
+    if (!isAdmin) {
+      const alreadyWithTeacher = await env.DB.prepare(
+        'SELECT 1 AS ok FROM enrollments e JOIN courses c ON c.id = e.course_id WHERE c.teacher_id = ?1 AND e.user_id = ?2 LIMIT 1',
+      )
+        .bind(course.teacher_id, user.id)
+        .first<{ ok: number }>()
+      if (!alreadyWithTeacher) {
+        const cap = await teacherStudentCapacity(env, course.teacher_id)
+        if (!cap.unlimited && cap.maxStudents !== null && cap.enrolled >= cap.maxStudents) {
+          await logRoomUsage(env, {
+            teacherId: course.teacher_id,
+            kind: 'limit_block',
+            note: `Course ${courseId} enroll blocked at ${cap.enrolled}/${cap.maxStudents} student cap`,
+          })
+          return json(
+            {
+              error: `${course.teacher_name}'s room has reached its plan capacity (${cap.maxStudents} students).`,
+            },
+            403,
+          )
+        }
+      }
+    }
 
     // Free courses and admin previews enroll immediately, exactly as before.
     if (free || isAdmin) {
@@ -5011,11 +5838,128 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
 
   /* ---------- room plans ---------- */
   if (path === '/api/plans' && method === 'GET') {
-    return json(Object.values(PLANS))
+    const now = Date.now()
+    const studentTier = normalizeStudentTier(url.searchParams.get('studentTier'))
+    const conferenceMode = normalizeConferenceMode(url.searchParams.get('conferenceMode'))
+    const igcse = getIgcseSessionWindow(now)
+    return json(
+      PLAN_ORDER.map((k) => {
+        const plan = calculatePlanQuote(k, studentTier, conferenceMode)
+        const savings = computePlanSavingsVsMonthly(plan.key, now, studentTier, conferenceMode)
+        return {
+          ...plan,
+          ...savings,
+          ...(plan.billingType === 'igcse_session'
+            ? { igcseSessionLabel: igcse.label, igcseSessionEndsAt: igcse.endMs }
+            : {}),
+        }
+      }),
+    )
+  }
+
+  if (path === '/api/plans/matrix' && method === 'GET') {
+    const now = Date.now()
+    const igcse = getIgcseSessionWindow(now)
+    const conferenceModes = getConferenceMatrix(now)
+    return json({
+      conferenceModes: CONFERENCE_MODES,
+      studentTiers: STUDENT_TIER_ORDER.map((k) => STUDENT_TIERS[k as keyof typeof STUDENT_TIERS]),
+      matrix: conferenceModes.empirica,
+      matrices: conferenceModes,
+      igcseSessionLabel: igcse.label,
+      igcseSessionEndsAt: igcse.endMs,
+    })
+  }
+
+  /* ---------- student/teacher external conference room details ---------- */
+  const extSessionMatch = path.match(/^\/api\/sessions\/(\d+)\/external$/)
+  if (extSessionMatch && method === 'GET') {
+    const sessionId = Number(extSessionMatch[1])
+    const s = await env.DB.prepare(
+      `SELECT ts.id, ts.title, ts.starts_at, ts.ends_at, ts.started_at, ts.ended_at, ts.ended_reason,
+              ts.kind, ts.provider, ts.meet_url_enc, t.id AS teacher_id, t.name AS teacher_name,
+              t.user_id AS teacher_user_id, t.room_status, t.external_meet_url_enc
+       FROM teacher_sessions ts
+       JOIN teachers t ON t.id = ts.teacher_id
+       WHERE ts.id = ?1`,
+    )
+      .bind(sessionId)
+      .first<{
+        id: number
+        title: string
+        starts_at: number
+        ends_at: number
+        started_at: number | null
+        ended_at: number | null
+        ended_reason: string | null
+        kind: string | null
+        provider: string | null
+        meet_url_enc: string | null
+        teacher_id: number
+        teacher_name: string
+        teacher_user_id: string | null
+        room_status: string
+        external_meet_url_enc: string | null
+      }>()
+    if (!s) return json({ error: 'Session not found.' }, 404)
+    await reapAbandonedSessions(env, s.teacher_id)
+    const fresh = await env.DB.prepare(
+      'SELECT started_at, ended_at, ended_reason FROM teacher_sessions WHERE id = ?1',
+    )
+      .bind(sessionId)
+      .first<{ started_at: number | null; ended_at: number | null; ended_reason: string | null }>()
+    const startedAt = fresh ? fresh.started_at : s.started_at
+    const endedAt = fresh ? fresh.ended_at : s.ended_at
+    const endedReason = fresh ? fresh.ended_reason : s.ended_reason
+
+    const isHost = s.teacher_user_id === user.id || user.is_admin === 1
+    if (!isHost) {
+      if (user.role !== 'student' || s.room_status !== 'active' || !(await accessToTeacher(env, user.id, s.teacher_id))) {
+        return json({ error: 'You do not have access to this class.' }, 403)
+      }
+    }
+
+    const now = Date.now()
+    const revealable = isHost || (startedAt !== null && endedAt === null) || (now >= s.starts_at - 10 * 60_000 && now <= s.ends_at && !endedAt)
+    const enc = s.meet_url_enc || s.external_meet_url_enc
+    const rawUrl = revealable && enc ? await decryptAtRest(env, enc) : null
+    const parsed = rawUrl ? parseExternalMeetingUrl(rawUrl) : null
+
+    if (!isHost && startedAt !== null && endedAt === null) {
+      try {
+        await env.DB.prepare(
+          `INSERT INTO student_session_attendance (user_id, session_key, kind, title, attended_at)
+           VALUES (?1, ?2, 'live', ?3, ?4)
+           ON CONFLICT (user_id, session_key) DO NOTHING`,
+        )
+          .bind(user.id, `ext-${s.id}`, s.title, now)
+          .run()
+      } catch {
+        /* non-fatal */
+      }
+    }
+
+    return json({
+      id: s.id,
+      title: s.title,
+      startsAt: s.starts_at,
+      endsAt: s.ends_at,
+      startedAt,
+      endedAt,
+      endedReason,
+      teacherId: s.teacher_id,
+      teacherName: s.teacher_name,
+      isHost,
+      status: endedAt ? 'ended' : startedAt ? 'live' : 'waiting',
+      provider: parsed?.provider ?? (s.provider === 'zoom' || s.provider === 'google_meet' ? s.provider : 'google_meet'),
+      meetUrl: parsed?.url ?? null,
+      embedUrl: parsed?.embedUrl ?? null,
+    })
   }
 
   /* ---------- student live sessions (scheduled by their teachers) ---------- */
   if (path === '/api/me/live-sessions' && method === 'GET') {
+    await reapAbandonedSessions(env)
     const now = Date.now()
     let allowedTeachers: Set<number> | null = null
     if (user.is_admin !== 1) {
@@ -5034,7 +5978,10 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     }
     const { results } = await env.DB.prepare(
       `SELECT DISTINCT ts.id, ts.title, ts.starts_at, ts.ends_at, ts.started_at, ts.ended_at,
-              ts.meet_url_enc, ts.kind, t.id AS teacher_id, t.name AS teacher_name
+              ts.meet_url_enc, ts.kind, COALESCE(ts.provider, 'empirica') AS provider,
+              t.id AS teacher_id, t.name AS teacher_name,
+              COALESCE(t.conference_mode, 'empirica') AS conference_mode,
+              t.external_meet_url_enc
        FROM teacher_sessions ts
        JOIN teachers t ON t.id = ts.teacher_id
        JOIN courses c ON c.teacher_id = t.id
@@ -5055,15 +6002,20 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         ended_at: number | null
         meet_url_enc: string | null
         kind: string | null
+        provider: string
         teacher_id: number
         teacher_name: string
+        conference_mode: string
+        external_meet_url_enc: string | null
       }>()
     const out = []
     for (const r of results || []) {
       if (allowedTeachers && !allowedTeachers.has(r.teacher_id)) continue
-      // The optional Meet link is only for enrolled students, and only from
-      // 10 minutes before the session until it ends.
-      const revealable = now >= r.starts_at - 10 * 60 * 1000 && now <= r.ends_at
+      const isLive = r.started_at !== null && r.ended_at === null
+      const revealable = isLive || (now >= r.starts_at - 10 * 60 * 1000 && now <= r.ends_at)
+      const enc = r.meet_url_enc || (r.conference_mode === 'external' && r.kind !== 'board' ? r.external_meet_url_enc : null)
+      const rawUrl = revealable && enc ? await decryptAtRest(env, enc) : null
+      const parsed = rawUrl ? parseExternalMeetingUrl(rawUrl) : null
       out.push({
         id: r.id,
         title: r.title,
@@ -5071,7 +6023,10 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         endsAt: r.ends_at,
         startedAt: r.started_at,
         endedAt: r.ended_at,
-        meetUrl: revealable && r.meet_url_enc ? await decryptAtRest(env, r.meet_url_enc) : null,
+        meetUrl: parsed?.url ?? rawUrl,
+        embedUrl: parsed?.embedUrl ?? null,
+        provider: parsed?.provider ?? (r.kind === 'board' ? 'board' : r.provider),
+        conferenceMode: normalizeConferenceMode(r.conference_mode),
         teacherId: r.teacher_id,
         teacherName: r.teacher_name,
         roomName: liveRoomName(r.teacher_id),
@@ -5163,25 +6118,84 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   const meLesson = path.match(/^\/api\/me\/lessons\/(\d+)$/)
   if (meLesson && method === 'GET') {
     const lessonId = Number(meLesson[1])
-    const lesson = await env.DB.prepare(
-      `SELECT l.id, l.title, l.description, l.video_url, l.storage_path, l.position, l.course_id, c.name AS course_name
-       FROM lessons l JOIN courses c ON c.id = l.course_id WHERE l.id = ?1`,
-    )
-      .bind(lessonId)
-      .first<{
-        id: number
-        title: string
-        description: string | null
-        video_url: string | null
-        storage_path: string | null
-        position: number
-        course_id: number
-        course_name: string
-      }>()
+    let lesson: {
+      id: number
+      title: string
+      description: string | null
+      video_url: string | null
+      storage_path: string | null
+      max_height: number | null
+      source_height: number | null
+      position: number
+      course_id: number
+      course_name: string
+      teacher_plan: string | null
+      teacher_student_tier: string | null
+      override_unlimited: number | null
+    } | null = null
+    try {
+      lesson = await env.DB.prepare(
+        `SELECT l.id, l.title, l.description, l.video_url, l.storage_path,
+                l.max_height, l.source_height, l.position, l.course_id, c.name AS course_name,
+                t.plan AS teacher_plan, t.student_tier AS teacher_student_tier, t.override_unlimited
+         FROM lessons l
+         JOIN courses c ON c.id = l.course_id
+         JOIN teachers t ON t.id = c.teacher_id
+         WHERE l.id = ?1`,
+      )
+        .bind(lessonId)
+        .first()
+    } catch {
+      const legacy = await env.DB.prepare(
+        `SELECT l.id, l.title, l.description, l.video_url, l.storage_path, l.position, l.course_id, c.name AS course_name
+         FROM lessons l JOIN courses c ON c.id = l.course_id WHERE l.id = ?1`,
+      )
+        .bind(lessonId)
+        .first<{
+          id: number
+          title: string
+          description: string | null
+          video_url: string | null
+          storage_path: string | null
+          position: number
+          course_id: number
+          course_name: string
+        }>()
+      if (legacy) {
+        lesson = {
+          ...legacy,
+          max_height: null,
+          source_height: null,
+          teacher_plan: 'free',
+          teacher_student_tier: 's15',
+          override_unlimited: 0,
+        }
+      }
+    }
     if (!lesson) return json({ error: 'Lesson not found.' }, 404)
     const access = await courseAccess(env, user.id, lesson.course_id, user.is_admin === 1)
     const denied = courseAccessDenied(access)
     if (denied) return denied
+    const unlimited = lesson.override_unlimited === 1
+    const planQuote = calculatePlanQuote(
+      PLAN_ORDER.includes(lesson.teacher_plan || '') ? lesson.teacher_plan! : 'free',
+      normalizeStudentTier(lesson.teacher_student_tier),
+    )
+    const planHeight = unlimited ? 4320 : planQuote.maxHeight
+    const effectiveMaxHeight = lesson.max_height
+      ? Math.min(lesson.max_height, planHeight)
+      : Math.min(planHeight, 1080)
+    const maxVideoQuality = effectiveMaxHeight <= 720 ? '720p' : '1080p'
+    let servedVideoUrl = lesson.video_url
+    if (
+      servedVideoUrl &&
+      servedVideoUrl.includes('youtube-nocookie.com/embed/') &&
+      effectiveMaxHeight <= 720 &&
+      !servedVideoUrl.includes('vq=')
+    ) {
+      servedVideoUrl += `${servedVideoUrl.includes('?') ? '&' : '?'}vq=hd720`
+    }
+
     const prog = await env.DB.prepare(
       'SELECT completed_at FROM lesson_progress WHERE user_id = ?1 AND lesson_id = ?2',
     )
@@ -5201,8 +6215,12 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       id: lesson.id,
       title: lesson.title,
       description: lesson.description,
-      videoUrl: lesson.video_url,
+      videoUrl: servedVideoUrl,
       storagePath: lesson.storage_path,
+      maxHeight: effectiveMaxHeight,
+      maxVideoQuality,
+      sourceHeight: lesson.source_height,
+      downscaled: !!(lesson.source_height && lesson.source_height > effectiveMaxHeight),
       position: lesson.position,
       courseId: lesson.course_id,
       courseName: lesson.course_name,
@@ -5269,6 +6287,17 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   if (path === '/api/me/homework' && method === 'GET') {
     const allowedCourses =
       user.is_admin === 1 ? null : await accessibleCourseIds(env, user.id)
+    let completedMap = new Map<number, number>()
+    try {
+      const { results: compRows } = await env.DB.prepare(
+        'SELECT homework_id, completed_at FROM homework_completions WHERE user_id = ?1',
+      )
+        .bind(user.id)
+        .all<{ homework_id: number; completed_at: number }>()
+      for (const c of compRows || []) completedMap.set(c.homework_id, c.completed_at)
+    } catch {
+      /* table may not exist yet */
+    }
     const { results } = await env.DB.prepare(
       `SELECT h.id, h.title, h.description, h.due_at, h.created_at, h.course_id,
               c.name AS course_name, t.name AS teacher_name
@@ -5292,17 +6321,72 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     return json(
       (results || [])
         .filter((r) => !allowedCourses || allowedCourses.has(r.course_id))
-        .map((r) => ({
-          id: r.id,
-          title: r.title,
-          description: r.description,
-          dueAt: r.due_at,
-          createdAt: r.created_at,
-          courseId: r.course_id,
-          courseName: r.course_name,
-          teacherName: r.teacher_name,
-        })),
+        .map((r) => {
+          const completedAt = completedMap.get(r.id) ?? null
+          return {
+            id: r.id,
+            title: r.title,
+            description: r.description,
+            dueAt: r.due_at,
+            createdAt: r.created_at,
+            courseId: r.course_id,
+            courseName: r.course_name,
+            teacherName: r.teacher_name,
+            completed: completedAt !== null,
+            completedAt,
+          }
+        }),
     )
+  }
+
+  const hwToggleMatch = path.match(/^\/api\/me\/homework\/(\d+)\/toggle$/)
+  if (hwToggleMatch && method === 'POST') {
+    const homeworkId = Number(hwToggleMatch[1])
+    const hw = await env.DB.prepare(
+      `SELECT h.id, h.course_id FROM homework h
+       WHERE h.id = ?1 AND h.course_id IN (SELECT course_id FROM enrollments WHERE user_id = ?2)`,
+    )
+      .bind(homeworkId, user.id)
+      .first<{ id: number; course_id: number }>()
+    if (!hw) return json({ error: 'Homework not found.' }, 404)
+    const body = await readJson<{ done?: boolean }>(request)
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS homework_completions (
+         user_id TEXT NOT NULL,
+         homework_id INTEGER NOT NULL,
+         completed_at INTEGER NOT NULL,
+         PRIMARY KEY (user_id, homework_id)
+       )`,
+    ).run()
+    const now = Date.now()
+    if (body.done === false) {
+      await env.DB.prepare(
+        'DELETE FROM homework_completions WHERE user_id = ?1 AND homework_id = ?2',
+      )
+        .bind(user.id, homeworkId)
+        .run()
+      return json({ ok: true, completed: false, completedAt: null })
+    }
+    await env.DB.prepare(
+      `INSERT INTO homework_completions (user_id, homework_id, completed_at)
+       VALUES (?1, ?2, ?3)
+       ON CONFLICT (user_id, homework_id) DO UPDATE SET completed_at = ?3`,
+    )
+      .bind(user.id, homeworkId, now)
+      .run()
+    return json({ ok: true, completed: true, completedAt: now })
+  }
+
+  if (path === '/api/me/tour-done' && method === 'POST') {
+    const now = Date.now()
+    try {
+      await env.DB.prepare('UPDATE users SET student_tour_done_at = ?1 WHERE id = ?2')
+        .bind(now, user.id)
+        .run()
+    } catch {
+      // Safe fallback if migration has not run yet
+    }
+    return json({ ok: true, completedAt: now })
   }
 
   if (path === '/api/me/overview' && method === 'GET') {
@@ -5380,21 +6464,128 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       })
     }
 
-    // streak: distinct completion days
-    const { results: days } = await env.DB.prepare(
-      `SELECT DISTINCT DATE(completed_at / 1000, 'unixepoch') AS d
-       FROM lesson_progress WHERE user_id = ?1 ORDER BY d DESC`,
+    // Study activity grid & streak across lessons, homework, and live/board sessions
+    const byDate = new Map<string, { lessons: number; homework: number; sessions: number }>()
+    const bumpDate = (d: string | null | undefined, field: 'lessons' | 'homework' | 'sessions', n: number) => {
+      if (!d || n <= 0) return
+      const cur = byDate.get(d) ?? { lessons: 0, homework: 0, sessions: 0 }
+      cur[field] += n
+      byDate.set(d, cur)
+    }
+
+    const { results: lessonDayRows } = await env.DB.prepare(
+      `SELECT DATE(completed_at / 1000, 'unixepoch') AS d, COUNT(*) AS n
+       FROM lesson_progress WHERE user_id = ?1 AND completed_at IS NOT NULL GROUP BY d`,
     )
       .bind(user.id)
-      .all<{ d: string }>()
+      .all<{ d: string; n: number }>()
+    for (const r of lessonDayRows || []) bumpDate(r.d, 'lessons', Number(r.n) || 0)
+
+    try {
+      const { results: hwDayRows } = await env.DB.prepare(
+        `SELECT DATE(completed_at / 1000, 'unixepoch') AS d, COUNT(*) AS n
+         FROM homework_completions WHERE user_id = ?1 GROUP BY d`,
+      )
+        .bind(user.id)
+        .all<{ d: string; n: number }>()
+      for (const r of hwDayRows || []) bumpDate(r.d, 'homework', Number(r.n) || 0)
+    } catch {
+      /* homework_completions table optional */
+    }
+
+    const sessionDayMap = new Map<string, number>()
+    try {
+      const { results: attRows } = await env.DB.prepare(
+        `SELECT DATE(attended_at / 1000, 'unixepoch') AS d, COUNT(*) AS n
+         FROM student_session_attendance WHERE user_id = ?1 GROUP BY d`,
+      )
+        .bind(user.id)
+        .all<{ d: string; n: number }>()
+      for (const r of attRows || []) {
+        if (r.d) sessionDayMap.set(r.d, (sessionDayMap.get(r.d) ?? 0) + (Number(r.n) || 0))
+      }
+    } catch {
+      /* student_session_attendance table optional */
+    }
+    try {
+      const { results: joinRows } = await env.DB.prepare(
+        `SELECT DATE(requested_at / 1000, 'unixepoch') AS d, COUNT(*) AS n
+         FROM live_join_requests WHERE user_id = ?1 GROUP BY d`,
+      )
+        .bind(user.id)
+        .all<{ d: string; n: number }>()
+      for (const r of joinRows || []) {
+        if (r.d) sessionDayMap.set(r.d, Math.max(sessionDayMap.get(r.d) ?? 0, Number(r.n) || 0))
+      }
+    } catch {
+      /* live_join_requests optional */
+    }
+    for (const [d, n] of sessionDayMap.entries()) bumpDate(d, 'sessions', n)
+
+    // Current streak (counting today, or continuing from yesterday if today has 0 so far)
     let streak = 0
-    const day = new Date()
+    const cursor = new Date()
+    const todayIso = cursor.toISOString().slice(0, 10)
+    if (!byDate.has(todayIso)) {
+      const y = new Date(cursor.getTime() - 86_400_000)
+      const yIso = y.toISOString().slice(0, 10)
+      if (byDate.has(yIso)) {
+        cursor.setUTCDate(cursor.getUTCDate() - 1)
+      }
+    }
     for (;;) {
-      const iso = day.toISOString().slice(0, 10)
-      if ((days || []).some((x) => x.d === iso)) {
+      const iso = cursor.toISOString().slice(0, 10)
+      const entry = byDate.get(iso)
+      if (entry && entry.lessons + entry.homework + entry.sessions > 0) {
         streak++
-        day.setDate(day.getDate() - 1)
-      } else break
+        cursor.setUTCDate(cursor.getUTCDate() - 1)
+      } else {
+        break
+      }
+    }
+
+    // Best streak & activityDays array
+    const sortedDates = [...byDate.keys()].sort()
+    let longestStreak = streak
+    let run = 0
+    let prevMs: number | null = null
+    let lessonsYear = 0
+    let homeworkYear = 0
+    let sessionsYear = 0
+    const yearCutoffIso = new Date(Date.now() - 371 * 86_400_000).toISOString().slice(0, 10)
+    const activityDays: Array<{
+      date: string
+      count: number
+      lessons: number
+      homework: number
+      sessions: number
+    }> = []
+
+    for (const d of sortedDates) {
+      const item = byDate.get(d)!
+      const count = item.lessons + item.homework + item.sessions
+      if (count <= 0) continue
+      const ms = Date.parse(`${d}T00:00:00Z`)
+      if (prevMs !== null && Math.round((ms - prevMs) / 86_400_000) === 1) {
+        run += 1
+      } else {
+        run = 1
+      }
+      if (run > longestStreak) longestStreak = run
+      prevMs = ms
+
+      if (d >= yearCutoffIso) {
+        lessonsYear += item.lessons
+        homeworkYear += item.homework
+        sessionsYear += item.sessions
+        activityDays.push({
+          date: d,
+          count,
+          lessons: item.lessons,
+          homework: item.homework,
+          sessions: item.sessions,
+        })
+      }
     }
 
     const lessonsFinished = done?.n ?? 0
@@ -5405,6 +6596,14 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       coursesEnrolled: enrolled?.n ?? 0,
       masteryPct: lessonsTotal > 0 ? Math.round((lessonsFinished / lessonsTotal) * 100) : 0,
       streakDays: streak,
+      longestStreak,
+      activityDays,
+      activityTotals: {
+        total: lessonsYear + homeworkYear + sessionsYear,
+        lessons: lessonsYear,
+        homework: homeworkYear,
+        sessions: sessionsYear,
+      },
       recent: (recent || []).map((r) => ({
         id: r.id,
         title: r.title,
@@ -5566,13 +6765,16 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   if (paymentRoute && method === 'GET') {
     const found = await paymentForViewer(env, user, Number(paymentRoute[1]))
     if (!found) return json({ error: 'Payment not found.' }, 404)
-    const hasProof = await env.DB.prepare('SELECT 1 FROM payment_proofs WHERE payment_id = ?1')
+    const proof = await env.DB.prepare(
+      'SELECT sender_number FROM payment_proofs WHERE payment_id = ?1',
+    )
       .bind(found.row.id)
-      .first()
+      .first<{ sender_number: string | null }>()
     return json({
       ...paymentJson(found.row, true),
       viewerRole: found.role,
-      hasProof: !!hasProof,
+      hasProof: !!proof,
+      senderNumber: proof?.sender_number ?? null,
       canPay:
         found.role === 'student' &&
         ['awaiting_payment', 'rejected'].includes(found.row.status),
@@ -5626,7 +6828,12 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     if (!['awaiting_payment', 'rejected', 'submitted'].includes(row.status))
       return json({ error: 'This installment is already settled.' }, 409)
 
-    const body = await readJson<{ image?: unknown }>(request, 2_500_000)
+    const body = await readJson<{ image?: unknown; senderNumber?: unknown }>(request, 2_500_000)
+    const sender = validateSenderNumber(body.senderNumber)
+    if (!sender.ok || !sender.value) {
+      return json({ error: sender.error || 'Enter the phone number you transferred from.' }, 400)
+    }
+    const senderNumber = sender.value
     const proof = parsePaymentProof(body.image)
     if ('error' in proof) return json({ error: proof.error }, 400)
 
@@ -5669,12 +6876,12 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     }
 
     await env.DB.prepare(
-      `INSERT INTO payment_proofs (payment_id, image, mime, size, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5)
+      `INSERT INTO payment_proofs (payment_id, image, mime, size, sender_number, created_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6)
        ON CONFLICT (payment_id) DO UPDATE SET
-         image = ?2, mime = ?3, size = ?4, created_at = ?5`,
+         image = ?2, mime = ?3, size = ?4, sender_number = ?5, created_at = ?6`,
     )
-      .bind(row.id, proof.dataUrl, proof.mime, proof.size, now)
+      .bind(row.id, proof.dataUrl, proof.mime, proof.size, senderNumber, now)
       .run()
 
     const updated = await env.DB.prepare(
@@ -5691,7 +6898,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       const title = `Payment submitted · ${studentNameOf(row)} · ${row.course_name}`
       const notifBody = `Installment ${row.installment_no}/${row.installments} · ${formatEgpMinor(
         row.amount_minor,
-      )} · code ${row.code}`
+      )} · code ${row.code} · from ${senderNumber}`
       await createNotification(
         env,
         row.teacher_user_id,
@@ -5709,12 +6916,14 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         const safeCourse = escapeHtml(row.course_name)
         const safeAmount = escapeHtml(formatEgpMinor(row.amount_minor))
         const safeCode = escapeHtml(row.code)
+        const safeSender = escapeHtml(senderNumber)
         const paymentsUrl = `${appBaseUrl(env)}/app/teacher/payments`
         const text =
           `${studentNameOf(row)} submitted an InstaPay payment for ${row.course_name}.\n\n` +
           `Installment: ${row.installment_no} of ${row.installments}\n` +
           `Amount: ${formatEgpMinor(row.amount_minor)}\n` +
-          `Transaction code: ${row.code}\n\n` +
+          `Transaction code: ${row.code}\n` +
+          `Sender number: ${senderNumber}\n\n` +
           `Review it here: ${paymentsUrl}`
         const html =
           `<div style="font-family:Inter,'Segoe UI',sans-serif;max-width:540px;margin:0 auto;padding:28px 20px;color:#2c2119;background:#fdfaf5;border:1px solid #e4d9c9;border-radius:12px;">` +
@@ -5722,14 +6931,15 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           `<p style="font-size:14px;line-height:1.6;"><strong>${safeStudent}</strong> submitted an InstaPay payment for <strong>${safeCourse}</strong>.</p>` +
           `<table style="font-size:14px;line-height:1.7;margin:16px 0;"><tr><td style="padding-right:14px;color:#8a7868;">Installment</td><td>${row.installment_no} of ${row.installments}</td></tr>` +
           `<tr><td style="padding-right:14px;color:#8a7868;">Amount</td><td><strong>${safeAmount}</strong></td></tr>` +
-          `<tr><td style="padding-right:14px;color:#8a7868;">Code</td><td><code>${safeCode}</code></td></tr></table>` +
+          `<tr><td style="padding-right:14px;color:#8a7868;">Code</td><td><code>${safeCode}</code></td></tr>` +
+          `<tr><td style="padding-right:14px;color:#8a7868;">Sender number</td><td>${safeSender}</td></tr></table>` +
           `<p><a href="${paymentsUrl}" style="background:#8a6242;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-weight:600;display:inline-block;">Review the payment</a></p>` +
           `<p style="font-size:11.5px;color:#8a7868;">The screenshot is private and is never attached to email.</p></div>`
         background(sendPaymentEmail(env, teacherEmail.email, title, text, html))
       }
     }
 
-    return json({ ok: true, status: 'submitted' })
+    return json({ ok: true, status: 'submitted', senderNumber })
   }
 
   if (proofRoute && method === 'GET') {
@@ -5874,30 +7084,48 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       })
     }
 
-    if (path === '/api/teacher/room/plan' && method === 'POST') {
-      const body = await readJson<{ plan?: string }>(request)
-      const p = body.plan && PLANS[body.plan as RoomPlan['key']]
-      if (!p) return json({ error: 'Unknown plan.' }, 400)
-      if (state.plan?.active && state.plan.key !== 'free')
-        return json({ error: 'Plan still active — ask admin to change it.' }, 409)
-      // A free trial is a one-time offer. Paid plans are activated by the
-      // admin after payment; the teacher can request one, but not self-grant it.
-      if (p.key === 'free' && room.plan_started_at)
-        return json(
-          { error: 'Your free trial has already been used. Ask the admin to activate a plan.' },
-          409,
+    if (path === '/api/teacher/room/external-link' && method === 'PUT') {
+      const body = await readJson<{ meetUrl?: string | null }>(request)
+      const raw = clean(body.meetUrl, 500)
+      if (!raw) {
+        await env.DB.prepare(
+          'UPDATE teachers SET external_meet_url_enc = NULL, external_provider = NULL WHERE id = ?1',
         )
-      const pending = p.key !== 'free'
-      const now = Date.now()
+          .bind(room.id)
+          .run()
+        return json({ ok: true, configured: false, provider: null, url: null })
+      }
+      const parsed = parseExternalMeetingUrl(raw)
+      if (!parsed) {
+        return json(
+          { error: 'Enter a valid Google Meet (https://meet.google.com/…) or Zoom (https://zoom.us/j/…) link.' },
+          400,
+        )
+      }
+      const encrypted = await encryptAtRest(env, parsed.url)
+      if (!encrypted) {
+        return json(
+          { error: 'Encryption is not configured on this server (TOKEN_ENC_KEY), so the meeting link cannot be saved.' },
+          503,
+        )
+      }
       await env.DB.prepare(
-        'UPDATE teachers SET plan = ?1, plan_started_at = ?2, room_status = ?3 WHERE id = ?4',
+        'UPDATE teachers SET external_meet_url_enc = ?1, external_provider = ?2 WHERE id = ?3',
       )
-        .bind(p.key, now, pending ? 'pending' : 'active', room.id)
+        .bind(encrypted, parsed.provider, room.id)
         .run()
-      await env.DB.prepare('INSERT INTO teacher_plan_history (teacher_id, plan, started_at, created_at) VALUES (?1, ?2, ?3, ?4)')
-        .bind(room.id, p.key, now, now)
-        .run()
-      return json({ ok: true, plan: p.key, pending })
+      return json({ ok: true, configured: true, provider: parsed.provider, url: parsed.url })
+    }
+
+    if (
+      path === '/api/teacher/room/plan' ||
+      path.startsWith('/api/teacher/room/payments')
+    ) {
+      const handled = await handleTeacherRoomSubscriptionRoute(
+        buildRoomSubDeps(request, env, path, method, user),
+        room,
+      )
+      if (handled) return handled
     }
 
     if (path === '/api/teacher/my-courses' && method === 'GET') {
@@ -6039,11 +7267,20 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     }
 
     if (path === '/api/teacher/lessons' && method === 'POST') {
-      const body = await readJson<{ courseId?: number; title?: string; description?: string; videoUrl?: string }>(request)
+      const body = await readJson<{
+        courseId?: number
+        title?: string
+        description?: string
+        videoUrl?: string
+        sourceHeight?: number
+        forceAutoScale?: boolean
+        sizeBytes?: number
+      }>(request)
       const courseId = Number(body.courseId)
       const title = clean(body.title, 200)
-      const videoUrl = normalizeVideoUrl(body.videoUrl)
-      if (!courseId || !title || !videoUrl) return json({ error: 'Course, title and a valid https video link are required.' }, 400)
+      let videoUrl = normalizeVideoUrl(body.videoUrl)
+      if (!courseId || !title || !videoUrl)
+        return json({ error: 'Course, title and a valid https video link are required.' }, 400)
       if (!state.authorized)
         return json(
           { error: 'Your room is not authorized yet. Choose a plan (or wait for admin approval) before uploading lessons.', unauthorized: true },
@@ -6052,15 +7289,106 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       if (!(await ownsCourse(env, room.id, courseId))) return json({ error: 'Not your room.' }, 403)
       if (!state.unlimited && state.plan.maxLessons !== null && state.plan.usage.lessons >= state.plan.maxLessons)
         return json({ error: `Your plan allows up to ${state.plan.maxLessons} lessons. Upgrade to add more.` }, 403)
+
+      const maxHeight = state.unlimited ? 4320 : (state.plan.maxHeight ?? 720)
+      const sourceHeight =
+        Number.isFinite(Number(body.sourceHeight)) && Number(body.sourceHeight) > 0
+          ? Math.round(Number(body.sourceHeight))
+          : null
+      const sizeBytes =
+        Number.isFinite(Number(body.sizeBytes)) && Number(body.sizeBytes) > 0
+          ? Math.round(Number(body.sizeBytes))
+          : null
+
+      if (!state.unlimited && sizeBytes && state.plan.maxStorageGb) {
+        const limitBytes = state.plan.maxStorageGb * 1024 * 1024 * 1024
+        if ((state.plan.usage.storageBytes ?? 0) + sizeBytes > limitBytes) {
+          await logRoomUsage(env, {
+            teacherId: room.id,
+            kind: 'limit_block',
+            note: `R2 storage cap (${state.plan.maxStorageGb} GB) exceeded`,
+          })
+          return json(
+            {
+              error: `Adding this lesson exceeds your ${state.plan.maxStorageGb} GB Cloudflare R2 storage cap.`,
+            },
+            403,
+          )
+        }
+      }
+
+      let downscaled = false
+      if (!state.unlimited && sourceHeight && sourceHeight > maxHeight) {
+        if (body.forceAutoScale === false) {
+          await logRoomUsage(env, {
+            teacherId: room.id,
+            kind: 'limit_block',
+            quality: `${maxHeight}p`,
+            note: `Lesson upload ${sourceHeight}p rejected (> ${maxHeight}p cap)`,
+          })
+          return json(
+            {
+              error: `Source video height (${sourceHeight}p) exceeds your plan's ${maxHeight}p limit.`,
+            },
+            403,
+          )
+        }
+        downscaled = true
+      }
+
+      const storedMaxHeight = state.unlimited ? (sourceHeight || 1080) : maxHeight
+      if (storedMaxHeight <= 720 && videoUrl.includes('youtube-nocookie.com/embed/') && !videoUrl.includes('vq=')) {
+        videoUrl += `${videoUrl.includes('?') ? '&' : '?'}vq=hd720`
+      }
+
       const pos = await env.DB.prepare('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM lessons WHERE course_id = ?1')
         .bind(courseId)
         .first<{ p: number }>()
-      await env.DB.prepare(
-        'INSERT INTO lessons (course_id, title, description, video_url, position, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)',
+      const ins = await env.DB.prepare(
+        `INSERT INTO lessons (course_id, title, description, video_url, max_height, source_height, size_bytes, position, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
       )
-        .bind(courseId, title, clean(body.description, 500) || null, videoUrl, pos?.p ?? 1, Date.now())
+        .bind(
+          courseId,
+          title,
+          clean(body.description, 500) || null,
+          videoUrl,
+          storedMaxHeight,
+          sourceHeight,
+          sizeBytes,
+          pos?.p ?? 1,
+          Date.now(),
+        )
         .run()
-      return json({ ok: true })
+
+      if (downscaled && sourceHeight) {
+        await logRoomUsage(env, {
+          teacherId: room.id,
+          kind: 'downscale_lesson',
+          quality: `${storedMaxHeight}p`,
+          note: `Auto-scaled lesson "${title.slice(0, 50)}" ${sourceHeight}p → ${storedMaxHeight}p`,
+        })
+      }
+      if (sizeBytes) {
+        await logRoomUsage(env, {
+          teacherId: room.id,
+          kind: 'r2_upload',
+          bytesEstimated: sizeBytes,
+          quality: `${storedMaxHeight}p`,
+          note: `Lesson "${title.slice(0, 50)}" registered`,
+        })
+      }
+
+      return json({
+        ok: true,
+        id: Number(ins.meta.last_row_id),
+        maxHeight: storedMaxHeight,
+        sourceHeight,
+        downscaled,
+        notice: downscaled
+          ? `Source (${sourceHeight}p) exceeded your plan limit and is automatically capped at ${storedMaxHeight}p.`
+          : null,
+      })
     }
 
     if (path === '/api/teacher/homework' && method === 'GET') {
@@ -6099,8 +7427,13 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
 
     /* ---------- teacher live sessions (counted against the plan) ---------- */
     if (path === '/api/teacher/sessions' && method === 'GET') {
+      await reapAbandonedSessions(env, room.id)
       const { results } = await env.DB.prepare(
-        'SELECT id, title, starts_at, ends_at, started_at, ended_at, created_at, kind FROM teacher_sessions WHERE teacher_id = ?1 ORDER BY starts_at DESC LIMIT 100',
+        `SELECT id, title, starts_at, ends_at, started_at, ended_at, created_at, kind,
+                COALESCE(provider, 'empirica') AS provider, ended_reason, meet_url_enc
+         FROM teacher_sessions
+         WHERE teacher_id = ?1
+         ORDER BY starts_at DESC LIMIT 100`,
       )
         .bind(room.id)
         .all<{
@@ -6112,9 +7445,14 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           ended_at: number | null
           created_at: number
           kind: string | null
+          provider: string
+          ended_reason: string | null
+          meet_url_enc: string | null
         }>()
-      return json(
-        (results || []).map((r) => ({
+      const out = []
+      for (const r of results || []) {
+        const meetUrl = r.meet_url_enc ? await decryptAtRest(env, r.meet_url_enc) : null
+        out.push({
           id: r.id,
           title: r.title,
           startsAt: r.starts_at,
@@ -6123,8 +7461,12 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           endedAt: r.ended_at,
           createdAt: r.created_at,
           kind: r.kind === 'board' ? 'board' : 'live',
-        })),
-      )
+          provider: r.kind === 'board' ? 'board' : r.provider,
+          endedReason: r.ended_reason,
+          meetUrl,
+        })
+      }
+      return json(out)
     }
 
     if (path === '/api/teacher/sessions' && method === 'POST') {
@@ -6133,6 +7475,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           { error: 'Your room is not authorized yet. Choose a plan before starting a live session.', unauthorized: true },
           403,
         )
+      await reapAbandonedSessions(env, room.id)
       const body = await readJson<{
         title?: string
         startsAt?: number
@@ -6142,28 +7485,104 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         now?: boolean
       }>(request)
       const kind = body.kind === 'board' ? 'board' : 'live'
-      // "Start board now": a board session that begins immediately.
-      const instant = kind === 'board' && body.now === true
-      const title = clean(body.title, 160) || (instant ? 'Board session' : '')
+      const isExternalLive = kind === 'live' && state.conferenceMode === 'external'
+      // "Start board now" or "Start external live class now"
+      const instant = body.now === true && (kind === 'board' || isExternalLive)
+      const title =
+        clean(body.title, 160) ||
+        (instant ? (kind === 'board' ? 'Board session' : 'External Live Class') : '')
+      const maxDurationMins = state.unlimited
+        ? 240
+        : isExternalLive
+          ? 240
+          : (state.plan.maxSessionMinutes || 60)
       const startsAt = instant ? Date.now() : Number(body.startsAt)
-      const endsAt = instant ? startsAt + 2 * 3600000 : Number(body.endsAt)
+      const endsAt = instant ? startsAt + maxDurationMins * 60_000 : Number(body.endsAt)
       if (!title || !startsAt || !endsAt || endsAt <= startsAt)
         return json({ error: 'Title, start and end time are required.' }, 400)
-      if (!state.unlimited && state.plan.maxOnlineSessions !== null && state.plan.usage.sessions >= state.plan.maxOnlineSessions)
+      const durationMins = Math.round((endsAt - startsAt) / 60_000)
+      if (!state.unlimited && !isExternalLive && durationMins > maxDurationMins) {
         return json(
-          { error: `Your plan allows ${state.plan.maxOnlineSessions} live sessions. Upgrade or ask the admin for a limit increase.` },
+          {
+            error: `Your plan caps each session at ${maxDurationMins} minutes (requested ${durationMins} min). Shorten the window to match your plan.`,
+          },
           403,
         )
-      const meetEnc = body.meetUrl && kind === 'live' ? await encryptAtRest(env, clean(body.meetUrl, 500)) : null
+      }
+      if (kind === 'board') {
+        if (
+          !state.unlimited &&
+          state.plan.maxBoardSessions !== null &&
+          state.plan.usage.boardSessions >= state.plan.maxBoardSessions
+        ) {
+          return json(
+            {
+              error: `Your plan allows ${state.plan.maxBoardSessions} board sessions. Upgrade or renew to add more.`,
+            },
+            403,
+          )
+        }
+      } else if (
+        !isExternalLive &&
+        !state.unlimited &&
+        state.plan.maxOnlineSessions !== null &&
+        state.plan.usage.sessions >= state.plan.maxOnlineSessions
+      ) {
+        return json(
+          {
+            error: `Your plan allows ${state.plan.maxOnlineSessions} live online sessions. Upgrade or ask the admin for a limit increase.`,
+          },
+          403,
+        )
+      }
+
+      const rawMeet = clean(body.meetUrl, 500) || (isExternalLive ? state.externalMeeting.url || '' : '')
+      let parsedExternal: ReturnType<typeof parseExternalMeetingUrl> = null
+      if (rawMeet) {
+        parsedExternal = parseExternalMeetingUrl(rawMeet)
+        if (!parsedExternal) {
+          return json(
+            { error: 'Enter a valid Google Meet (https://meet.google.com/…) or Zoom (https://zoom.us/j/…) link.' },
+            400,
+          )
+        }
+      } else if (isExternalLive) {
+        return json(
+          {
+            error: 'Enter your Google Meet or Zoom link before starting an External Conference class.',
+            missingExternalLink: true,
+          },
+          400,
+        )
+      }
+
+      const meetEnc = parsedExternal && kind === 'live' ? await encryptAtRest(env, parsedExternal.url) : null
+      if (parsedExternal && kind === 'live' && !meetEnc) {
+        return json({ error: 'Encryption is not configured on this server (TOKEN_ENC_KEY).' }, 503)
+      }
+      const provider = kind === 'board' ? 'board' : (parsedExternal?.provider ?? 'empirica')
       const created = await env.DB.prepare(
-        'INSERT INTO teacher_sessions (teacher_id, title, starts_at, ends_at, meet_url_enc, created_at, kind, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)',
+        `INSERT INTO teacher_sessions
+           (teacher_id, title, starts_at, ends_at, meet_url_enc, created_at, kind, provider, started_at, host_last_seen_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
       )
-        .bind(room.id, title, startsAt, endsAt, meetEnc, Date.now(), kind, instant ? startsAt : null)
+        .bind(
+          room.id,
+          title,
+          startsAt,
+          endsAt,
+          meetEnc,
+          Date.now(),
+          kind,
+          provider,
+          instant ? startsAt : null,
+          instant ? startsAt : null,
+        )
         .run()
-      return json({ ok: true, id: created.meta.last_row_id, kind })
+      return json({ ok: true, id: created.meta.last_row_id, kind, provider })
     }
 
-    const teacherSessionAction = path.match(/^\/api\/teacher\/sessions\/(\d+)\/(start|end)$/)
+    const teacherSessionAction = path.match(/^\/api\/teacher\/sessions\/(\d+)\/(start|end|heartbeat|leave)$/)
     if (teacherSessionAction && method === 'POST') {
       if (!state.authorized)
         return json(
@@ -6173,22 +7592,38 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       const sessionId = Number(teacherSessionAction[1])
       const action = teacherSessionAction[2]
       const now = Date.now()
-      const res =
-        action === 'start'
-          ? await env.DB.prepare(
-              'UPDATE teacher_sessions SET started_at = ?1, ended_at = NULL WHERE id = ?2 AND teacher_id = ?3',
-            )
-              .bind(now, sessionId, room.id)
-              .run()
-          : await env.DB.prepare(
-              'UPDATE teacher_sessions SET ended_at = ?1 WHERE id = ?2 AND teacher_id = ?3',
-            )
-              .bind(now, sessionId, room.id)
-              .run()
-      if (!res.meta.changes) return json({ error: 'Session not found.' }, 404)
+      let res
+      if (action === 'start') {
+        res = await env.DB.prepare(
+          'UPDATE teacher_sessions SET started_at = ?1, host_last_seen_at = ?1, host_left_at = NULL, ended_at = NULL, ended_reason = NULL WHERE id = ?2 AND teacher_id = ?3',
+        )
+          .bind(now, sessionId, room.id)
+          .run()
+      } else if (action === 'heartbeat') {
+        res = await env.DB.prepare(
+          'UPDATE teacher_sessions SET host_last_seen_at = ?1, host_left_at = NULL WHERE id = ?2 AND teacher_id = ?3 AND ended_at IS NULL',
+        )
+          .bind(now, sessionId, room.id)
+          .run()
+      } else if (action === 'leave') {
+        res = await env.DB.prepare(
+          'UPDATE teacher_sessions SET host_left_at = ?1 WHERE id = ?2 AND teacher_id = ?3 AND ended_at IS NULL AND host_left_at IS NULL',
+        )
+          .bind(now, sessionId, room.id)
+          .run()
+      } else {
+        res = await env.DB.prepare(
+          "UPDATE teacher_sessions SET ended_at = ?1, ended_reason = COALESCE(ended_reason, 'manual'), host_left_at = NULL WHERE id = ?2 AND teacher_id = ?3",
+        )
+          .bind(now, sessionId, room.id)
+          .run()
+      }
+      if (!res.meta.changes && (action === 'start' || action === 'end')) {
+        return json({ error: 'Session not found.' }, 404)
+      }
       if (action === 'end' && env.BOARD) {
         const row = await env.DB.prepare('SELECT kind FROM teacher_sessions WHERE id = ?1').bind(sessionId).first<{ kind: string }>()
-        if (row?.kind === 'board') await boardStub(env, sessionId).fetch('https://board/end', { method: 'POST' })
+        if (row?.kind === 'board') await boardStub(env, sessionId).fetch('https://board/end?reason=manual', { method: 'POST' })
       }
       return json({
         ok: true,
@@ -6231,11 +7666,13 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         `SELECT cp.*, pl.installments,
                 c.name AS course_name, u.display_name, u.first_name, u.last_name,
                 u.email, u.student_code,
-                (SELECT 1 FROM payment_proofs pp WHERE pp.payment_id = cp.id) AS has_proof
+                pp.sender_number AS sender_number,
+                CASE WHEN pp.payment_id IS NOT NULL THEN 1 ELSE 0 END AS has_proof
          FROM course_payments cp
          JOIN course_payment_plans pl ON pl.id = cp.plan_id
          JOIN courses c ON c.id = cp.course_id
          LEFT JOIN users u ON u.id = cp.user_id
+         LEFT JOIN payment_proofs pp ON pp.payment_id = cp.id
          WHERE ${filter.where}
          ORDER BY ${order}
          LIMIT ?${filter.params.length + 1} OFFSET ?${filter.params.length + 2}`,
@@ -6267,6 +7704,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           last_name: string | null
           email: string
           student_code: string | null
+          sender_number: string | null
           has_proof: number
         }>()
 
@@ -6322,6 +7760,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           waiveReason: r.waive_reason,
           createdAt: r.created_at,
           hasProof: r.has_proof === 1,
+          senderNumber: r.sender_number ?? null,
         })),
         totals: {
           count: totals?.count ?? 0,
@@ -6341,12 +7780,13 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       const { results } = await env.DB.prepare(
         `SELECT cp.id, cp.code, cp.installment_no, cp.amount_minor, cp.status, cp.due_at,
                 cp.submitted_at, cp.confirmed_at, cp.rejected_at, cp.reject_reason,
-                pl.installments, c.name AS course_name,
+                pl.installments, c.name AS course_name, pp.sender_number AS sender_number,
                 u.display_name, u.first_name, u.last_name, u.email, u.student_code
          FROM course_payments cp
          JOIN course_payment_plans pl ON pl.id = cp.plan_id
          JOIN courses c ON c.id = cp.course_id
          LEFT JOIN users u ON u.id = cp.user_id
+         LEFT JOIN payment_proofs pp ON pp.payment_id = cp.id
          WHERE ${filter.where}
          ORDER BY COALESCE(cp.confirmed_at, cp.submitted_at, cp.created_at) DESC
          LIMIT 10000`,
@@ -6370,6 +7810,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           last_name: string | null
           email: string
           student_code: string | null
+          sender_number: string | null
         }>()
 
       const csvCell = (value: unknown) => {
@@ -6385,6 +7826,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           'Student',
           'Student ID',
           'Email',
+          'Sender number',
           'Course',
           'Installment',
           'Amount (EGP)',
@@ -6408,6 +7850,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
               (r.email ? r.email.split('@')[0] : 'Deleted user'),
             r.student_code || '',
             r.email,
+            r.sender_number || '',
             r.course_name,
             `${r.installment_no}/${r.installments}`,
             (r.amount_minor / 100).toFixed(2),
@@ -6463,13 +7906,16 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         }>()
       const planPayments = results || []
       const access = computeCourseAccess(planPayments, Date.now())
-      const hasProof = await env.DB.prepare('SELECT 1 FROM payment_proofs WHERE payment_id = ?1')
+      const proof = await env.DB.prepare(
+        'SELECT sender_number FROM payment_proofs WHERE payment_id = ?1',
+      )
         .bind(row.id)
-        .first()
+        .first<{ sender_number: string | null }>()
       return json({
         ...paymentJson(row, true),
         studentEmail: row.student_email,
-        hasProof: !!hasProof,
+        hasProof: !!proof,
+        senderNumber: proof?.sender_number ?? null,
         access,
         planPayments: planPayments.map((p) => ({
           id: p.id,
@@ -6719,14 +8165,160 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     }
 
     if (path === '/api/teacher/history' && method === 'GET') {
-      const items: Array<{ id: string; type: string; title: string; detail: string | null; date: number }> = []
+      await reapAbandonedSessions(env, room.id)
+      const now = Date.now()
+      const formatDuration = (mins: number) => {
+        if (mins < 60) return `${mins}m`
+        const h = Math.floor(mins / 60)
+        const m = mins % 60
+        return m > 0 ? `${h}h ${m}m` : `${h}h`
+      }
+
+      const items: Array<{
+        id: string
+        type: string
+        title: string
+        detail: string | null
+        date: number
+        startsAt?: number
+        endsAt?: number | null
+        durationMin?: number | null
+        status?: 'live' | 'completed' | 'auto_ended' | 'missed' | 'scheduled'
+        kind?: 'live' | 'board' | 'homework' | 'lesson'
+        provider?: string | null
+        endedReason?: string | null
+      }> = []
+
       const { results: sessions } = await env.DB.prepare(
-        'SELECT id, title, starts_at, created_at FROM teacher_sessions WHERE teacher_id = ?1 ORDER BY created_at DESC LIMIT 100',
+        `SELECT id, title, starts_at, ends_at, started_at, ended_at, created_at, kind,
+                COALESCE(provider, 'empirica') AS provider, ended_reason
+         FROM teacher_sessions
+         WHERE teacher_id = ?1
+         ORDER BY COALESCE(started_at, starts_at, created_at) DESC
+         LIMIT 150`,
       )
         .bind(room.id)
-        .all<{ id: number; title: string; starts_at: number; created_at: number }>()
-      for (const r of sessions || [])
-        items.push({ id: `session-${r.id}`, type: 'Session', title: r.title, detail: null, date: r.starts_at || r.created_at })
+        .all<{
+          id: number
+          title: string
+          starts_at: number
+          ends_at: number
+          started_at: number | null
+          ended_at: number | null
+          created_at: number
+          kind: string | null
+          provider: string
+          ended_reason: string | null
+        }>()
+
+      const sessionWindows: Array<{ start: number; end: number }> = []
+      for (const r of sessions || []) {
+        const isBoard = r.kind === 'board'
+        const actualStart = r.started_at ?? r.starts_at ?? r.created_at
+        const actualEnd = r.ended_at ?? (r.started_at ? null : r.ends_at)
+        let status: 'live' | 'completed' | 'auto_ended' | 'missed' | 'scheduled'
+        if (r.ended_at) {
+          status = r.ended_reason === 'host_absent' ? 'auto_ended' : 'completed'
+        } else if (r.started_at) {
+          status = 'live'
+        } else if (r.ends_at < now) {
+          status = 'missed'
+        } else {
+          status = 'scheduled'
+        }
+
+        let durationMin: number | null = null
+        if (r.started_at) {
+          const stopTs = r.ended_at ?? now
+          durationMin = Math.max(1, Math.round((stopTs - r.started_at) / 60_000))
+          sessionWindows.push({ start: r.started_at - 120_000, end: (r.ended_at ?? now) + 120_000 })
+        } else if (r.ends_at > r.starts_at) {
+          durationMin = Math.max(1, Math.round((r.ends_at - r.starts_at) / 60_000))
+          sessionWindows.push({ start: r.starts_at - 120_000, end: r.ends_at + 120_000 })
+        }
+
+        const providerLabel =
+          isBoard
+            ? 'Interactive Board'
+            : r.provider === 'google_meet'
+              ? 'Google Meet'
+              : r.provider === 'zoom'
+                ? 'Zoom'
+                : 'Empirica Live'
+        const detailParts: string[] = [providerLabel]
+        if (durationMin !== null) detailParts.push(formatDuration(durationMin))
+        if (status === 'auto_ended') detailParts.push('Auto-ended (host away 15m)')
+        else if (status === 'live') detailParts.push('In progress')
+        else if (status === 'missed') detailParts.push('Window elapsed')
+
+        items.push({
+          id: `session-${r.id}`,
+          type: isBoard ? 'Board Session' : r.provider === 'google_meet' || r.provider === 'zoom' ? 'External Class' : 'Live Class',
+          title: r.title,
+          detail: detailParts.join(' · '),
+          date: actualStart,
+          startsAt: actualStart,
+          endsAt: actualEnd,
+          durationMin,
+          status,
+          kind: isBoard ? 'board' : 'live',
+          provider: isBoard ? 'board' : r.provider,
+          endedReason: r.ended_reason,
+        })
+      }
+
+      // Also reconstruct historical LiveKit / Board bursts logged prior to session row tracking
+      try {
+        const { results: pingRows } = await env.DB.prepare(
+          `SELECT id, kind, duration_sec, created_at
+           FROM room_usage_logs
+           WHERE teacher_id = ?1 AND kind IN ('live_ping', 'board_ping')
+           ORDER BY created_at DESC LIMIT 200`,
+        )
+          .bind(room.id)
+          .all<{ id: number; kind: string; duration_sec: number; created_at: number }>()
+
+        const unlinked = (pingRows || [])
+          .filter((p) => !sessionWindows.some((w) => p.created_at >= w.start && p.created_at <= w.end))
+          .sort((a, b) => a.created_at - b.created_at)
+
+        const bursts: Array<{ kind: string; start: number; end: number; sec: number; id: number }> = []
+        for (const p of unlinked) {
+          const last = bursts[bursts.length - 1]
+          if (last && last.kind === p.kind && p.created_at - last.end <= 10 * 60_000) {
+            last.end = p.created_at
+            last.sec += Math.max(15, p.duration_sec || 30)
+          } else {
+            bursts.push({
+              kind: p.kind,
+              start: p.created_at - Math.max(15, p.duration_sec || 30) * 1000,
+              end: p.created_at,
+              sec: Math.max(15, p.duration_sec || 30),
+              id: p.id,
+            })
+          }
+        }
+        for (const b of bursts) {
+          const isBoard = b.kind === 'board_ping'
+          const mins = Math.max(1, Math.round(b.sec / 60))
+          items.push({
+            id: `usage-${b.id}`,
+            type: isBoard ? 'Board Session' : 'Live Class',
+            title: isBoard ? 'Instant Board Session' : 'Instant Live Class',
+            detail: `${isBoard ? 'Interactive Board' : 'Empirica Live'} · ${formatDuration(mins)}`,
+            date: b.start,
+            startsAt: b.start,
+            endsAt: b.end,
+            durationMin: mins,
+            status: now - b.end < 2 * 60_000 ? 'live' : 'completed',
+            kind: isBoard ? 'board' : 'live',
+            provider: isBoard ? 'board' : 'empirica',
+          })
+        }
+      } catch {
+        /* usage log table optional */
+      }
+
       const { results: hws } = await env.DB.prepare(
         `SELECT h.id, h.title, h.created_at, c.name AS course_name
          FROM homework h JOIN courses c ON c.id = h.course_id
@@ -6735,7 +8327,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         .bind(room.id)
         .all<{ id: number; title: string; created_at: number; course_name: string }>()
       for (const r of hws || [])
-        items.push({ id: `homework-${r.id}`, type: 'Homework', title: r.title, detail: r.course_name, date: r.created_at })
+        items.push({ id: `homework-${r.id}`, type: 'Homework', title: r.title, detail: r.course_name, date: r.created_at, kind: 'homework' })
       const { results: lessons } = await env.DB.prepare(
         `SELECT l.id, l.title, l.created_at, c.name AS course_name
          FROM lessons l JOIN courses c ON c.id = l.course_id
@@ -6744,7 +8336,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         .bind(room.id)
         .all<{ id: number; title: string; created_at: number; course_name: string }>()
       for (const r of lessons || [])
-        items.push({ id: `lesson-${r.id}`, type: 'Lesson', title: r.title, detail: r.course_name, date: r.created_at })
+        items.push({ id: `lesson-${r.id}`, type: 'Lesson', title: r.title, detail: r.course_name, date: r.created_at, kind: 'lesson' })
       items.sort((a, b) => b.date - a.date)
       return json(items.slice(0, 200))
     }
@@ -7680,28 +9272,86 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     if (!env.VIDEO) return json({ error: 'Video storage is not configured yet.' }, 503)
     const lessonId = Number(videoPlaylist[1])
     const lesson = await env.DB.prepare(
-      'SELECT id, course_id, storage_path FROM lessons WHERE id = ?1 AND storage_path IS NOT NULL',
+      `SELECT l.id, l.course_id, l.storage_path, l.max_height,
+              t.plan AS teacher_plan, t.student_tier AS teacher_student_tier, t.override_unlimited
+       FROM lessons l
+       JOIN courses c ON c.id = l.course_id
+       JOIN teachers t ON t.id = c.teacher_id
+       WHERE l.id = ?1 AND l.storage_path IS NOT NULL`,
     )
       .bind(lessonId)
-      .first<{ id: number; course_id: number; storage_path: string }>()
+      .first<{
+        id: number
+        course_id: number
+        storage_path: string
+        max_height: number | null
+        teacher_plan: string | null
+        teacher_student_tier: string | null
+        override_unlimited: number | null
+      }>()
     if (!lesson) return json({ error: 'Video not found.' }, 404)
     if (!(await canAccessLessonVideo(lesson.course_id)))
       return json({ error: 'Enroll in this course first.' }, 403)
     const obj = await env.VIDEO.get(`${lesson.storage_path}/index.m3u8`)
     if (!obj) return json({ error: 'Video assets missing.' }, 404)
-    // Rewrite every URI (segments + AES key) to same-origin authenticated endpoints
-    const lines = (await obj.text()).split('\n').map((line) => {
+
+    const unlimited = lesson.override_unlimited === 1
+    const planQuote = calculatePlanQuote(
+      PLAN_ORDER.includes(lesson.teacher_plan || '') ? lesson.teacher_plan! : 'free',
+      normalizeStudentTier(lesson.teacher_student_tier),
+    )
+    const capHeight = unlimited
+      ? 4320
+      : Math.min(lesson.max_height || planQuote.maxHeight, planQuote.maxHeight)
+
+    const rawLines = (await obj.text()).split('\n')
+    const outLines: string[] = []
+    let keptStreams = 0
+    let fallbackVariant: { inf: string; uri: string; height: number } | null = null
+    let sawMasterVariant = false
+
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i]
       const t = line.trim()
-      if (!t) return line
-      if (t.startsWith('#EXT-X-KEY'))
-        return line.replace(/URI="([^"]+)"/, `URI="/api/video/${lessonId}/file/$1"`)
-      if (t.startsWith('#')) return line
-      return `/api/video/${lessonId}/file/${t}`
-    })
-    return new Response(lines.join('\n'), {
+      if (!t) {
+        outLines.push(line)
+        continue
+      }
+      if (t.startsWith('#EXT-X-STREAM-INF')) {
+        sawMasterVariant = true
+        const nextUri = rawLines[i + 1]?.trim() || ''
+        const resMatch = t.match(/RESOLUTION=\d+x(\d+)/i)
+        const h = resMatch ? Number(resMatch[1]) : 720
+        const rewrittenUri = nextUri ? `/api/video/${lessonId}/file/${nextUri}` : ''
+        if (!fallbackVariant || h < fallbackVariant.height) {
+          fallbackVariant = { inf: line, uri: rewrittenUri, height: h }
+        }
+        if (h <= capHeight && nextUri) {
+          outLines.push(line, rewrittenUri)
+          keptStreams++
+        }
+        i += 1
+        continue
+      }
+      if (t.startsWith('#EXT-X-KEY')) {
+        outLines.push(line.replace(/URI="([^"]+)"/, `URI="/api/video/${lessonId}/file/$1"`))
+        continue
+      }
+      if (t.startsWith('#')) {
+        outLines.push(line)
+        continue
+      }
+      outLines.push(`/api/video/${lessonId}/file/${t}`)
+    }
+    if (sawMasterVariant && keptStreams === 0 && fallbackVariant && fallbackVariant.uri) {
+      outLines.push(fallbackVariant.inf, fallbackVariant.uri)
+    }
+
+    return new Response(outLines.join('\n'), {
       headers: {
         ...SECURITY_HEADERS,
         'content-type': 'application/vnd.apple.mpegurl',
+        'x-empirica-max-height': String(capHeight),
         'cache-control': 'no-store',
       },
     })

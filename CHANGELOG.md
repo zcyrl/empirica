@@ -6,6 +6,7 @@
 
 - Students now pay teachers directly through InstaPay. A teacher saves an encrypted payment link in **Room & Plan**; only a mask is ever returned to the browser. Paid courses cannot be published or sold without it.
 - Added checkout with a unique `EMP-XXXX-XXXX` transaction code per installment, InstaPay redirect, client-compressed screenshot upload (PNG/JPEG/WebP, magic-byte checked, ≤ 1.5 MB) and private proof delivery.
+- Checkout now also asks for the **phone number the transfer was sent from** and validates it server-side; the teacher/admin sees it beside the screenshot and in the payment CSV. Teacher Room subscription proofs collect and show the same number.
 - Added 1–3 installment plans (14/30/60-day intervals) with a teacher-chosen equal or custom split; custom amounts are validated to add up exactly to the course price.
 - Added a single course-access rule used by lessons, videos, homework, live sessions and boards: first installment confirmed/waived, and a 14-day grace period before lockout.
 - Added inbox notifications and the bell (sidebar + mobile), polling every 60 seconds and on focus; added payment emails via Resend (skipped gracefully until configured).
@@ -17,6 +18,11 @@
 - Added `docs/payments.md`, unit tests for the installment split, custom split validation, transaction codes, InstaPay allowlist, access rule and reminder stages.
 - Added the official InstaPay logo at `app/public/img/instapay-logo.png`.
 - Renamed the admin **Money** section to **Cashflow** (the `/app/admin/money` route and ledger internals are unchanged).
+
+### Board sessions
+
+- Added camera sharing to board sessions. The teacher can show themselves to the class; an unmuted student can turn on their camera in the same way as their microphone, and only the teacher sees it. Muting a student turns both their microphone and camera off.
+- Suppressed the iPadOS copy/paste/cut popover on the board so Apple Pencil writing is not interrupted.
 
 ## Unreleased — 2026-11-12
 

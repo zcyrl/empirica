@@ -14,6 +14,10 @@ interface LessonData {
   description: string | null
   videoUrl: string | null
   storagePath: string | null
+  maxHeight?: number
+  maxVideoQuality?: '720p' | '1080p'
+  sourceHeight?: number | null
+  downscaled?: boolean
   position: number
   courseId: number
   courseName: string
@@ -23,11 +27,13 @@ interface LessonData {
 }
 
 /** Convert a YouTube URL to a privacy-enhanced embed, or null if not YouTube. */
-const youtubeEmbed = (url: string): string | null => {
+const youtubeEmbed = (url: string, maxHeight = 720): string | null => {
   const m = url.match(
     /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/|youtube-nocookie\.com\/embed\/)([\w-]{6,20})/,
   )
-  return m ? `https://www.youtube-nocookie.com/embed/${m[1]}?rel=0&modestbranding=1` : null
+  if (!m) return null
+  const capParam = maxHeight <= 720 ? '&vq=hd720' : ''
+  return `https://www.youtube-nocookie.com/embed/${m[1]}?rel=0&modestbranding=1${capParam}`
 }
 
 export default function LessonPlayer() {
@@ -79,7 +85,20 @@ export default function LessonPlayer() {
     const src = `/api/video/${lesson.id}/playlist`
     let hls: Hls | null = null
     if (Hls.isSupported()) {
-      hls = new Hls({ maxBufferLength: 30 })
+      const capHeight = lesson.maxHeight ?? 720
+      hls = new Hls({ maxBufferLength: 30, capLevelToPlayerSize: true })
+      hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+        if (!hls || !data?.levels?.length) return
+        let maxIdx = -1
+        for (let i = 0; i < data.levels.length; i += 1) {
+          const h = data.levels[i]?.height || 0
+          if (h === 0 || h <= capHeight) maxIdx = i
+        }
+        hls.autoLevelCapping = maxIdx >= 0 ? maxIdx : 0
+        if (hls.currentLevel > hls.autoLevelCapping) {
+          hls.currentLevel = hls.autoLevelCapping
+        }
+      })
       hls.loadSource(src)
       hls.attachMedia(v)
     } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
@@ -88,7 +107,7 @@ export default function LessonPlayer() {
     return () => {
       hls?.destroy()
     }
-  }, [lesson?.storagePath, lesson?.id])
+  }, [lesson?.storagePath, lesson?.id, lesson?.maxHeight])
 
   /* Watch-position heartbeat: every 15 s while the video plays. */
   useEffect(() => {
@@ -145,7 +164,10 @@ export default function LessonPlayer() {
     push('Lesson completed — nice work!')
   }
 
-  const embed = useMemo(() => (lesson?.videoUrl ? youtubeEmbed(lesson.videoUrl) : null), [lesson])
+  const embed = useMemo(
+    () => (lesson?.videoUrl ? youtubeEmbed(lesson.videoUrl, lesson.maxHeight ?? 720) : null),
+    [lesson],
+  )
 
   if (error)
     return (
@@ -186,7 +208,13 @@ export default function LessonPlayer() {
         >
           <ArrowLeft size={14} /> {lesson.courseName}
         </Link>
-        <h1 className="mt-1 mb-4 text-[28px] leading-tight font-semibold">{lesson.title}</h1>
+        <div className="mt-1 mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-[28px] leading-tight font-semibold">{lesson.title}</h1>
+          <span className="font-ui border-border bg-surface text-muted rounded-full border px-2.5 py-0.5 text-[11px] font-semibold">
+            {lesson.maxVideoQuality === '1080p' ? 'Up to 1080p Full HD' : '720p HD cap'}
+            {lesson.downscaled ? ' · Auto-scaled' : ''}
+          </span>
+        </div>
 
         <div className="border-border bg-black relative aspect-video overflow-hidden rounded-xl border">
           {embed ? (

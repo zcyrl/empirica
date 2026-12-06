@@ -36,12 +36,16 @@ processor and never holds the money.
 4. **Pay with InstaPay** calls `GET /api/payments/:id/instapay`, which checks
    ownership/status and returns a `302` to the decrypted teacher link with
    `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
-5. The student uploads the completed-transfer screenshot. It is resized in the
-   browser to ≤ 1600 px / ≤ 1.5 MB, checked again on the server by magic bytes,
-   and stored in `payment_proofs`. The payment becomes `submitted`.
+5. The student uploads the completed-transfer screenshot **and the phone number
+   the transfer was sent from**. The screenshot is resized in the browser to
+   ≤ 1600 px / ≤ 1.5 MB and checked again on the server by magic bytes. The
+   number is required, normalised server-side and stored with the screenshot in
+   `payment_proofs`; teachers and admins see it next to the proof so they can
+   match the transfer. The payment becomes `submitted`.
 6. A screenshot can be replaced while `submitted`, and resubmitted after a
-   rejection. The screenshot is readable only by the paying student, that
-   course's teacher and admins.
+   rejection (with a corrected sender number if needed). The screenshot and
+   sender number are readable only by the paying student, that course's teacher
+   and admins.
 
 ## Access rule (single source of truth)
 
@@ -90,7 +94,7 @@ Stages are sent once per installment by `payment_reminders` primary key:
 | `courses.installments`, `installment_interval_days`, `installment_amounts_minor` | 1–3 payments; equal/custom amounts; 14/30/60 days |
 | `course_payment_plans` | Price/installment snapshot per enrollment |
 | `course_payments` | One row per installment, unique transaction code, status |
-| `payment_proofs` | Private screenshot data URL + MIME/size |
+| `payment_proofs` | Private screenshot data URL + MIME/size + sender phone number |
 | `payment_reminders` | `(payment_id, stage)` idempotency |
 | `notifications` | Inbox bell entries |
 
@@ -135,6 +139,9 @@ ledger call fails, the payment action fails loudly (except reminders/email).
   only as the redirect `Location`.
 - Screenshots: PNG/JPEG/WebP only, magic-byte checked, size-capped, served with
   `no-store`, `Content-Security-Policy: default-src 'none'`, `nosniff`.
+- Sender phone numbers are validated server-side (8–15 digits, optional `+`),
+  stored with the proof, and shown only to the paying student, that course's
+  teacher and admins.
 - Amounts are always recomputed from the server-side plan snapshot.
 - Confirmation/rejection locks on `WHERE status = 'submitted'`; transaction
   codes are unique in the database.
@@ -147,8 +154,12 @@ ledger call fails, the payment action fails loudly (except reminders/email).
 # 1. Schema
 npm run db:migrate:payments:local
 npm run db:migrate:installment-splits:local
+npm run db:migrate:room-plans:local   # creates room_plan_payment_proofs
+npm run db:migrate:payment-sender:local
 npm run db:migrate:payments
 npm run db:migrate:installment-splits
+npm run db:migrate:room-plans
+npm run db:migrate:payment-sender
 
 # 2. Scheduled worker (must exist before the Pages deploy so cron reminders work)
 npm run jobs:deploy

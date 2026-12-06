@@ -10,6 +10,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Download,
+  Eye,
   History,
   Landmark,
   Loader2,
@@ -42,6 +43,7 @@ import {
 } from '../../components/money/format'
 import { MoneyBars, MoneyFlow, MoneyStyles, RankList } from '../../components/money/MoneyCharts'
 import { EntryDrawer, PartyChip, PartyDrawer, RecordEntryModal, StatusBadge } from '../../components/money/MoneyPanels'
+import RoomCashflowPanel from '../../components/money/RoomCashflowPanel'
 
 const DAY = 86_400_000
 const RANGES = [
@@ -74,6 +76,8 @@ export default function MoneyPage() {
     setState('locked')
   }, [])
 
+  const handleLocked = useCallback(() => setState('locked'), [])
+
   return (
     <div className="money-root">
       <MoneyStyles />
@@ -89,13 +93,46 @@ export default function MoneyPage() {
           }}
         />
       ) : (
-        <Dashboard expiresAt={expiresAt ?? Date.now()} onLock={lock} onLocked={() => setState('locked')} />
+        <Dashboard expiresAt={expiresAt ?? Date.now()} onLock={lock} onLocked={handleLocked} />
       )}
     </div>
   )
 }
 
 /* ─────────────────────────────── lock screen ─────────────────────────────── */
+
+function LockCountdown({ expiresAt, onLock }: { expiresAt: number; onLock: () => void }) {
+  const [now, setNow] = useState(Date.now())
+  const lastActivity = useRef(Date.now())
+
+  useEffect(() => {
+    const mark = () => (lastActivity.current = Date.now())
+    const events = ['pointerdown', 'keydown', 'wheel'] as const
+    events.forEach((e) => window.addEventListener(e, mark, { passive: true }))
+    const t = window.setInterval(() => {
+      const n = Date.now()
+      setNow(n)
+      if (n >= expiresAt || n - lastActivity.current > IDLE_LOCK_MS) onLock()
+    }, 1000)
+    return () => {
+      events.forEach((e) => window.removeEventListener(e, mark))
+      clearInterval(t)
+    }
+  }, [expiresAt, onLock])
+
+  const left = Math.max(0, expiresAt - now)
+  const mm = Math.floor(left / 60000)
+  const ss = String(Math.floor((left % 60000) / 1000)).padStart(2, '0')
+
+  return (
+    <span
+      className="font-ui border-border text-muted inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-[12px] tabular-nums"
+      title="Cashflow locks automatically when this runs out or after 10 minutes without activity"
+    >
+      <Timer size={14} /> Locks in {mm}:{ss}
+    </span>
+  )
+}
 
 function LockScreen({ onUnlocked }: { onUnlocked: (expiresAt: number) => void }) {
   const [password, setPassword] = useState('')
@@ -173,9 +210,8 @@ function Dashboard({ expiresAt, onLock, onLocked }: { expiresAt: number; onLock:
   const [openParty, setOpenParty] = useState<Party | null>(null)
   const [recording, setRecording] = useState(false)
   const [syncing, setSyncing] = useState(false)
-  const [now, setNow] = useState(Date.now())
+  const [reloadTick, setReloadTick] = useState(0)
   const [audit, setAudit] = useState<{ action: string; target: string | null; detail: string | null; created_at: number; actor: string | null }[] | null>(null)
-  const lastActivity = useRef(Date.now())
 
   const from = useMemo(() => {
     const r = RANGES.find((x) => x.id === range)!
@@ -220,27 +256,8 @@ function Dashboard({ expiresAt, onLock, onLocked }: { expiresAt: number; onLock:
   const refresh = () => {
     loadSummary()
     loadList()
+    setReloadTick((n) => n + 1)
   }
-
-  // Countdown, step-up expiry and idle lock.
-  useEffect(() => {
-    const mark = () => (lastActivity.current = Date.now())
-    const events = ['pointerdown', 'keydown', 'wheel'] as const
-    events.forEach((e) => window.addEventListener(e, mark, { passive: true }))
-    const t = window.setInterval(() => {
-      const n = Date.now()
-      setNow(n)
-      if (n >= expiresAt || n - lastActivity.current > IDLE_LOCK_MS) onLock()
-    }, 1000)
-    return () => {
-      events.forEach((e) => window.removeEventListener(e, mark))
-      clearInterval(t)
-    }
-  }, [expiresAt, onLock])
-
-  const left = Math.max(0, expiresAt - now)
-  const mm = Math.floor(left / 60000)
-  const ss = String(Math.floor((left % 60000) / 1000)).padStart(2, '0')
 
   const sync = async () => {
     setSyncing(true)
@@ -270,12 +287,7 @@ function Dashboard({ expiresAt, onLock, onLocked }: { expiresAt: number; onLock:
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <span
-            className="font-ui border-border text-muted inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-[12px] tabular-nums"
-            title="Cashflow locks automatically when this runs out or after 10 minutes without activity"
-          >
-            <Timer size={14} /> Locks in {mm}:{ss}
-          </span>
+          <LockCountdown expiresAt={expiresAt} onLock={onLock} />
           <button
             type="button"
             onClick={onLock}
@@ -352,6 +364,9 @@ function Dashboard({ expiresAt, onLock, onLocked }: { expiresAt: number; onLock:
         <Kpi icon={<Undo2 size={16} />} label="Refunds" value={t ? money(t.refunds) : null} sub={t && `Returned to students: ${money(t.toStudents)}`} />
         <Kpi icon={<Wallet size={16} />} label="Rejected" value={t ? money(t.rejected) : null} sub={t && `${t.rejectedCount} rejected payments`} />
       </section>
+
+      {/* Live Teacher Room Cashflow & Free-vs-Paid Cloud Quota Audit */}
+      <RoomCashflowPanel reloadSignal={reloadTick} onError={guard} />
 
       {/* Charts */}
       <section className="grid grid-cols-1 gap-4 xl:grid-cols-5">
@@ -511,7 +526,17 @@ function Dashboard({ expiresAt, onLock, onLocked }: { expiresAt: number; onLock:
                         (e.status === 'void' || e.status === 'rejected') && 'text-muted line-through',
                       )}
                     >
-                      {money(e.amountMinor)}
+                      <span className="inline-flex items-center justify-end gap-1.5">
+                        {e.hasProof && (
+                          <span
+                            title="InstaPay screenshot attached — click to inspect"
+                            className="border-border bg-surface text-muted hover:border-accent/50 hover:text-accent inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors"
+                          >
+                            <Eye className="h-3 w-3" />
+                          </span>
+                        )}
+                        <span>{money(e.amountMinor)}</span>
+                      </span>
                     </td>
                   </tr>
                 ))}

@@ -6,10 +6,12 @@ import {
   generatePaymentCode,
   isValidPaymentCode,
   maskInstapayLink,
+  normalizeSenderNumber,
   selectReminderStage,
   splitInstallments,
   validateInstallmentAmounts,
   validateInstapayLink,
+  validateSenderNumber,
 } from './_payments.js'
 
 /* ─────────────────────── installment split ─────────────────────── */
@@ -150,6 +152,26 @@ test('the masked link never contains the full URL', () => {
   assert.match(masked, /^ipn\.eg\/S\/••••••\/…/)
   assert.equal(masked.includes('very-secret-handle'), false)
   assert.equal(masked.includes(link), false)
+})
+
+/* ─────────────────── sender phone number on proofs ─────────────────── */
+
+test('normalise the phone number a transfer was sent from', () => {
+  assert.equal(normalizeSenderNumber('01012345678'), '01012345678')
+  assert.equal(normalizeSenderNumber('0101 234 5678'), '01012345678')
+  assert.equal(normalizeSenderNumber('0101-234-5678'), '01012345678')
+  assert.equal(normalizeSenderNumber('(010) 1234-5678'), '01012345678')
+  assert.equal(normalizeSenderNumber('+20 101 234 5678'), '+201012345678')
+  assert.equal(normalizeSenderNumber('+201012345678'), '+201012345678')
+})
+
+test('reject missing or malformed sender numbers', () => {
+  for (const value of ['', '   ', 'abc', '0101234', '1234567890123456', '+', '0101/234/5678', null, 12345]) {
+    assert.equal(validateSenderNumber(value).ok, false, String(value))
+  }
+  assert.equal(validateSenderNumber('01012345678').ok, true)
+  assert.equal(validateSenderNumber('+201012345678').value, '+201012345678')
+  assert.ok(validateSenderNumber('01012345678').value)
 })
 
 /* ───────────────────── course access rule ───────────────────── */

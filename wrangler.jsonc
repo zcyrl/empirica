@@ -28,6 +28,7 @@
     // the Workers CPU budget; existing hashes upgrade on the next login.
     // "PASSWORD_ITERATIONS": "100000",
     // Set to "1" to pause signup/teacher requests/feedback during an attack.
-    "LOCKDOWN": "0"
+    "LOCKDOWN": "0",
+    "HUMAN_GATE": "1"
   }
 }

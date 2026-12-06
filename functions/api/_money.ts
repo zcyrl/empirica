@@ -13,7 +13,16 @@
  *  - The ledger itself is append-only (see _ledger.ts and the migration).
  */
 
-import type { Env } from './[[route]]'
+import { liveKitConfig, livekitRoomApi, type Env } from './[[route]]'
+import {
+  FREE_POOL_LIMITS,
+  INFRA_UNIT_RATES,
+  PLAN_ORDER,
+  USD_TO_EGP,
+  calculatePlanQuote,
+  normalizeConferenceMode,
+  normalizeStudentTier,
+} from './_room-plans.js'
 import {
   LEDGER_KINDS,
   LEDGER_METHODS,
@@ -53,6 +62,7 @@ export interface MoneyCtx {
   checkRate: (env: Env, key: string, limit: number, windowMs: number) => Promise<boolean>
   verifyPassword: (password: string, stored: string, salt: string) => Promise<{ ok: boolean }>
   audit: (action: string, target?: string | null, detail?: string | null) => Promise<void>
+  proofBytesFromDataUrl: (dataUrl: string, mime: string) => { body: ArrayBuffer; ext: string } | null
   plans: Record<string, { priceEgp: number; label: string }>
 }
 
@@ -117,12 +127,50 @@ export async function ledgerPlanPayment(
 ) {
   try {
     const t = await env.DB.prepare(
-      'SELECT id, name, plan, plan_started_at, room_status FROM teachers WHERE id = ?1',
+      'SELECT id, name, plan, conference_mode, student_tier, plan_started_at, plan_expires_at, room_status FROM teachers WHERE id = ?1',
     )
       .bind(teacherId)
-      .first<{ id: number; name: string; plan: string | null; plan_started_at: number | null; room_status: string }>()
-    const plan = t?.plan ? plans[t.plan] : null
+      .first<{
+        id: number
+        name: string
+        plan: string | null
+        conference_mode: string | null
+        student_tier: string | null
+        plan_started_at: number | null
+        plan_expires_at: number | null
+        room_status: string
+      }>()
+    const plan =
+      t?.plan && PLAN_ORDER.includes(t.plan)
+        ? calculatePlanQuote(
+            t.plan,
+            normalizeStudentTier(t.student_tier),
+            normalizeConferenceMode(t.conference_mode),
+          )
+        : t?.plan
+          ? plans[t.plan]
+          : null
     if (!t || !plan || plan.priceEgp <= 0 || t.room_status !== 'active' || !t.plan_started_at) return
+    const existingInstaPay = await env.DB.prepare(
+      `SELECT 1 FROM room_plan_payments
+       WHERE teacher_id = ?1 AND status = 'confirmed'
+         AND (
+           (?2 IS NOT NULL AND activated_expires_at = ?2)
+           OR activated_started_at = ?3
+           OR (confirmed_at IS NOT NULL AND ABS(confirmed_at - ?3) < 86400000)
+         )
+       LIMIT 1`,
+    )
+      .bind(t.id, t.plan_expires_at, t.plan_started_at)
+      .first()
+      .catch(() => null)
+    if (existingInstaPay) return
+    const existingLedgerInstaPay = await env.DB.prepare(
+      "SELECT 1 FROM ledger_entries WHERE source_type = 'room_plan_payment' AND teacher_id = ?1 AND occurred_at = ?2 LIMIT 1",
+    )
+      .bind(t.id, t.plan_started_at)
+      .first()
+    if (existingLedgerInstaPay) return
     await recordLedgerSafe(env, {
       kind: 'plan_payment',
       amountMinor: plan.priceEgp * 100,
@@ -184,7 +232,7 @@ export async function syncLedger(env: Env, plans: MoneyCtx['plans'], actorId: st
   }
 
   const { results: teachers } = await env.DB.prepare(
-    "SELECT id FROM teachers WHERE room_status = 'active' AND plan IN ('monthly', 'yearly') AND plan_started_at IS NOT NULL",
+    "SELECT id FROM teachers WHERE room_status = 'active' AND plan IN ('monthly', 'quarterly', 'yearly') AND plan_started_at IS NOT NULL",
   ).all<{ id: number }>()
   for (const t of teachers || []) {
     const before = await env.DB.prepare(
@@ -200,6 +248,50 @@ export async function syncLedger(env: Env, plans: MoneyCtx['plans'], actorId: st
       .first<{ n: number }>()
     counts.plans += (after?.n ?? 0) - (before?.n ?? 0)
   }
+
+  try {
+    const { results: roomPays } = await env.DB.prepare(
+      `SELECT id, teacher_id, teacher_name, plan_key, conference_mode, student_tier, amount_minor, code,
+              confirmed_at, created_at
+       FROM room_plan_payments WHERE status = 'confirmed' LIMIT 5000`,
+    ).all<{
+      id: number
+      teacher_id: number
+      teacher_name: string
+      plan_key: string
+      conference_mode: string | null
+      student_tier: string | null
+      amount_minor: number
+      code: string
+      confirmed_at: number | null
+      created_at: number
+    }>()
+    for (const rp of roomPays || []) {
+      const q = calculatePlanQuote(
+        PLAN_ORDER.includes(rp.plan_key) ? rp.plan_key : 'monthly',
+        normalizeStudentTier(rp.student_tier),
+        normalizeConferenceMode(rp.conference_mode),
+      )
+      const rec = await recordLedgerSafe(env, {
+        kind: 'plan_payment',
+        amountMinor: rp.amount_minor,
+        from: { type: 'teacher', id: rp.teacher_id, label: rp.teacher_name },
+        to: { type: 'platform', label: 'Empirica' },
+        method: 'instapay',
+        status: 'confirmed',
+        source: { type: 'room_plan_payment', id: rp.id },
+        reference: rp.code,
+        teacherId: rp.teacher_id,
+        note: `${q.label} room plan (${q.studentTierLabel})`,
+        occurredAt: rp.confirmed_at || rp.created_at,
+        createdBy: actorId,
+      })
+      if (rec?.created) counts.plans++
+    }
+  } catch {
+    // Migration 2026-11-13-room-tiers-and-usage may not exist on older environments.
+  }
+
   return counts
 }
 
@@ -254,6 +346,113 @@ const mapEntry = (r: EntryRow) => ({
 
 const ENTRY_COLS = `id, ref, kind, amount_minor, currency, from_type, from_id, from_label, to_type, to_id, to_label,
   method, status, source_type, source_id, reference, course_id, teacher_id, note, created_by, occurred_at, created_at, updated_at`
+
+function parsePositiveIntId(v: string | null | undefined): number | null {
+  const n = Number(v)
+  return Number.isSafeInteger(n) && n > 0 ? n : null
+}
+
+async function fetchProofMeta(
+  env: Env,
+  table: 'room_plan_payment_proofs' | 'payment_proofs',
+  ids: number[],
+) {
+  const found = new Map<number, string | null>()
+  for (let i = 0; i < ids.length; i += 80) {
+    const chunk = ids.slice(i, i + 80)
+    if (chunk.length === 0) continue
+    try {
+      const ph = chunk.map((_, idx) => `?${idx + 1}`).join(',')
+      const { results } = await env.DB.prepare(
+        `SELECT payment_id, sender_number FROM ${table} WHERE payment_id IN (${ph})`,
+      )
+        .bind(...chunk)
+        .all<{ payment_id: number; sender_number: string | null }>()
+      for (const row of results || []) found.set(row.payment_id, row.sender_number ?? null)
+    } catch {
+      break
+    }
+  }
+  return found
+}
+
+async function enrichEntriesProof(env: Env, rows: EntryRow[]) {
+  const roomIds = new Set<number>()
+  const courseIds = new Set<number>()
+  for (const r of rows) {
+    const pid = parsePositiveIntId(r.source_id)
+    if (!pid) continue
+    if (r.source_type === 'room_plan_payment') roomIds.add(pid)
+    else if (r.source_type === 'course_payment') courseIds.add(pid)
+  }
+  const [roomProofs, courseProofs] = await Promise.all([
+    roomIds.size > 0
+      ? fetchProofMeta(env, 'room_plan_payment_proofs', [...roomIds])
+      : Promise.resolve(new Map<number, string | null>()),
+    courseIds.size > 0
+      ? fetchProofMeta(env, 'payment_proofs', [...courseIds])
+      : Promise.resolve(new Map<number, string | null>()),
+  ])
+  return rows.map((r) => {
+    const pid = parsePositiveIntId(r.source_id)
+    const proofs =
+      r.source_type === 'room_plan_payment'
+        ? roomProofs
+        : r.source_type === 'course_payment'
+          ? courseProofs
+          : null
+    const hasProof = !!pid && !!proofs?.has(pid)
+    return {
+      ...mapEntry(r),
+      hasProof,
+      senderNumber: hasProof && proofs ? (proofs.get(pid!) ?? null) : null,
+    }
+  })
+}
+
+async function fetchProofBySource(
+  env: Env,
+  sourceType: string | null | undefined,
+  sourceId: string | number | null | undefined,
+): Promise<{ image: string; mime: string } | null> {
+  const pid = typeof sourceId === 'number' ? (Number.isSafeInteger(sourceId) && sourceId > 0 ? sourceId : null) : parsePositiveIntId(sourceId)
+  if (!pid) return null
+  const table =
+    sourceType === 'room_plan_payment'
+      ? 'room_plan_payment_proofs'
+      : sourceType === 'course_payment'
+        ? 'payment_proofs'
+        : null
+  if (!table) return null
+  try {
+    const row = await env.DB.prepare(`SELECT image, mime FROM ${table} WHERE payment_id = ?1`)
+      .bind(pid)
+      .first<{ image: string; mime: string }>()
+    return row ?? null
+  } catch {
+    return null
+  }
+}
+
+function serveProofResponse(
+  ctx: MoneyCtx,
+  proof: { image: string; mime: string } | null,
+  filenamePrefix: string,
+  id: number,
+): Response {
+  if (!proof) return ctx.json({ error: 'No payment screenshot uploaded.' }, 404)
+  const decoded = ctx.proofBytesFromDataUrl(proof.image, proof.mime)
+  if (!decoded) return ctx.json({ error: 'Payment screenshot unavailable.' }, 404)
+  return new Response(decoded.body, {
+    headers: {
+      'content-type': proof.mime,
+      'content-security-policy': "default-src 'none'",
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'content-disposition': `inline; filename="${filenamePrefix}-${id}.${decoded.ext}"`,
+    },
+  })
+}
 
 /** Money that actually moved: confirmed, plus refunded (it moved, then moved back via a refund entry). */
 const COUNTED = "status IN ('confirmed', 'refunded')"
@@ -515,7 +714,22 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
     )
       .bind(...f.args)
       .first<{ n: number; moved: number }>()
-    return json({ entries: (results || []).map(mapEntry), total: totalRow?.n ?? 0, moved: totalRow?.moved ?? 0, limit, offset })
+    const entries = await enrichEntriesProof(env, results || [])
+    return json({ entries, total: totalRow?.n ?? 0, moved: totalRow?.moved ?? 0, limit, offset })
+  }
+
+  /* ---- binary payment proof attached to a ledger entry ---- */
+  const entryProof = sub.match(/^\/entries\/(\d+)\/proof$/)
+  if (entryProof && method === 'GET') {
+    const id = Number(entryProof[1])
+    const row = await env.DB.prepare(
+      'SELECT id, source_type, source_id FROM ledger_entries WHERE id = ?1',
+    )
+      .bind(id)
+      .first<{ id: number; source_type: string | null; source_id: string | null }>()
+    if (!row) return json({ error: 'Entry not found.' }, 404)
+    const proof = await fetchProofBySource(env, row.source_type, row.source_id)
+    return serveProofResponse(ctx, proof, 'ledger-proof', row.id)
   }
 
   /* ---- one entry with its history ---- */
@@ -530,8 +744,9 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
     )
       .bind(row.id)
       .all<{ from_status: string | null; to_status: string; note: string | null; created_at: number; actor_id: string | null; actor_name: string | null }>()
+    const [entry] = await enrichEntriesProof(env, [row])
     return json({
-      entry: mapEntry(row),
+      entry,
       events: (events || []).map((e) => ({
         from: e.from_status,
         to: e.to_status,
@@ -672,7 +887,7 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
     )
       .bind(...args)
       .all<EntryRow>()
-    const list = (results || []).map(mapEntry)
+    const list = await enrichEntriesProof(env, results || [])
     const label =
       type === 'platform'
         ? 'Empirica'
@@ -729,6 +944,774 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
     const counts = await syncLedger(env, ctx.plans, user.id)
     await ctx.audit('money.sync', null, JSON.stringify(counts))
     return json({ ok: true, imported: counts })
+  }
+
+  /* ---- live-time teacher cashflow & free-vs-paid infra quota telemetry ---- */
+  if (sub === '/telemetry' && method === 'GET') {
+    let config = { livekitPlan: 'build' as 'build' | 'ship', workersPaid: false, usdToEgp: USD_TO_EGP }
+    try {
+      const cfgRow = await env.DB.prepare(
+        'SELECT livekit_plan, workers_paid, usd_to_egp FROM platform_billing_config WHERE id = 1',
+      ).first<{ livekit_plan: string; workers_paid: number; usd_to_egp: number }>()
+      if (cfgRow) {
+        config = {
+          livekitPlan: cfgRow.livekit_plan === 'ship' ? 'ship' : 'build',
+          workersPaid: cfgRow.workers_paid === 1,
+          usdToEgp: Number(cfgRow.usd_to_egp) || USD_TO_EGP,
+        }
+      }
+    } catch {
+      /* default config */
+    }
+    const lkParam = url.searchParams.get('livekitPlan')
+    if (lkParam === 'build' || lkParam === 'ship') config.livekitPlan = lkParam
+
+    const { from: qFrom, to: qTo } = range(url)
+    const monthStart = Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)
+    const periodFrom = qFrom > 0 ? qFrom : 0
+    const periodTo = qTo || now
+
+    // 1. Live active LiveKit rooms right now (best effort)
+    const liveRoomsByTeacher = new Map<
+      number,
+      { kind: 'live' | 'board'; roomName: string; participants: number }[]
+    >()
+    let livekitConfigured = !!liveKitConfig(env)
+    let livekitActiveRoomsTotal = 0
+    let livekitActiveParticipantsTotal = 0
+    if (livekitConfigured) {
+      try {
+        const res = await livekitRoomApi<{
+          rooms?: Array<{
+            name?: string
+            numParticipants?: number
+            num_participants?: number
+          }>
+        }>(env, 'ListRooms', {})
+        const rooms = res.rooms || []
+        const boardSessionIds: number[] = []
+        for (const r of rooms) {
+          const name = String(r.name || '')
+          const bm = name.match(/^empirica-board-(\d+)$/)
+          if (bm) boardSessionIds.push(Number(bm[1]))
+        }
+        const boardTeacherMap = new Map<number, number>()
+        if (boardSessionIds.length > 0) {
+          const ph = boardSessionIds.map((_, i) => `?${i + 1}`).join(',')
+          const bRows = await env.DB.prepare(
+            `SELECT id, teacher_id FROM teacher_sessions WHERE id IN (${ph})`,
+          )
+            .bind(...boardSessionIds)
+            .all<{ id: number; teacher_id: number }>()
+          for (const br of bRows.results || []) boardTeacherMap.set(br.id, br.teacher_id)
+        }
+        for (const r of rooms) {
+          const name = String(r.name || '')
+          const count = Number(r.numParticipants ?? r.num_participants ?? 0)
+          livekitActiveRoomsTotal++
+          livekitActiveParticipantsTotal += count
+          const rm = name.match(/^empirica-room-(\d+)$/)
+          if (rm) {
+            const tid = Number(rm[1])
+            const arr = liveRoomsByTeacher.get(tid) || []
+            arr.push({ kind: 'live', roomName: name, participants: count })
+            liveRoomsByTeacher.set(tid, arr)
+            continue
+          }
+          const bm = name.match(/^empirica-board-(\d+)$/)
+          if (bm) {
+            const tid = boardTeacherMap.get(Number(bm[1]))
+            if (tid) {
+              const arr = liveRoomsByTeacher.get(tid) || []
+              arr.push({ kind: 'board', roomName: name, participants: count })
+              liveRoomsByTeacher.set(tid, arr)
+            }
+          }
+        }
+      } catch {
+        // Non-fatal if LiveKit credentials or unreachable locally
+      }
+    }
+
+    // 2. Active teachers roster (excluding platform admin demo rooms)
+    const { results: teacherRows } = await env.DB.prepare(
+      `SELECT t.id, t.name, t.plan, t.conference_mode, t.student_tier, t.plan_started_at, t.plan_expires_at,
+              t.room_status, t.override_unlimited, u.email
+       FROM teachers t LEFT JOIN users u ON u.id = t.user_id
+       WHERE COALESCE(u.is_admin, 0) = 0
+       ORDER BY t.id ASC`,
+    ).all<{
+      id: number
+      name: string
+      plan: string | null
+      conference_mode: string | null
+      student_tier: string | null
+      plan_started_at: number | null
+      plan_expires_at: number | null
+      room_status: string
+      override_unlimited: number | null
+      email: string | null
+    }>()
+
+    // 3. Per-teacher subscriptions, student GMV, enrollments, R2 storage, sessions, proof counts & usage pings
+    const [
+      subRows,
+      pendingSubRows,
+      gmvRows,
+      enrollRows,
+      storageRows,
+      sessionRows,
+      periodUsageRows,
+      monthUsageRows,
+      roomProofRows,
+      courseProofRows,
+    ] =
+      await Promise.all([
+        env.DB.prepare(
+          `SELECT teacher_id, COALESCE(SUM(amount_minor), 0) AS minor, COUNT(*) AS n
+           FROM ledger_entries
+           WHERE kind = 'plan_payment' AND status = 'confirmed' AND teacher_id IS NOT NULL
+             AND occurred_at >= ?1 AND occurred_at <= ?2
+           GROUP BY teacher_id`,
+        )
+          .bind(periodFrom, periodTo)
+          .all<{ teacher_id: number; minor: number; n: number }>(),
+        env.DB.prepare(
+          `SELECT teacher_id, COALESCE(SUM(amount_minor), 0) AS minor, COUNT(*) AS n
+           FROM room_plan_payments WHERE status IN ('awaiting_payment', 'submitted')
+           GROUP BY teacher_id`,
+        )
+          .all<{ teacher_id: number; minor: number; n: number }>()
+          .catch(() => ({ results: [] })),
+        env.DB.prepare(
+          `SELECT teacher_id, COALESCE(SUM(amount_minor), 0) AS minor, COUNT(*) AS n
+           FROM ledger_entries
+           WHERE kind = 'course_payment' AND status = 'confirmed' AND teacher_id IS NOT NULL
+             AND occurred_at >= ?1 AND occurred_at <= ?2
+           GROUP BY teacher_id`,
+        )
+          .bind(periodFrom, periodTo)
+          .all<{ teacher_id: number; minor: number; n: number }>(),
+        env.DB.prepare(
+          `SELECT c.teacher_id, COUNT(DISTINCT e.user_id) AS students, COUNT(DISTINCT c.id) AS courses
+           FROM courses c LEFT JOIN enrollments e ON e.course_id = c.id
+           GROUP BY c.teacher_id`,
+        ).all<{ teacher_id: number; students: number; courses: number }>(),
+        env.DB.prepare(
+          `SELECT c.teacher_id,
+                  COUNT(l.id) AS lessons,
+                  SUM(CASE WHEN l.storage_path IS NOT NULL THEN 1 ELSE 0 END) AS hosted,
+                  COALESCE(SUM(COALESCE(l.size_bytes, CASE WHEN l.storage_path IS NOT NULL THEN 350000000 ELSE 0 END)), 0) AS est_bytes
+           FROM courses c LEFT JOIN lessons l ON l.course_id = c.id
+           GROUP BY c.teacher_id`,
+        )
+          .all<{ teacher_id: number; lessons: number; hosted: number; est_bytes: number }>()
+          .catch(() => ({ results: [] })),
+        env.DB.prepare(
+          `SELECT teacher_id,
+                  SUM(CASE WHEN COALESCE(kind, 'live') != 'board' AND COALESCE(provider, 'empirica_live') NOT IN ('google_meet', 'zoom') THEN 1 ELSE 0 END) AS live_sessions,
+                  SUM(CASE WHEN COALESCE(kind, 'live') != 'board' AND provider IN ('google_meet', 'zoom') THEN 1 ELSE 0 END) AS external_sessions,
+                  SUM(CASE WHEN kind = 'board' THEN 1 ELSE 0 END) AS board_sessions
+           FROM teacher_sessions
+           WHERE starts_at >= ?1 AND starts_at <= ?2
+           GROUP BY teacher_id`,
+        )
+          .bind(periodFrom, periodTo)
+          .all<{ teacher_id: number; live_sessions: number; external_sessions: number; board_sessions: number }>(),
+        env.DB.prepare(
+          `SELECT teacher_id,
+                  SUM(CASE WHEN kind = 'live_ping' THEN duration_sec * participants ELSE 0 END) AS live_psec,
+                  SUM(CASE WHEN kind = 'live_ping' THEN bytes_estimated ELSE 0 END) AS live_bytes,
+                  SUM(CASE WHEN kind = 'board_ping' THEN duration_sec * participants ELSE 0 END) AS board_psec,
+                  SUM(CASE WHEN kind = 'board_ping' THEN bytes_estimated ELSE 0 END) AS board_bytes,
+                  SUM(CASE WHEN kind IN ('downscale_live', 'downscale_lesson') THEN 1 ELSE 0 END) AS downscales,
+                  SUM(CASE WHEN kind = 'limit_block' THEN 1 ELSE 0 END) AS blocks,
+                  SUM(CASE WHEN kind = 'email_sent' THEN 1 ELSE 0 END) AS emails
+           FROM room_usage_logs
+           WHERE created_at >= ?1 AND created_at <= ?2
+           GROUP BY teacher_id`,
+        )
+          .bind(periodFrom, periodTo)
+          .all<{
+            teacher_id: number
+            live_psec: number
+            live_bytes: number
+            board_psec: number
+            board_bytes: number
+            downscales: number
+            blocks: number
+            emails: number
+          }>()
+          .catch(() => ({ results: [] })),
+        env.DB.prepare(
+          `SELECT
+             COALESCE(SUM(CASE WHEN kind IN ('live_ping', 'board_ping') THEN duration_sec * participants ELSE 0 END), 0) AS psec,
+             COALESCE(SUM(CASE WHEN kind IN ('live_ping', 'board_ping') THEN bytes_estimated ELSE 0 END), 0) AS bytes,
+             COALESCE(SUM(CASE WHEN kind = 'email_sent' THEN 1 ELSE 0 END), 0) AS emails,
+             COALESCE(SUM(CASE WHEN kind = 'board_ping' THEN 1 ELSE 0 END), 0) AS board_pings
+           FROM room_usage_logs WHERE created_at >= ?1`,
+        )
+          .bind(monthStart)
+          .first<{ psec: number; bytes: number; emails: number; board_pings: number }>()
+          .catch(() => ({ psec: 0, bytes: 0, emails: 0, board_pings: 0 })),
+        env.DB.prepare(
+          `SELECT rp.teacher_id,
+                  COUNT(pp.payment_id) AS total_proofs,
+                  SUM(CASE WHEN rp.status IN ('submitted', 'awaiting_payment') AND pp.payment_id IS NOT NULL THEN 1 ELSE 0 END) AS pending_proofs,
+                  SUM(CASE WHEN rp.status IN ('confirmed', 'rejected') AND pp.payment_id IS NOT NULL THEN 1 ELSE 0 END) AS done_proofs
+           FROM room_plan_payments rp
+           LEFT JOIN room_plan_payment_proofs pp ON pp.payment_id = rp.id
+           GROUP BY rp.teacher_id`,
+        )
+          .all<{ teacher_id: number; total_proofs: number; pending_proofs: number; done_proofs: number }>()
+          .catch(() => ({ results: [] })),
+        env.DB.prepare(
+          `SELECT cp.teacher_id,
+                  COUNT(pp.payment_id) AS total_proofs,
+                  SUM(CASE WHEN cp.status = 'submitted' AND pp.payment_id IS NOT NULL THEN 1 ELSE 0 END) AS pending_proofs,
+                  SUM(CASE WHEN cp.status IN ('confirmed', 'rejected', 'waived') AND pp.payment_id IS NOT NULL THEN 1 ELSE 0 END) AS done_proofs
+           FROM course_payments cp
+           INNER JOIN payment_proofs pp ON pp.payment_id = cp.id
+           GROUP BY cp.teacher_id`,
+        )
+          .all<{ teacher_id: number; total_proofs: number; pending_proofs: number; done_proofs: number }>()
+          .catch(() => ({ results: [] })),
+      ])
+
+    const toMap = <T extends { teacher_id: number }>(rows: T[] | undefined) => {
+      const m = new Map<number, T>()
+      for (const r of rows || []) m.set(r.teacher_id, r)
+      return m
+    }
+    const subMap = toMap(subRows.results)
+    const pendingSubMap = toMap(pendingSubRows.results as Array<{ teacher_id: number; minor: number; n: number }>)
+    const gmvMap = toMap(gmvRows.results)
+    const enrollMap = toMap(enrollRows.results)
+    const storageMap = toMap(
+      storageRows.results as Array<{ teacher_id: number; lessons: number; hosted: number; est_bytes: number }>,
+    )
+    const sessionMap = toMap(sessionRows.results)
+    const usageMap = toMap(
+      periodUsageRows.results as Array<{
+        teacher_id: number
+        live_psec: number
+        live_bytes: number
+        board_psec: number
+        board_bytes: number
+        downscales: number
+        blocks: number
+        emails: number
+      }>,
+    )
+    const roomProofMap = toMap(
+      roomProofRows.results as Array<{ teacher_id: number; total_proofs: number; pending_proofs: number; done_proofs: number }>,
+    )
+    const courseProofMap = toMap(
+      courseProofRows.results as Array<{ teacher_id: number; total_proofs: number; pending_proofs: number; done_proofs: number }>,
+    )
+
+    const rate = config.usdToEgp
+    const teacherItems = (teacherRows || []).map((t) => {
+      const planKey = PLAN_ORDER.includes(t.plan || '') ? t.plan! : 'free'
+      const tierKey = t.plan === 'free' ? 'free' : normalizeStudentTier(t.student_tier)
+      const conferenceMode = normalizeConferenceMode(t.conference_mode)
+      const quote = calculatePlanQuote(planKey, tierKey === 'free' ? 's15' : tierKey, conferenceMode)
+      const subRow = subMap.get(t.id)
+      const pendingRow = pendingSubMap.get(t.id)
+      const gmvRow = gmvMap.get(t.id)
+      const enrollRow = enrollMap.get(t.id)
+      const storeRow = storageMap.get(t.id)
+      const sessRow = sessionMap.get(t.id)
+      const useRow = usageMap.get(t.id)
+
+      const subRevenueMinor = subRow?.minor ?? 0
+      const pendingSubMinor = pendingRow?.minor ?? 0
+      const studentGmvMinor = gmvRow?.minor ?? 0
+      const students = enrollRow?.students ?? 0
+      const courses = enrollRow?.courses ?? 0
+      const lessons = storeRow?.lessons ?? 0
+      const storageGb = Number(((storeRow?.est_bytes ?? 0) / (1024 * 1024 * 1024)).toFixed(3))
+
+      const liveSessions = sessRow?.live_sessions ?? 0
+      const externalSessions = sessRow?.external_sessions ?? 0
+      const boardSessions = sessRow?.board_sessions ?? 0
+      const liveMins = Math.round(((useRow?.live_psec ?? 0) / 60) * 10) / 10
+      const liveGb = Number(((useRow?.live_bytes ?? 0) / (1024 * 1024 * 1024)).toFixed(3))
+      const boardMins = Math.round(((useRow?.board_psec ?? 0) / 60) * 10) / 10
+      const boardGb = Number(((useRow?.board_bytes ?? 0) / (1024 * 1024 * 1024)).toFixed(3))
+      const totalLkMins = liveMins + boardMins
+      const totalLkGb = liveGb + boardGb
+
+      // Paid-Rate metered cost from actual recorded telemetry (+ R2 + DO ops)
+      const lkCostUsd =
+        totalLkMins * INFRA_UNIT_RATES.livekitPerMinUsd +
+        totalLkGb * INFRA_UNIT_RATES.livekitPerGbDownUsd
+      const r2CostUsd = storageGb * INFRA_UNIT_RATES.r2StoragePerGbMonthUsd + (useRow ? 0.02 : 0)
+      const doCostUsd = boardSessions * 0.0045
+      const opsCostUsd = (useRow?.emails ?? 0) * 0.001 + (t.plan && t.plan !== 'free' ? 0.15 : 0.05)
+
+      const meteredCostUsd = Number((lkCostUsd + r2CostUsd + doCostUsd + opsCostUsd).toFixed(3))
+      const meteredCostEgp = Number((meteredCostUsd * rate).toFixed(2))
+      const subRevenueEgp = Math.round(subRevenueMinor / 100)
+      const netCashflowEgp = Number((subRevenueEgp - meteredCostEgp).toFixed(2))
+      const marginPct =
+        subRevenueEgp > 0 ? Number((((subRevenueEgp - meteredCostEgp) / subRevenueEgp) * 100).toFixed(1)) : null
+
+      const activeRooms = liveRoomsByTeacher.get(t.id) || []
+      const rpProof = roomProofMap.get(t.id)
+      const cpProof = courseProofMap.get(t.id)
+      const proofTotal = (rpProof?.total_proofs ?? 0) + (cpProof?.total_proofs ?? 0)
+      const proofPending = (rpProof?.pending_proofs ?? 0) + (cpProof?.pending_proofs ?? 0)
+      const proofDone = (rpProof?.done_proofs ?? 0) + (cpProof?.done_proofs ?? 0)
+      return {
+        id: t.id,
+        name: t.name,
+        email: t.email,
+        roomStatus: t.room_status,
+        unlimited: t.override_unlimited === 1,
+        planKey: t.plan,
+        planLabel: t.plan ? quote.label : 'No plan',
+        conferenceMode,
+        studentTier: t.plan === 'free' ? 'free' : normalizeStudentTier(t.student_tier),
+        studentTierLabel: quote.studentTierLabel,
+        maxStudents: t.override_unlimited === 1 ? null : quote.maxStudents,
+        maxOnlineSessions: t.override_unlimited === 1 ? null : quote.maxOnlineSessions,
+        maxVideoQuality: t.override_unlimited === 1 ? '1080p' : quote.maxVideoQuality,
+        planPriceEgp: quote.priceEgp,
+        worstCaseCostEgp: quote.baseCostEgp,
+        enrolledStudents: students,
+        courses,
+        lessons,
+        storageGb,
+        liveSessions,
+        externalSessions,
+        boardSessions,
+        liveMins,
+        liveGb,
+        boardMins,
+        boardGb,
+        downscaleEvents: useRow?.downscales ?? 0,
+        limitBlocks: useRow?.blocks ?? 0,
+        subRevenueMinor,
+        pendingSubMinor,
+        studentGmvMinor,
+        proofTotal,
+        proofPending,
+        proofDone,
+        meteredCostUsd,
+        meteredCostEgp,
+        netCashflowEgp,
+        marginPct,
+        liveNow: activeRooms.length > 0,
+        liveRooms: activeRooms,
+        planExpiresAt: t.plan_expires_at,
+      }
+    })
+
+    // Platform totals & Monthly Free-Pool vs Paid-Rate Quota Audit
+    const totals = teacherItems.reduce(
+      (acc, x) => {
+        acc.subRevenueMinor += x.subRevenueMinor
+        acc.pendingSubMinor += x.pendingSubMinor
+        acc.studentGmvMinor += x.studentGmvMinor
+        acc.proofTotal += x.proofTotal
+        acc.proofPending += x.proofPending
+        acc.proofDone += x.proofDone
+        acc.meteredCostUsd += x.meteredCostUsd
+        acc.meteredCostEgp += x.meteredCostEgp
+        acc.storageGb += x.storageGb
+        acc.liveMins += x.liveMins
+        acc.boardMins += x.boardMins
+        acc.liveGb += x.liveGb
+        acc.boardGb += x.boardGb
+        acc.enrolledStudents += x.enrolledStudents
+        acc.downscaleEvents += x.downscaleEvents
+        acc.limitBlocks += x.limitBlocks
+        if (x.liveNow) acc.activeTeachersLiveNow++
+        return acc
+      },
+      {
+        subRevenueMinor: 0,
+        pendingSubMinor: 0,
+        studentGmvMinor: 0,
+        proofTotal: 0,
+        proofPending: 0,
+        proofDone: 0,
+        meteredCostUsd: 0,
+        meteredCostEgp: 0,
+        storageGb: 0,
+        liveMins: 0,
+        boardMins: 0,
+        liveGb: 0,
+        boardGb: 0,
+        enrolledStudents: 0,
+        downscaleEvents: 0,
+        limitBlocks: 0,
+        activeTeachersLiveNow: 0,
+      },
+    )
+
+    const monthLkMins = Math.round(((monthUsageRows?.psec ?? 0) / 60) * 10) / 10
+    const monthLkGb = Number(((monthUsageRows?.bytes ?? 0) / (1024 * 1024 * 1024)).toFixed(3))
+    const monthR2Gb = Number(totals.storageGb.toFixed(3))
+    const monthEmails = monthUsageRows?.emails ?? 0
+    const totalBoardSessionsAll = teacherItems.reduce((s, x) => s + x.boardSessions, 0)
+    const estDoReqs = totalBoardSessionsAll * 2500
+
+    const lkPool =
+      config.livekitPlan === 'ship' ? FREE_POOL_LIMITS.livekitShip : FREE_POOL_LIMITS.livekitBuild
+    const lkExtraMins = Math.max(0, monthLkMins - lkPool.includedMinutes)
+    const lkExtraGb = Math.max(0, monthLkGb - lkPool.includedBandwidthGb)
+    const lkActualBillUsd =
+      lkPool.monthlyBaseUsd +
+      (config.livekitPlan === 'ship'
+        ? lkExtraMins * INFRA_UNIT_RATES.livekitPerMinUsd +
+          lkExtraGb * INFRA_UNIT_RATES.livekitPerGbDownUsd
+        : 0)
+
+    const r2ExtraGb = Math.max(0, monthR2Gb - FREE_POOL_LIMITS.r2.freeStorageGbMonth)
+    const r2ActualBillUsd = r2ExtraGb * INFRA_UNIT_RATES.r2StoragePerGbMonthUsd
+
+    const workersActualBillUsd = config.workersPaid ? FREE_POOL_LIMITS.cloudflareDo.workersPaidBaseMonthlyUsd : 0
+    const actualOutOfPocketUsd = Number((lkActualBillUsd + r2ActualBillUsd + workersActualBillUsd).toFixed(2))
+    const actualOutOfPocketEgp = Math.round(actualOutOfPocketUsd * rate)
+
+    const totalSubRevenueEgp = Math.round(totals.subRevenueMinor / 100)
+    const totalMeteredCostEgp = Math.round(totals.meteredCostEgp)
+    const paidRateNetProfitEgp = totalSubRevenueEgp - totalMeteredCostEgp
+    const actualNetProfitEgp = totalSubRevenueEgp - actualOutOfPocketEgp
+
+    const lkPaidEquivalentUsd = Number(
+      (
+        monthLkMins * INFRA_UNIT_RATES.livekitPerMinUsd +
+        monthLkGb * INFRA_UNIT_RATES.livekitPerGbDownUsd
+      ).toFixed(2),
+    )
+
+    return json({
+      config,
+      liveNow: {
+        configured: livekitConfigured,
+        activeRooms: livekitActiveRoomsTotal,
+        activeParticipants: livekitActiveParticipantsTotal,
+        activeTeachers: totals.activeTeachersLiveNow,
+      },
+      totals: {
+        subRevenueMinor: totals.subRevenueMinor,
+        pendingSubMinor: totals.pendingSubMinor,
+        studentGmvMinor: totals.studentGmvMinor,
+        proofTotal: totals.proofTotal,
+        proofPending: totals.proofPending,
+        proofDone: totals.proofDone,
+        meteredCostUsd: Number(totals.meteredCostUsd.toFixed(2)),
+        meteredCostEgp: totalMeteredCostEgp,
+        paidRateNetProfitEgp,
+        paidRateMarginPct:
+          totalSubRevenueEgp > 0
+            ? Number(((paidRateNetProfitEgp / totalSubRevenueEgp) * 100).toFixed(1))
+            : null,
+        actualOutOfPocketUsd,
+        actualOutOfPocketEgp,
+        actualNetProfitEgp,
+        actualMarginPct:
+          totalSubRevenueEgp > 0
+            ? Number(((actualNetProfitEgp / totalSubRevenueEgp) * 100).toFixed(1))
+            : null,
+        enrolledStudents: totals.enrolledStudents,
+        storageGb: Number(totals.storageGb.toFixed(3)),
+        liveMins: totals.liveMins,
+        boardMins: totals.boardMins,
+        downscaleEvents: totals.downscaleEvents,
+        limitBlocks: totals.limitBlocks,
+      },
+      freeVsPaid: {
+        policyNote:
+          'Plan subscription prices are costed at 100% Paid Cloud Unit Rates (+15% profit) so Empirica never loses money once monthly Free Limits fill up. Usage inside monthly Free Pools increases real net profit above 15%.',
+        monthStart,
+        livekit: {
+          plan: config.livekitPlan,
+          label: lkPool.label,
+          note: lkPool.note,
+          usedMins: monthLkMins,
+          includedMins: lkPool.includedMinutes,
+          minsPct: Math.min(100, Math.round((monthLkMins / lkPool.includedMinutes) * 1000) / 10),
+          usedGb: monthLkGb,
+          includedGb: lkPool.includedBandwidthGb,
+          gbPct: Math.min(100, Math.round((monthLkGb / lkPool.includedBandwidthGb) * 1000) / 10),
+          withinIncludedPool:
+            monthLkMins <= lkPool.includedMinutes && monthLkGb <= lkPool.includedBandwidthGb,
+          monthlyBaseUsd: lkPool.monthlyBaseUsd,
+          actualMonthlyBillUsd: Number(lkActualBillUsd.toFixed(2)),
+          paidRateEquivalentUsd: lkPaidEquivalentUsd,
+          hardCapped: lkPool.hardCap,
+        },
+        r2: {
+          label: FREE_POOL_LIMITS.r2.label,
+          usedGb: monthR2Gb,
+          freeGb: FREE_POOL_LIMITS.r2.freeStorageGbMonth,
+          pct: Math.min(
+            100,
+            Math.round((monthR2Gb / FREE_POOL_LIMITS.r2.freeStorageGbMonth) * 1000) / 10,
+          ),
+          withinFreeLimit: monthR2Gb <= FREE_POOL_LIMITS.r2.freeStorageGbMonth,
+          actualBillUsd: Number(r2ActualBillUsd.toFixed(2)),
+          paidRateEquivalentUsd: Number((monthR2Gb * INFRA_UNIT_RATES.r2StoragePerGbMonthUsd).toFixed(2)),
+        },
+        cloudflareDo: {
+          label: FREE_POOL_LIMITS.cloudflareDo.label,
+          estimatedRequests: estDoReqs,
+          freeRequests: FREE_POOL_LIMITS.cloudflareDo.freeRequestsPerMonth,
+          pct: Math.min(
+            100,
+            Math.round((estDoReqs / FREE_POOL_LIMITS.cloudflareDo.freeRequestsPerMonth) * 1000) / 10,
+          ),
+          workersPaid: config.workersPaid,
+          actualBillUsd: workersActualBillUsd,
+        },
+        resend: {
+          label: FREE_POOL_LIMITS.resend.label,
+          usedEmails: monthEmails,
+          freeEmails: FREE_POOL_LIMITS.resend.freeEmailsPerMonth,
+          pct: Math.min(
+            100,
+            Math.round((monthEmails / FREE_POOL_LIMITS.resend.freeEmailsPerMonth) * 1000) / 10,
+          ),
+          withinFreeLimit: monthEmails <= FREE_POOL_LIMITS.resend.freeEmailsPerMonth,
+        },
+      },
+      teachers: teacherItems,
+    })
+  }
+
+  if (sub === '/billing-config' && method === 'POST') {
+    const body = await ctx.readJson<{
+      livekitPlan?: string
+      workersPaid?: boolean
+      usdToEgp?: number
+    }>(request)
+    const livekitPlan = body.livekitPlan === 'ship' ? 'ship' : 'build'
+    const workersPaid = body.workersPaid ? 1 : 0
+    const usdToEgp =
+      Number.isFinite(Number(body.usdToEgp)) && Number(body.usdToEgp) >= 10 && Number(body.usdToEgp) <= 200
+        ? Number(body.usdToEgp)
+        : USD_TO_EGP
+    await env.DB.prepare(
+      `INSERT INTO platform_billing_config (id, livekit_plan, workers_paid, usd_to_egp, updated_at, updated_by)
+       VALUES (1, ?1, ?2, ?3, ?4, ?5)
+       ON CONFLICT(id) DO UPDATE SET
+         livekit_plan = excluded.livekit_plan,
+         workers_paid = excluded.workers_paid,
+         usd_to_egp = excluded.usd_to_egp,
+         updated_at = excluded.updated_at,
+         updated_by = excluded.updated_by`,
+    )
+      .bind(livekitPlan, workersPaid, usdToEgp, now, user.id)
+      .run()
+    await ctx.audit('money.billing_config', null, JSON.stringify({ livekitPlan, workersPaid, usdToEgp }))
+    return json({ ok: true, livekitPlan, workersPaid: workersPaid === 1, usdToEgp })
+  }
+
+  /* ---- unified InstaPay screenshots browser (pending + done across room plans & course tuition) ---- */
+  const instapayImgMatch = sub.match(/^\/instapay-proofs\/(room|course)\/(\d+)$/)
+  if (instapayImgMatch && method === 'GET') {
+    const srcType = instapayImgMatch[1] === 'room' ? 'room_plan_payment' : 'course_payment'
+    const id = Number(instapayImgMatch[2])
+    const proof = await fetchProofBySource(env, srcType, id)
+    return serveProofResponse(ctx, proof, `${instapayImgMatch[1]}-proof`, id)
+  }
+
+  if (sub === '/instapay-proofs' && method === 'GET') {
+    const rawTeacherId = Number(url.searchParams.get('teacherId'))
+    const teacherId = Number.isSafeInteger(rawTeacherId) && rawTeacherId > 0 ? rawTeacherId : null
+    const statusFilter = (url.searchParams.get('status') || 'all').trim()
+
+    type ProofItem = {
+      uid: string
+      kind: 'room_plan' | 'course_payment'
+      paymentId: number
+      teacherId: number
+      teacherName: string
+      payerLabel: string
+      payeeLabel: string
+      title: string
+      code: string
+      amountMinor: number
+      status: string
+      bucket: 'pending' | 'done'
+      hasProof: boolean
+      senderNumber: string | null
+      proofUrl: string | null
+      ledgerRef: string | null
+      rejectReason: string | null
+      createdAt: number
+      submittedAt: number | null
+      completedAt: number | null
+    }
+
+    const items: ProofItem[] = []
+    try {
+      const rpSql = `
+        SELECT rp.id, rp.teacher_id, COALESCE(t.name, rp.teacher_name) AS teacher_name,
+               rp.teacher_email, rp.plan_key, rp.conference_mode, rp.student_tier,
+               rp.amount_minor, rp.code, rp.status, rp.reject_reason, rp.ledger_ref,
+               rp.created_at, rp.submitted_at, rp.confirmed_at, rp.rejected_at,
+               (SELECT 1 FROM room_plan_payment_proofs pp WHERE pp.payment_id = rp.id) AS has_proof,
+               (SELECT pp.sender_number FROM room_plan_payment_proofs pp WHERE pp.payment_id = rp.id) AS sender_number
+        FROM room_plan_payments rp
+        LEFT JOIN teachers t ON t.id = rp.teacher_id
+        ${teacherId ? 'WHERE rp.teacher_id = ?1' : ''}
+        ORDER BY COALESCE(rp.submitted_at, rp.confirmed_at, rp.rejected_at, rp.created_at) DESC
+        LIMIT 250`
+      const rpStmt = env.DB.prepare(rpSql)
+      const { results: rpRows } = await (teacherId ? rpStmt.bind(teacherId) : rpStmt).all<{
+        id: number
+        teacher_id: number
+        teacher_name: string
+        teacher_email: string
+        plan_key: string
+        conference_mode: string | null
+        student_tier: string | null
+        amount_minor: number
+        code: string
+        status: string
+        reject_reason: string | null
+        ledger_ref: string | null
+        created_at: number
+        submitted_at: number | null
+        confirmed_at: number | null
+        rejected_at: number | null
+        has_proof: number | null
+        sender_number: string | null
+      }>()
+      for (const r of rpRows || []) {
+        const mode = normalizeConferenceMode(r.conference_mode)
+        const quote = calculatePlanQuote(
+          PLAN_ORDER.includes(r.plan_key) ? r.plan_key : 'monthly',
+          normalizeStudentTier(r.student_tier),
+          mode,
+        )
+        const hasProof = r.has_proof === 1
+        const bucket: 'pending' | 'done' =
+          r.status === 'submitted' || r.status === 'awaiting_payment' ? 'pending' : 'done'
+        items.push({
+          uid: `room-${r.id}`,
+          kind: 'room_plan',
+          paymentId: r.id,
+          teacherId: r.teacher_id,
+          teacherName: r.teacher_name,
+          payerLabel: `${r.teacher_name} (${r.teacher_email})`,
+          payeeLabel: 'Empirica',
+          title: `${quote.label} · ${mode === 'external' ? 'External Meet/Zoom' : 'Empirica Live'} · ${quote.studentTierLabel}`,
+          code: r.code,
+          amountMinor: r.amount_minor,
+          status: r.status,
+          bucket,
+          hasProof,
+          senderNumber: r.sender_number ?? null,
+          proofUrl: hasProof ? `/api/admin/money/instapay-proofs/room/${r.id}` : null,
+          ledgerRef: r.ledger_ref,
+          rejectReason: r.reject_reason,
+          createdAt: r.created_at,
+          submittedAt: r.submitted_at,
+          completedAt: r.confirmed_at || r.rejected_at || null,
+        })
+      }
+    } catch {
+      /* room_plan_payments may be unavailable in partial schemas */
+    }
+
+    try {
+      const cpWhere = teacherId
+        ? "WHERE cp.teacher_id = ?1 AND (pp.payment_id IS NOT NULL OR cp.status IN ('submitted', 'confirmed', 'rejected'))"
+        : "WHERE pp.payment_id IS NOT NULL OR cp.status IN ('submitted', 'confirmed', 'rejected')"
+      const cpSql = `
+        SELECT cp.id, cp.teacher_id, t.name AS teacher_name, c.name AS course_name,
+               cp.installment_no, cp.amount_minor, cp.code, cp.status, cp.reject_reason, cp.ledger_ref,
+               cp.created_at, cp.submitted_at, cp.confirmed_at, cp.rejected_at, cp.waived_at,
+               u.display_name, u.first_name, u.last_name, u.email, u.student_code,
+               pp.sender_number AS sender_number,
+               CASE WHEN pp.payment_id IS NOT NULL THEN 1 ELSE 0 END AS has_proof
+        FROM course_payments cp
+        LEFT JOIN payment_proofs pp ON pp.payment_id = cp.id
+        LEFT JOIN courses c ON c.id = cp.course_id
+        LEFT JOIN teachers t ON t.id = cp.teacher_id
+        LEFT JOIN users u ON u.id = cp.user_id
+        ${cpWhere}
+        ORDER BY COALESCE(cp.submitted_at, cp.confirmed_at, cp.rejected_at, cp.created_at) DESC
+        LIMIT 250`
+      const cpStmt = env.DB.prepare(cpSql)
+      const { results: cpRows } = await (teacherId ? cpStmt.bind(teacherId) : cpStmt).all<{
+        id: number
+        teacher_id: number
+        teacher_name: string | null
+        course_name: string | null
+        installment_no: number
+        amount_minor: number
+        code: string
+        status: string
+        reject_reason: string | null
+        ledger_ref: string | null
+        created_at: number
+        submitted_at: number | null
+        confirmed_at: number | null
+        rejected_at: number | null
+        waived_at: number | null
+        display_name: string | null
+        first_name: string | null
+        last_name: string | null
+        email: string | null
+        student_code: string | null
+        sender_number: string | null
+        has_proof: number
+      }>()
+      for (const c of cpRows || []) {
+        const stuName = personName(c)
+        const payer = c.student_code ? `${stuName} (${c.student_code})` : stuName
+        const hasProof = c.has_proof === 1
+        const bucket: 'pending' | 'done' =
+          c.status === 'submitted' || c.status === 'awaiting_payment' ? 'pending' : 'done'
+        items.push({
+          uid: `course-${c.id}`,
+          kind: 'course_payment',
+          paymentId: c.id,
+          teacherId: c.teacher_id,
+          teacherName: c.teacher_name || `Teacher #${c.teacher_id}`,
+          payerLabel: payer,
+          payeeLabel: c.teacher_name || `Teacher #${c.teacher_id}`,
+          title: `${c.course_name || 'Course'} · Installment #${c.installment_no}`,
+          code: c.code,
+          amountMinor: c.amount_minor,
+          status: c.status,
+          bucket,
+          hasProof,
+          senderNumber: c.sender_number ?? null,
+          proofUrl: hasProof ? `/api/admin/money/instapay-proofs/course/${c.id}` : null,
+          ledgerRef: c.ledger_ref,
+          rejectReason: c.reject_reason,
+          createdAt: c.created_at,
+          submittedAt: c.submitted_at,
+          completedAt: c.confirmed_at || c.rejected_at || c.waived_at || null,
+        })
+      }
+    } catch {
+      /* course_payments / payment_proofs may be unavailable in partial schemas */
+    }
+
+    const filtered = items
+      .filter((x) => {
+        if (statusFilter === 'pending') return x.bucket === 'pending'
+        if (statusFilter === 'done') return x.bucket === 'done'
+        if (statusFilter !== 'all') return x.status === statusFilter
+        return true
+      })
+      .sort(
+        (a, b) =>
+          (b.submittedAt || b.completedAt || b.createdAt) -
+          (a.submittedAt || a.completedAt || a.createdAt),
+      )
+      .slice(0, 250)
+
+    return json(filtered)
   }
 
   /* ---- recent money-related audit trail ---- */

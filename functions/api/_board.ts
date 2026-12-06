@@ -14,16 +14,17 @@
  *  Nobody else (including other teachers and admins) can open a board.
  *
  * Voice (optional, reuses the live-class LiveKit project — no extra setup)
- *  - Main room `empirica-board-<id>`: the teacher publishes their microphone;
- *    admitted students are hidden, subscribe-only listeners.
+ *  - Main room `empirica-board-<id>`: the teacher publishes their microphone
+ *    and camera; admitted students are hidden, subscribe-only listeners.
  *  - Speaker rooms `empirica-board-<id>-s-<hash>`: one per unmuted student.
- *    The student publishes their microphone; the teacher joins as a hidden
- *    listener. Students therefore never see or hear each other.
+ *    The student publishes their microphone and camera; the teacher joins as
+ *    a hidden listener. Students therefore never see or hear each other.
  *  - Without LIVEKIT_* secrets the board still works; voice reports 503.
  */
 
 import type { Env } from './[[route]]'
 import { accessToTeacher } from './_access'
+import { PLAN_ORDER, calculatePlanQuote, normalizeConferenceMode, normalizeStudentTier } from './_room-plans.js'
 
 type Json = (data: unknown, status?: number, headers?: Record<string, string>) => Response
 type CheckRate = (env: Env, key: string, limit: number, windowMs: number) => Promise<boolean>
@@ -70,6 +71,13 @@ interface BoardRow {
   teacher_name: string
   teacher_user_id: string | null
   room_status: string
+  teacher_plan: string | null
+  teacher_conference_mode: string | null
+  teacher_student_tier: string | null
+  override_unlimited: number | null
+  ended_reason: string | null
+  host_last_seen_at: number | null
+  host_left_at: number | null
 }
 
 const ASSET_UPLOAD_RE = /^\/api\/boards\/\d+\/assets$/
@@ -103,7 +111,10 @@ const studentIdentity = async (id: number, uid: string) => `bs_${await studentKe
 async function loadBoard(env: Env, id: number) {
   return env.DB.prepare(
     `SELECT ts.id, ts.title, ts.starts_at, ts.ends_at, ts.started_at, ts.ended_at,
-            t.id AS teacher_id, t.name AS teacher_name, t.user_id AS teacher_user_id, t.room_status
+            ts.ended_reason, ts.host_last_seen_at, ts.host_left_at,
+            t.id AS teacher_id, t.name AS teacher_name, t.user_id AS teacher_user_id,
+            t.room_status, t.plan AS teacher_plan, t.conference_mode AS teacher_conference_mode,
+            t.student_tier AS teacher_student_tier, t.override_unlimited
      FROM teacher_sessions ts JOIN teachers t ON t.id = ts.teacher_id
      WHERE ts.id = ?1 AND ts.kind = 'board'`,
   )
@@ -131,8 +142,52 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
   const hash = m[3]
   const voiceAction = m[4] || ''
 
-  const board = await loadBoard(env, id)
+  let board = await loadBoard(env, id)
   if (!board) return json({ error: 'Board session not found.' }, 404)
+
+  // Reconcile if Durable Object alarm auto-ended the board due to 15m host absence.
+  if (env.BOARD && board.started_at && !board.ended_at) {
+    try {
+      const infoRes = await boardStub(env, id).fetch('https://board/info')
+      if (infoRes.ok) {
+        const info = (await infoRes.json()) as {
+          teacher?: boolean
+          ended?: boolean
+          hostLeftAt?: number | null
+          endedReason?: string | null
+        }
+        const now = Date.now()
+        if (info.ended) {
+          const reason = info.endedReason || 'host_absent'
+          await env.DB.prepare(
+            'UPDATE teacher_sessions SET ended_at = COALESCE(ended_at, ?1), ended_reason = COALESCE(ended_reason, ?2) WHERE id = ?3',
+          )
+            .bind(now, reason, id)
+            .run()
+          board = (await loadBoard(env, id))!
+        } else if (info.teacher) {
+          await env.DB.prepare(
+            'UPDATE teacher_sessions SET host_last_seen_at = ?1, host_left_at = NULL WHERE id = ?2',
+          )
+            .bind(now, id)
+            .run()
+        } else {
+          const anchor = info.hostLeftAt ?? board.host_left_at ?? board.host_last_seen_at ?? board.started_at
+          if (anchor && now - anchor >= 15 * 60 * 1000) {
+            await boardStub(env, id).fetch('https://board/end?reason=host_absent', { method: 'POST' })
+            await env.DB.prepare(
+              "UPDATE teacher_sessions SET ended_at = ?1, ended_reason = 'host_absent' WHERE id = ?2 AND ended_at IS NULL",
+            )
+              .bind(now, id)
+              .run()
+            board = (await loadBoard(env, id))!
+          }
+        }
+      }
+    } catch {
+      /* DO unavailable */
+    }
+  }
 
   let role: 'teacher' | 'viewer' | null = null
   if (board.teacher_user_id === user.id) role = 'teacher'
@@ -145,9 +200,31 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
   if (!role) return json({ error: 'You do not have access to this board.' }, 403)
 
   const status = statusOf(board)
+  const unlimited = board.override_unlimited === 1
+  const planQuote = calculatePlanQuote(
+    PLAN_ORDER.includes(board.teacher_plan || '') ? board.teacher_plan! : 'free',
+    normalizeStudentTier(board.teacher_student_tier),
+    normalizeConferenceMode(board.teacher_conference_mode),
+  )
+  const allowCamera = unlimited || planQuote.allowBoardCamera
+  const maxStudents = unlimited ? null : planQuote.maxStudents
+  const maxSessionMinutes = unlimited ? 120 : planQuote.maxSessionMinutes
 
   /* ---- metadata ---- */
   if (sub === '' && method === 'GET') {
+    if (role === 'viewer' && status === 'live') {
+      try {
+        await env.DB.prepare(
+          `INSERT INTO student_session_attendance (user_id, session_key, kind, title, attended_at)
+           VALUES (?1, ?2, 'board', ?3, ?4)
+           ON CONFLICT (user_id, session_key) DO NOTHING`,
+        )
+          .bind(user.id, `board-${board.id}`, board.title, Date.now())
+          .run()
+      } catch {
+        /* non-fatal if table not yet migrated */
+      }
+    }
     return json({
       id: board.id,
       title: board.title,
@@ -155,11 +232,16 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
       endsAt: board.ends_at,
       startedAt: board.started_at,
       endedAt: board.ended_at,
+      endedReason: board.ended_reason,
+      teacherId: board.teacher_id,
       teacherName: board.teacher_name,
       role,
       status,
       configured: !!env.BOARD,
       voice: !!livekit.wsUrl,
+      allowCamera,
+      maxStudents,
+      maxSessionMinutes,
     })
   }
 
@@ -185,6 +267,7 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
     headers.set('x-board-user', user.id)
     headers.set('x-board-name', encodeURIComponent(displayName(user).slice(0, 80)))
     headers.set('x-board-code', encodeURIComponent(user.student_code || ''))
+    headers.set('x-board-max-students', String(maxStudents ?? 0))
     return boardStub(env, id).fetch('https://board/ws', { headers })
   }
 
@@ -236,6 +319,7 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
     const room = voiceRoom(id)
 
     if (voiceAction === '') {
+      const sources = allowCamera ? ['microphone', 'camera'] : ['microphone']
       if (role === 'teacher') {
         const token = await livekit.sign(
           `bt_${(await hex(`board:${id}:teacher:${user.id}`)).slice(0, 20)}`,
@@ -243,20 +327,27 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
             room,
             roomJoin: true,
             canPublish: true,
-            canPublishSources: ['microphone'],
+            canPublishSources: sources,
             canSubscribe: false,
             canPublishData: false,
           },
-          { name: board.teacher_name, ttlSeconds: VOICE_TTL },
+          { name: board.teacher_name, ttlSeconds: Math.min(VOICE_TTL, maxSessionMinutes * 60) },
         )
-        return json({ url: livekit.wsUrl, token, room })
+        return json({
+          url: livekit.wsUrl,
+          token,
+          room,
+          allowCamera,
+          maxHeight: allowCamera ? 480 : 0,
+          maxBitrateBps: allowCamera ? 300_000 : 0,
+        })
       }
       const token = await livekit.sign(
         await studentIdentity(id, user.id),
         { room, roomJoin: true, canPublish: false, canSubscribe: true, canPublishData: false, hidden: true },
-        { ttlSeconds: VOICE_TTL },
+        { ttlSeconds: Math.min(VOICE_TTL, maxSessionMinutes * 60) },
       )
-      return json({ url: livekit.wsUrl, token, room })
+      return json({ url: livekit.wsUrl, token, room, allowCamera })
     }
 
     if (voiceAction === 'speak') {
@@ -269,14 +360,21 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
           room: speak,
           roomJoin: true,
           canPublish: true,
-          canPublishSources: ['microphone'],
+          canPublishSources: allowCamera ? ['microphone', 'camera'] : ['microphone'],
           canSubscribe: false,
           canPublishData: false,
           hidden: false,
         },
         { ttlSeconds: SPEAK_TTL },
       )
-      return json({ url: livekit.wsUrl, token, room: speak })
+      return json({
+        url: livekit.wsUrl,
+        token,
+        room: speak,
+        allowCamera,
+        maxHeight: allowCamera ? 480 : 0,
+        maxBitrateBps: allowCamera ? 300_000 : 0,
+      })
     }
 
     // Teacher-only: listen to / drop one student's speaker room.

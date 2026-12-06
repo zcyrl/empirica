@@ -189,6 +189,15 @@ textarea {
   touch-action: manipulation;
 }
 
+/* The board is a full-screen canvas. iPadOS otherwise offers its copy/paste/cut
+   popover when a long press or Apple Pencil gesture lands on the page. */
+.board-no-callout,
+.board-no-callout * {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 /* iOS zooms the page when a control smaller than 16px gains focus */
 @media (max-width: 900px) {
   input,
@@ -243,4 +252,31 @@ h3 {
 }
 .animate-fade-up {
   animation: fade-up 0.28s ease-out both;
+}
+
+@keyframes context-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95) translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+.animate-context-menu {
+  animation: context-menu-in 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: top left;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.zen-sidebar-ease {
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }

@@ -49,6 +49,7 @@ interface TeacherPaymentItem {
   waiveReason: string | null
   createdAt: number
   hasProof: boolean
+  senderNumber: string | null
 }
 
 interface TeacherPaymentList {
@@ -347,6 +348,7 @@ export default function TeacherPayments() {
                     {item.status === 'rejected' && item.rejectReason
                       ? ` · reason: ${item.rejectReason}`
                       : ''}
+                    {item.hasProof && item.senderNumber ? ` · sent from ${item.senderNumber}` : ''}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -411,6 +413,12 @@ export default function TeacherPayments() {
                 <p className="font-ui text-[11.5px] text-muted">
                   Installment {proof.installmentNo}/{proof.installments} · {proof.amountEgp} · code{' '}
                   {proof.code}
+                </p>
+                <p className="font-ui mt-0.5 text-[11.5px] text-muted">
+                  Sent from{' '}
+                  <strong className="font-mono text-text">
+                    {proof.senderNumber || 'number not provided'}
+                  </strong>
                 </p>
               </div>
               <button type="button" onClick={() => setProof(null)} aria-label="Close" className="rounded-lg p-1.5 hover:bg-accent-soft">

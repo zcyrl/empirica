@@ -12,7 +12,15 @@ import {
   useTracks,
   type TrackReference,
 } from '@livekit/components-react'
-import { DisconnectReason, RoomEvent, Track, type Participant } from 'livekit-client'
+import {
+  DisconnectReason,
+  RoomEvent,
+  Track,
+  VideoQuality,
+  type Participant,
+  type RemoteTrack,
+  type RemoteTrackPublication,
+} from 'livekit-client'
 import {
   AlertTriangle,
   AudioLines,
@@ -438,6 +446,31 @@ function StudentRoomInner({
       room.off(RoomEvent.ParticipantMetadataChanged, readMetadata)
     }
   }, [localParticipant, room])
+
+  // Enforce plan subscriber quality ceiling on the LiveKit receiver so students
+  // on 720p-capped rooms never pull a 1080p simulcast layer.
+  useEffect(() => {
+    const is1080 = session.maxVideoQuality === '1080p'
+    const applySubCap = (pub: RemoteTrackPublication) => {
+      if (pub.kind !== Track.Kind.Video) return
+      try {
+        pub.setVideoQuality(is1080 ? VideoQuality.HIGH : VideoQuality.MEDIUM)
+        pub.setVideoDimensions(is1080 ? { width: 1920, height: 1080 } : { width: 1280, height: 720 })
+      } catch {
+        // Ignore if publication has not finished binding yet.
+      }
+    }
+    const onSubscribed = (_track: RemoteTrack, pub: RemoteTrackPublication) => {
+      applySubCap(pub)
+    }
+    room.remoteParticipants.forEach((rp) => {
+      rp.trackPublications.forEach((pub) => applySubCap(pub))
+    })
+    room.on(RoomEvent.TrackSubscribed, onSubscribed)
+    return () => {
+      room.off(RoomEvent.TrackSubscribed, onSubscribed)
+    }
+  }, [room, session.maxVideoQuality])
 
   const canSpeak = micAllowedByMetadata || invited
 

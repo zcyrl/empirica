@@ -29,6 +29,8 @@ export interface Entry {
   method: string
   status: EntryStatus
   source: { type: string; id: string } | null
+  hasProof?: boolean
+  senderNumber?: string | null
   reference: string | null
   courseId: number | null
   teacherId: number | null

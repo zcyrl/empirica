@@ -165,6 +165,47 @@ export function validateInstapayLink(value) {
 }
 
 /**
+ * Normalise the phone number the payer transferred from. Accepts spaces,
+ * dashes, dots, parentheses and an optional leading `+`; returns `+<digits>`
+ * for international numbers and the plain local digits otherwise. Returns null
+ * for anything that is not 8–15 digits.
+ */
+export const MIN_SENDER_NUMBER_DIGITS = 8
+export const MAX_SENDER_NUMBER_DIGITS = 15
+
+export function normalizeSenderNumber(value) {
+  if (typeof value !== 'string') return null
+  const raw = value.trim()
+  if (!raw || raw.length > 32) return null
+  const compact = raw.replace(/[\s().-]/g, '')
+  if (!/^\+?\d+$/.test(compact)) return null
+  const hasPlus = compact.startsWith('+')
+  const digits = hasPlus ? compact.slice(1) : compact
+  if (digits.length < MIN_SENDER_NUMBER_DIGITS || digits.length > MAX_SENDER_NUMBER_DIGITS) {
+    return null
+  }
+  return hasPlus ? `+${digits}` : digits
+}
+
+/**
+ * Validate the sender phone number submitted with an InstaPay screenshot.
+ * Required: the teacher/admin needs it to match the transfer to the payer.
+ */
+export function validateSenderNumber(value) {
+  if (typeof value !== 'string' || !value.trim()) {
+    return { ok: false, error: 'Enter the phone number you transferred from.' }
+  }
+  const normalized = normalizeSenderNumber(value)
+  if (!normalized) {
+    return {
+      ok: false,
+      error: 'Enter a valid phone number (8–15 digits, optionally starting with +).',
+    }
+  }
+  return { ok: true, value: normalized }
+}
+
+/**
  * A non-reversible-looking display mask, e.g. `ipn.eg/S/••••••/…a1b2`.
  * The full link is never returned to any client.
  */

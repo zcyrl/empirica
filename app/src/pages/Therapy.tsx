@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from 'react'
 import { api } from '../lib/api'
 import { useToastStore } from '../store/toastStore'
 import Splash from '../components/Splash'
+import TherapyLogo from '../components/TherapyLogo'
 import { cn } from '../lib/cn'
 import {
   CalendarPlus,
@@ -397,11 +398,16 @@ export default function Therapy() {
   return (
     <div>
       <header className="mb-5">
-        <h1 className="text-[36px] leading-tight font-semibold">Psychotherapy</h1>
-        <p className="font-ui mt-1 text-[13.5px] text-muted">
-          Request a private one-to-one session. Your therapist confirms the date and price before
-          you pay.
-        </p>
+        <div className="flex items-center gap-3.5">
+          <TherapyLogo size={42} />
+          <div>
+            <h1 className="text-[36px] leading-tight font-semibold">Psychotherapy</h1>
+            <p className="font-ui mt-1 text-[13.5px] text-muted">
+              Request a private one-to-one session. Your therapist confirms the date and price before
+              you pay.
+            </p>
+          </div>
+        </div>
       </header>
 
       <div className="mb-6 flex items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3">

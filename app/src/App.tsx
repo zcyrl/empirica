@@ -23,6 +23,7 @@ import ProfilePage from './pages/ProfilePage'
 import FeedbackPage from './pages/FeedbackPage'
 import RequestsPage from './pages/RequestsPage'
 import TeacherRoom from './pages/teacher/Room'
+import TeacherRoomPay from './pages/teacher/RoomPay'
 import TeacherLiveSessions from './pages/teacher/LiveSessions'
 import UsersPage from './pages/UsersPage'
 import TeacherOverview from './pages/teacher/Overview'
@@ -43,6 +44,7 @@ const TeacherLiveRoom = lazy(() => import('./components/live/TeacherLiveRoom'))
 const StudentLiveRoom = lazy(() => import('./components/live/StudentLiveRoom'))
 // The writing board (and pdf.js, loaded on demand inside it) is its own chunk too.
 const BoardRoom = lazy(() => import('./pages/BoardRoom'))
+const ExternalClassRoom = lazy(() => import('./pages/ExternalClassRoom'))
 // Admin money dashboard: its own chunk, only loaded by admins.
 const MoneyPage = lazy(() => import('./pages/admin/Money'))
 
@@ -224,6 +226,14 @@ export default function App() {
           }
         />
         <Route
+          path="/teacher/room/pay/:paymentId"
+          element={
+            <TeacherOnly>
+              <TeacherRoomPay />
+            </TeacherOnly>
+          }
+        />
+        <Route
           path="/teacher/live"
           element={
             <TeacherOnly>
@@ -295,6 +305,16 @@ export default function App() {
                 <StudentLiveRoom />
               </Suspense>
             </StudentOnly>
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/live/external/:sessionId"
+        element={
+          <RequireAuth>
+            <Suspense fallback={<Splash />}>
+              <ExternalClassRoom />
+            </Suspense>
           </RequireAuth>
         }
       />

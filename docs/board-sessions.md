@@ -34,13 +34,16 @@ exactly like a live class and counts against the same plan session limit.
   sees it, and only the teacher sees the student count:
   - **Waiting to join** — admit or decline each request, or **Admit all**.
   - **In the board** — online status, student ID, ✋ when a hand is raised (raised hands
-    sort to the top), mute/unmute, lower hand, remove. **Mute all** / **Lower all hands**.
+    sort to the top), mute/unmute (this also grants or blocks their camera), lower
+    hand, remove. **Mute all** / **Lower all hands**.
   - A chime and a toast announce new join requests and raised hands; the bar shows
     ✋ and waiting badges while it is closed.
-- **Mic** button: talk to the class (when voice is available).
+- **Mic** and **Camera** buttons: talk to the class and show yourself in a small
+  video tile (when voice is available).
 - Round-trip latency, **Invite** (copies the student link), full screen, **End**.
 - Apple Pencil / stylus: once a pen is detected, finger touches pan instead of
-  drawing (palm rejection). Two fingers pinch-zoom.
+  drawing (palm rejection). Two fingers pinch-zoom. The iPadOS copy/paste/cut
+  popover is suppressed on the board so it cannot interrupt writing.
 
 ## What students get
 
@@ -51,8 +54,11 @@ exactly like a live class and counts against the same plan session limit.
 - Read only. The server ignores anything a student socket sends except `ping`
   and raising/lowering their own hand.
 - **Raise hand** / **Lower hand**. When the teacher unmutes them, an **Unmute** button
-  lets them speak (the click is the browser's microphone permission gesture).
-  Unmuting also lowers their hand.
+  lets them speak and a **Camera** button lets them share video (the click is the
+  browser's permission gesture). Unmuting also lowers their hand. Muting turns
+  both their microphone and camera off.
+- The teacher appears in a small video tile when their camera is on; students see
+  their own camera preview but never each other.
 - **Following** (default): the student's screen shows the teacher's tab and
   exactly the area the teacher can see, scaled to fit their screen.
 - Students can pan, zoom or open another tab; that pauses following until
@@ -95,20 +101,22 @@ browser ──wss /api/boards/:id/ws──▶ Pages Function (auth, access check
 - Measured locally (teacher → Durable Object → student, 300 messages):
   p50 5.5 ms, p99 12.5 ms. Production adds each user's network distance to Cloudflare.
 
-### Voice
+### Voice and video
 
-Board voice reuses the live-class LiveKit project (`LIVEKIT_*` secrets) — there is
-nothing new to configure. Without those secrets the board works normally and the
-voice controls are hidden (mute still records the student's status).
+Board voice and video reuse the live-class LiveKit project (`LIVEKIT_*` secrets) —
+there is nothing new to configure. Without those secrets the board works normally
+and the voice/camera controls are hidden (mute still records the student's status).
 
-- Main room `empirica-board-<id>`: the teacher publishes their microphone only;
-  admitted students join hidden and listen-only.
+- Main room `empirica-board-<id>`: the teacher publishes their microphone and
+  camera; admitted students join hidden and subscribe-only.
 - Speaker rooms `empirica-board-<id>-s-<hash>`: one per unmuted student, who may
-  publish their microphone only (10-minute token) and cannot hear anyone. The
-  teacher joins each as a hidden listener. Students never see or hear each other.
-- Muting disconnects the teacher's listener at once and removes the student's
-  microphone from their room; tokens are only issued to admitted (and, for
-  speaking, unmuted) students.
+  publish their microphone and camera (10-minute token) and cannot hear or see
+  anyone. The teacher joins each as a hidden listener. Students never see or hear
+  each other.
+- Camera uses the same grant as the microphone: a muted student cannot turn
+  either on. Muting disconnects the teacher's listener at once and removes the
+  student from their room; tokens are only issued to admitted (and, for
+  publishing, unmuted) students.
 - LiveKit identities and room names are hashes; raw user IDs never reach LiveKit.
 
 ### Access rules
@@ -166,5 +174,7 @@ Apply `npm run db:migrate:boards:local` to an existing local database first.
 11. Student opens the board → waiting screen; the teacher hears a chime, sees the red
     badge on the left bar, and admits them. A declined/removed student can ask again.
 12. Student raises a hand → toast + chime for the teacher, ✋ on their row. Unmute →
-    the student's hand lowers and they get an **Unmute** button. Mute → it goes away.
+    the student's hand lowers and they get **Unmute** and **Camera** buttons. Their
+    camera appears to the teacher; the teacher's own camera appears to the student.
+    Mute → both buttons go away and any video stops.
 13. Palette → Chalkboard + Dots → the student sees the same board; the pen turns white.

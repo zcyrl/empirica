@@ -45,10 +45,18 @@ export interface LiveTokenResponse {
   role: LiveClassRole
   teacherIdentity: string
   teacherName: string
+  teacherId?: number
+  sessionId?: number | null
   /** Side room used for the one-at-a-time approved speaker. */
   speakerRoomName?: string
   /** Teacher-only: subscribe-only listener token for the side room. */
   speakerToken?: string
+  maxVideoQuality?: '720p' | '1080p'
+  maxHeight?: number
+  maxBitrateBps?: number
+  maxSessionMinutes?: number
+  maxStudents?: number | null
+  studentTier?: string
   expiresIn: number
 }
 
@@ -206,6 +214,36 @@ export function setHandRaised(roomName: string, raised: boolean): Promise<{ ok: 
 
 export function endLiveClass(): Promise<{ ok: boolean }> {
   return livekitRequest<{ ok: boolean }>('/room/end', { method: 'POST' })
+}
+
+export function leaveLiveRoomBeacon(): void {
+  const url = `${LIVEKIT_BASE}/api/livekit/room/leave`
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      navigator.sendBeacon(url, new Blob(['{}'], { type: 'application/json' }))
+      return
+    }
+    void fetch(url, { method: 'POST', credentials: 'include', keepalive: true })
+  } catch {
+    // Best-effort beacon on tab close
+  }
+}
+
+export interface LiveUsagePingPayload {
+  roomName?: string
+  durationSec?: number
+  participants?: number
+  bytesEstimated?: number
+  quality?: string
+  downscaledFromHeight?: number
+  sourceLabel?: string
+}
+
+export function sendLiveUsagePing(payload: LiveUsagePingPayload): Promise<{ ok: boolean }> {
+  return livekitRequest<{ ok: boolean }>('/usage-ping', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
 }
 
 /** The link a teacher shares with students. */

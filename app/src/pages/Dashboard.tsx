@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { CheckCircle2, BookMarked, PlayCircle, Wallet, Lock } from 'lucide-react'
+import { CheckCircle2, BookMarked, PlayCircle, Wallet, Lock, Compass } from 'lucide-react'
 import StatCard from '../components/StatCard'
+import StudyActivityGraph from '../components/StudyActivityGraph'
 import { useAuthStore } from '../store/authStore'
 import { useOverview } from '../lib/useOverview'
 import { api } from '../lib/api'
@@ -9,12 +10,23 @@ import { useNow, useTabRefresh } from '../lib/useNow'
 import { daysFromNow, formatCairoDate, statusLabel, statusTone } from '../lib/payments'
 import type { StudentPaymentPlan } from '../lib/types'
 import Splash from '../components/Splash'
+import OnboardingTour, { type TourStep } from '../components/OnboardingTour'
+import WelcomeModal from '../components/WelcomeModal'
+import Logo from '../components/Logo'
+
+/** Bump suffix when resetting the one-time welcome & tour rollout across all accounts. */
+const studentTourKey = (userId?: string | null) =>
+  userId ? `empirica.studentTourDone.v3.${userId}` : 'empirica.studentTourDone.v3'
 
 export default function Dashboard() {
   const user = useAuthStore((s) => s.user)
+  const markStudentTourDone = useAuthStore((s) => s.markStudentTourDone)
   const { data, loading } = useOverview()
   const now = useNow()
   const [plans, setPlans] = useState<StudentPaymentPlan[]>([])
+  const [welcomeOpen, setWelcomeOpen] = useState(false)
+  const [tourOpen, setTourOpen] = useState(false)
+  const autoCheckedTourRef = useRef(false)
 
   const reloadPayments = useCallback(() => {
     if (user?.role !== 'student' || user.isAdmin) {
@@ -29,6 +41,90 @@ export default function Dashboard() {
   useEffect(reloadPayments, [reloadPayments])
   useTabRefresh(reloadPayments)
 
+  useEffect(() => {
+    if (autoCheckedTourRef.current || loading || !data || !user) return
+    if (user.isAnonymous) return
+    autoCheckedTourRef.current = true
+    const lsKey = studentTourKey(user.id)
+    const localSeen = typeof window !== 'undefined' ? Boolean(localStorage.getItem(lsKey)) : false
+    if (user.studentTourDone || localSeen) return
+    setWelcomeOpen(true)
+  }, [loading, data, user])
+
+  const markStudentTourSeen = useCallback(() => {
+    if (!user || user.isAnonymous) return
+    const lsKey = studentTourKey(user.id)
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(lsKey, '1')
+      } catch {
+        // ignore storage errors
+      }
+    }
+    markStudentTourDone()
+    api('/api/me/tour-done', { method: 'POST', body: '{}' }).catch(() => {})
+  }, [user, markStudentTourDone])
+
+  const finishStudentTour = useCallback(() => {
+    setTourOpen(false)
+    markStudentTourSeen()
+  }, [markStudentTourSeen])
+
+  const studentTourSteps = useMemo<TourStep[]>(
+    () => [
+      {
+        id: 'student-nav',
+        targetId: 'nav-student-menu',
+        mobileTargetId: 'mobile-student-menu',
+        title: 'Everything lives here',
+        body: 'Switch between your Courses, Live Sessions, Homework, Study History, and confidential Psychotherapy portal anytime from this menu.',
+        painting: 'compass',
+        preferredSide: 'right',
+        badge: 'Step 1 · Navigation',
+      },
+      {
+        id: 'student-stats',
+        targetId: 'dashboard-stats',
+        title: 'Track mastery & daily streaks',
+        body: 'Watch your finished lessons, enrolled courses, syllabus mastery score, and daily study streak grow with every lesson you complete.',
+        painting: 'atelier',
+        preferredSide: 'bottom',
+        badge: 'Step 2 · Progress',
+      },
+      {
+        id: 'student-browse',
+        targetId: 'dashboard-browse-courses',
+        title: 'Try it: open Courses',
+        body: 'Discover IGCSE courses tailored by your teachers, see included lessons and pricing, and submit your InstaPay transfer when ready.',
+        painting: 'library',
+        preferredSide: 'bottom',
+        interactiveHint: 'Tap Browse courses or press Next',
+        onTargetInteract: 'finish',
+        badge: 'Step 3 · Enroll',
+      },
+      {
+        id: 'student-continue',
+        targetId: 'dashboard-continue',
+        title: 'Pick up right where you left off',
+        body: 'Your active courses appear right here with completion bars and one-click access to the next lesson.',
+        painting: 'scriptorium',
+        preferredSide: 'top',
+        badge: 'Step 4 · Lessons',
+      },
+      {
+        id: 'student-live',
+        targetId: 'nav-live-sessions',
+        mobileTargetId: 'mobile-live-sessions',
+        title: 'Live classes & Interactive Board',
+        body: 'Join scheduled live video classrooms inside Empirica, collaborate on the Interactive Board, and hand in homework before deadlines.',
+        painting: 'conservatory',
+        preferredSide: 'right',
+        badge: 'Step 5 · Live Sessions',
+      },
+    ],
+    [],
+  )
+
   if (loading || !data) return <Splash />
   const first = user?.firstName || user?.displayName || user?.email.split('@')[0]
 
@@ -41,38 +137,52 @@ export default function Dashboard() {
             Welcome back, {first} — here is where you stand.
           </p>
         </div>
-        <Link
-          to="/courses"
-          className="bg-accent hover:bg-accent-hover font-ui rounded-lg px-4 py-2 text-[13px] font-semibold text-white transition-colors dark:text-bg"
-        >
-          Browse courses
-        </Link>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setTourOpen(true)}
+            className="border-border bg-surface/80 font-ui text-muted hover:border-accent/60 hover:text-text inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-[12.5px] font-semibold transition-colors"
+          >
+            <Compass size={14} className="text-accent" />
+            Take a tour
+          </button>
+          <Link
+            to="/courses"
+            data-tour="dashboard-browse-courses"
+            className="bg-accent hover:bg-accent-hover font-ui rounded-lg px-4 py-2 text-[13px] font-semibold text-white transition-colors dark:text-bg"
+          >
+            Browse courses
+          </Link>
+        </div>
       </header>
 
-      {/* Stat cards */}
-      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard
-          label="Lessons finished"
-          value={String(data.lessonsFinished)}
-          sub={`${data.lessonsTotal - data.lessonsFinished} left across your courses`}
-          icon={<CheckCircle2 size={18} className="text-success" />}
-        />
-        <StatCard
-          label="Courses enrolled"
-          value={String(data.coursesEnrolled)}
-          sub={data.coursesEnrolled === 0 ? 'Browse courses to enroll' : 'Keep the streak going'}
-          icon={<BookMarked size={18} className="text-accent" />}
-        />
-        <StatCard
-          label="Syllabus mastery"
-          value={`${data.masteryPct}%`}
-          sub="Driven by finished lessons"
-        />
-        <StatCard
-          label="Daily streak"
-          value={`🔥 ${data.streakDays} day${data.streakDays === 1 ? '' : 's'}`}
-          sub={data.streakDays === 0 ? 'Finish a lesson today to start it' : 'Finish a lesson today to keep it'}
-          badge={`Best: ${data.streakDays}d`}
+      {/* Stat cards & GitHub-style daily study commitment squares */}
+      <div data-tour="dashboard-stats" className="space-y-5">
+        <div className="grid grid-cols-1 gap-5 sm:grid-cols-3">
+          <StatCard
+            label="Lessons finished"
+            value={String(data.lessonsFinished)}
+            sub={`${data.lessonsTotal - data.lessonsFinished} left across your courses`}
+            icon={<CheckCircle2 size={18} className="text-success" />}
+          />
+          <StatCard
+            label="Courses enrolled"
+            value={String(data.coursesEnrolled)}
+            sub={data.coursesEnrolled === 0 ? 'Browse courses to enroll' : 'Keep the streak going'}
+            icon={<BookMarked size={18} className="text-accent" />}
+          />
+          <StatCard
+            label="Syllabus mastery"
+            value={`${data.masteryPct}%`}
+            sub="Driven by finished lessons"
+          />
+        </div>
+
+        <StudyActivityGraph
+          streakDays={data.streakDays}
+          longestStreak={data.longestStreak}
+          activityDays={data.activityDays}
+          activityTotals={data.activityTotals}
         />
       </div>
 
@@ -168,7 +278,8 @@ export default function Dashboard() {
       )}
 
       {/* Continue watching */}
-      <h2 className="mt-9 mb-3 text-[22px] font-semibold">Continue watching</h2>
+      <div data-tour="dashboard-continue" className="mt-9">
+        <h2 className="mb-3 text-[22px] font-semibold">Continue watching</h2>
       {data.continueWatching.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-border bg-surface/50 p-12 text-center">
           <p className="text-[15px] font-semibold text-foreground">No courses yet</p>
@@ -228,6 +339,7 @@ export default function Dashboard() {
           })}
         </div>
       )}
+      </div>
 
       {/* Recent activity */}
       <div className="mt-10">
@@ -258,6 +370,47 @@ export default function Dashboard() {
           )}
         </div>
       </div>
+
+      {welcomeOpen && (
+        <WelcomeModal
+          scene="library"
+          icon={<Logo size={50} />}
+          badge="Student Portal"
+          secondaryBadge="IGCSE Learning Space"
+          description={
+            <>
+              Hello{first ? ` ${first}` : ''} — your private study studio is ready. Would you like
+              a quick walkthrough to start exploring your courses, live sessions, homework, and
+              study progress?
+            </>
+          }
+          highlights={[
+            'IGCSE Courses & Video Lessons',
+            'LiveKit, Meet & Board Classes',
+            'Homework & Daily Streak',
+            'Confidential Psychotherapy',
+          ]}
+          dismissLabel="Not now"
+          ctaLabel="Start exploring"
+          onClose={() => {
+            setWelcomeOpen(false)
+            markStudentTourSeen()
+          }}
+          onExplore={() => {
+            markStudentTourSeen()
+            setWelcomeOpen(false)
+            setTourOpen(true)
+          }}
+        />
+      )}
+
+      <OnboardingTour
+        open={tourOpen}
+        steps={studentTourSteps}
+        finalCtaLabel="Start learning"
+        onSkip={finishStudentTour}
+        onComplete={finishStudentTour}
+      />
     </div>
   )
 }

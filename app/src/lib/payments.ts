@@ -38,6 +38,26 @@ export function isValidInstapayLink(value: string): { ok: boolean; error?: strin
   return { ok: true }
 }
 
+/** Mirrors validateSenderNumber() in functions/api/_payments.js. */
+export function validateSenderNumber(value: string): {
+  ok: boolean
+  error?: string
+  value?: string
+} {
+  const raw = value.trim()
+  if (!raw) return { ok: false, error: 'Enter the phone number you transferred from.' }
+  if (raw.length > 32)
+    return { ok: false, error: 'Enter a valid phone number (8–15 digits, optionally starting with +).' }
+  const compact = raw.replace(/[\s().-]/g, '')
+  if (!/^\+?\d+$/.test(compact))
+    return { ok: false, error: 'Enter a valid phone number (8–15 digits, optionally starting with +).' }
+  const hasPlus = compact.startsWith('+')
+  const digits = hasPlus ? compact.slice(1) : compact
+  if (digits.length < 8 || digits.length > 15)
+    return { ok: false, error: 'Enter a valid phone number (8–15 digits, optionally starting with +).' }
+  return { ok: true, value: hasPlus ? `+${digits}` : digits }
+}
+
 /** Mirrors splitInstallments() in functions/api/_payments.js. Returns piastres. */
 export function splitEgpAmounts(totalEgp: number, count: number): number[] {
   const totalMinor = Math.round(totalEgp * 100)

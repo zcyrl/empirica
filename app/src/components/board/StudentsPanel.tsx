@@ -201,7 +201,7 @@ export default function StudentsPanel(p: Props) {
                     type="button"
                     aria-label={r.m ? `Unmute ${r.n}` : `Mute ${r.n}`}
                     aria-pressed={!r.m}
-                    title={r.m ? 'Unmute (let them speak)' : 'Mute'}
+                    title={r.m ? 'Unmute (let them speak and use their camera)' : 'Mute microphone and camera'}
                     onClick={() => p.onMute(r.u, !r.m)}
                     className={cn(
                       'flex h-8 w-8 items-center justify-center rounded-lg transition-colors',
@@ -260,6 +260,7 @@ export default function StudentsPanel(p: Props) {
               type="button"
               disabled={!admitted.some((r) => !r.m)}
               onClick={() => p.onMute(null, true)}
+              title="Mute every microphone and camera"
               className="font-ui border-border hover:bg-surface-2 flex flex-1 items-center justify-center gap-1.5 rounded-lg border py-2 text-[12px] font-semibold disabled:opacity-40"
             >
               <MicOff size={14} /> Mute all

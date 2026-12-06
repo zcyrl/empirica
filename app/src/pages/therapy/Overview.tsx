@@ -3,6 +3,7 @@ import { api } from '../../lib/api'
 import { useToastStore } from '../../store/toastStore'
 import StatCard from '../../components/StatCard'
 import Splash from '../../components/Splash'
+import TherapyLogo from '../../components/TherapyLogo'
 
 interface TherapistMe {
   id: number
@@ -53,11 +54,16 @@ export default function TherapyOverview() {
   return (
     <div>
       <header className="mb-6">
-        <h1 className="text-[36px] leading-tight font-semibold">Therapy Portal</h1>
-        <p className="font-ui mt-1 text-[13.5px] text-muted">
-          Welcome, {me.name} — review requests, confirm dates and prices, and release Meet links
-          after payment.
-        </p>
+        <div className="flex items-center gap-3.5">
+          <TherapyLogo size={42} />
+          <div>
+            <h1 className="text-[36px] leading-tight font-semibold">Therapy Portal</h1>
+            <p className="font-ui mt-1 text-[13.5px] text-muted">
+              Welcome, {me.name} — review requests, confirm dates and prices, and release Meet links
+              after payment.
+            </p>
+          </div>
+        </div>
       </header>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">

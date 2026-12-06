@@ -1,0 +1,308 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import {
+  ArrowLeft,
+  Check,
+  Clock,
+  ExternalLink,
+  Loader2,
+  PhoneOff,
+  Share2,
+  Video,
+} from 'lucide-react'
+import { api } from '../lib/api'
+import { shareSessionLink } from '../lib/share'
+import { cn } from '../lib/cn'
+import { useToastStore } from '../store/toastStore'
+
+interface ExternalSessionDetail {
+  id: number
+  title: string
+  startsAt: number
+  endsAt: number
+  startedAt: number | null
+  endedAt: number | null
+  endedReason: string | null
+  teacherId: number
+  teacherName: string
+  isHost: boolean
+  status: 'upcoming' | 'live' | 'ended'
+  provider: 'google_meet' | 'zoom' | 'empirica_live'
+  meetUrl: string
+  embedUrl: string | null
+}
+
+function fmtElapsed(startedAt: number | null, now: number): string {
+  if (!startedAt) return '00:00'
+  const sec = Math.max(0, Math.floor((now - startedAt) / 1000))
+  const h = Math.floor(sec / 3600)
+  const m = Math.floor((sec % 3600) / 60)
+  const s = sec % 60
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`
+}
+
+export default function ExternalClassRoom() {
+  const { sessionId } = useParams<{ sessionId: string }>()
+  const navigate = useNavigate()
+  const push = useToastStore((s) => s.push)
+  const [detail, setDetail] = useState<ExternalSessionDetail | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [now, setNow] = useState(() => Date.now())
+  const [ending, setEnding] = useState(false)
+  const [shared, setShared] = useState(false)
+
+  const load = useCallback(async () => {
+    if (!sessionId) return
+    try {
+      const res = await api<ExternalSessionDetail>(`/api/sessions/${sessionId}/external`)
+      setDetail(res)
+      setError(null)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not load class room.')
+    }
+  }, [sessionId])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(id)
+  }, [])
+
+  // Auto-start if the teacher enters an upcoming external session directly.
+  useEffect(() => {
+    if (!detail || !detail.isHost || detail.startedAt || detail.endedAt) return
+    api(`/api/teacher/sessions/${detail.id}/start`, { method: 'POST' })
+      .then(() => void load())
+      .catch(() => {})
+  }, [detail, load])
+
+  // Poll session status every 15s (waitroom / auto-end detection) and keep host heartbeat alive.
+  useEffect(() => {
+    if (!detail) return
+    const poll = () => {
+      if (detail.isHost && detail.status === 'live') {
+        api(`/api/teacher/sessions/${detail.id}/heartbeat`, { method: 'POST' })
+          .then(() => void load())
+          .catch(() => {})
+      } else if (detail.status !== 'ended') {
+        void load()
+      }
+    }
+    const id = window.setInterval(poll, 15_000)
+    return () => window.clearInterval(id)
+  }, [detail, load])
+
+  // Notify backend immediately when the teacher leaves without clicking "End class" so 15-min timer starts.
+  useEffect(() => {
+    if (!detail || !detail.isHost || detail.status !== 'live') return
+    const leaveUrl = `/api/teacher/sessions/${detail.id}/leave`
+    const sendLeave = () => {
+      try {
+        if (navigator.sendBeacon) {
+          navigator.sendBeacon(leaveUrl, new Blob(['{}'], { type: 'application/json' }))
+        } else {
+          void fetch(leaveUrl, { method: 'POST', credentials: 'include', keepalive: true })
+        }
+      } catch {
+        // Best-effort beacon
+      }
+    }
+    window.addEventListener('pagehide', sendLeave)
+    return () => {
+      window.removeEventListener('pagehide', sendLeave)
+      sendLeave()
+    }
+  }, [detail?.id, detail?.isHost, detail?.status])
+
+  const endClass = async () => {
+    if (!detail) return
+    setEnding(true)
+    try {
+      await api(`/api/teacher/sessions/${detail.id}/end`, { method: 'POST' })
+      push('Class ended. Returning to Live Sessions.')
+      navigate('/teacher/live')
+    } catch (e) {
+      push(e instanceof Error ? e.message : 'Could not end class', 'err')
+    } finally {
+      setEnding(false)
+    }
+  }
+
+  const share = async () => {
+    if (!detail) return
+    const ok = await shareSessionLink({
+      path: `/share/external/${detail.id}`,
+      title: `${detail.title} · Empirica`,
+      text: `Join ${detail.teacherName}'s live ${detail.provider === 'zoom' ? 'Zoom' : 'Google Meet'} class on Empirica:`,
+    })
+    if (ok) {
+      setShared(true)
+      window.setTimeout(() => setShared(false), 1800)
+    }
+  }
+
+  const openFallbackWindow = () => {
+    if (!detail) return
+    window.open(detail.meetUrl, `empirica-ext-${detail.id}`, 'noopener,noreferrer,width=1120,height=740')
+  }
+
+  if (error) {
+    return (
+      <div className="bg-bg text-text flex min-h-[100dvh] items-center justify-center p-6">
+        <div className="rounded-card border-border bg-surface max-w-md border p-7 text-center shadow-lg">
+          <Video size={28} className="text-accent mx-auto mb-3" />
+          <h1 className="font-serif text-[22px] font-semibold">Classroom unavailable</h1>
+          <p className="font-ui mt-2 text-[13px] text-muted">{error}</p>
+          <Link
+            to="/live-sessions"
+            className="bg-accent hover:bg-accent-hover font-ui mt-5 inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-[13px] font-semibold text-white dark:text-bg"
+          >
+            <ArrowLeft size={14} /> Back to Live Sessions
+          </Link>
+        </div>
+      </div>
+    )
+  }
+
+  if (!detail) {
+    return (
+      <div className="bg-bg text-text flex min-h-[100dvh] items-center justify-center">
+        <Loader2 size={28} className="text-accent animate-spin" />
+      </div>
+    )
+  }
+
+  const providerLabel = detail.provider === 'zoom' ? 'Zoom' : 'Google Meet'
+  const backPath = detail.isHost ? '/teacher/live' : '/live-sessions'
+
+  if (detail.status === 'ended') {
+    const autoEnded = detail.endedReason === 'host_absent'
+    return (
+      <div className="bg-bg text-text flex min-h-[100dvh] items-center justify-center p-6">
+        <div className="rounded-card border-border bg-surface max-w-md border p-7 text-center shadow-lg">
+          <PhoneOff size={28} className="text-muted mx-auto mb-3" />
+          <h1 className="font-serif text-[22px] font-semibold">
+            {autoEnded ? 'Session closed automatically' : 'Class has ended'}
+          </h1>
+          <p className="font-ui mt-2 text-[13px] leading-relaxed text-muted">
+            {autoEnded
+              ? 'This live session ended automatically because the teacher was away for more than 15 minutes.'
+              : `${detail.teacherName} has ended “${detail.title}”.`}
+          </p>
+          <Link
+            to={backPath}
+            className="bg-accent hover:bg-accent-hover font-ui mt-5 inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-[13px] font-semibold text-white dark:text-bg"
+          >
+            <ArrowLeft size={14} /> Back to Live Sessions
+          </Link>
+        </div>
+      </div>
+    )
+  }
+
+  if (!detail.isHost && detail.status === 'upcoming') {
+    return (
+      <div className="bg-bg text-text flex min-h-[100dvh] items-center justify-center p-6">
+        <div className="rounded-card border-border bg-surface max-w-md border p-7 text-center shadow-lg">
+          <Clock size={28} className="text-accent mx-auto mb-3 animate-pulse" />
+          <p className="font-ui text-[11px] font-bold tracking-[0.1em] text-accent uppercase">
+            {providerLabel} inside Empirica
+          </p>
+          <h1 className="font-serif mt-1 text-[24px] font-semibold">{detail.title}</h1>
+          <p className="font-ui mt-2 text-[13px] leading-relaxed text-muted">
+            Waiting for {detail.teacherName} to start the session. Your classroom loads here
+            automatically the moment it opens.
+          </p>
+          <Link
+            to={backPath}
+            className="font-ui border-border hover:border-accent mt-5 inline-flex items-center gap-1.5 rounded-lg border px-4 py-2 text-[12.5px] font-semibold"
+          >
+            <ArrowLeft size={14} /> Back to Live Sessions
+          </Link>
+        </div>
+      </div>
+    )
+  }
+
+  const iframeSrc = detail.embedUrl || detail.meetUrl
+
+  return (
+    <div className="flex h-[100dvh] flex-col bg-[#0b0908] text-white">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/10 px-3 sm:px-5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <Link
+            to={backPath}
+            aria-label="Leave classroom"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 text-white/75 hover:bg-white/5 hover:text-white"
+          >
+            <ArrowLeft size={15} />
+          </Link>
+          <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <p className="font-ui truncate text-[13px] font-semibold">{detail.title}</p>
+              <span className="font-ui hidden rounded-full border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-bold tracking-wide text-white/80 uppercase sm:inline">
+                {providerLabel}
+              </span>
+            </div>
+            <p className="font-ui truncate text-[10.5px] text-white/45">
+              {detail.teacherName} · {fmtElapsed(detail.startedAt, now)}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={share}
+            className={cn(
+              'font-ui inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-2.5 py-1.5 text-[11.5px] font-medium transition-colors hover:bg-white/10',
+              shared ? 'text-emerald-300' : 'text-white/80',
+            )}
+            title="Share session link (WhatsApp / clipboard)"
+          >
+            {shared ? <Check size={13} /> : <Share2 size={13} />}
+            <span className="hidden sm:inline">{shared ? 'Shared' : 'Share'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={openFallbackWindow}
+            className="font-ui inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-2.5 py-1.5 text-[11.5px] font-medium text-white/75 hover:bg-white/10"
+            title={`If ${providerLabel} asks to launch outside the frame, click to open in a docked window`}
+          >
+            <ExternalLink size={13} />
+            <span className="hidden md:inline">Window view</span>
+          </button>
+
+          {detail.isHost && (
+            <button
+              type="button"
+              disabled={ending}
+              onClick={endClass}
+              className="font-ui inline-flex items-center gap-1.5 rounded-lg border border-red-400/25 bg-red-400/15 px-2.5 py-1.5 text-[11.5px] font-semibold text-red-200 transition-colors hover:bg-red-400/25 disabled:opacity-60"
+            >
+              <PhoneOff size={13} />
+              <span className="hidden sm:inline">{ending ? 'Ending…' : 'End class'}</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      <div className="relative min-h-0 flex-1 bg-black">
+        <iframe
+          src={iframeSrc}
+          title={`${detail.title} (${providerLabel})`}
+          allow="camera; microphone; display-capture; fullscreen; autoplay; clipboard-write; speaker-selection"
+          allowFullScreen
+          referrerPolicy="no-referrer-when-downgrade"
+          className="h-full w-full border-0"
+        />
+      </div>
+    </div>
+  )
+}
