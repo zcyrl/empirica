@@ -17,10 +17,15 @@ export interface AuthUser {
   newsletterOptIn?: boolean
   createdAt?: number | string | null
   isAdmin?: boolean
+  isAnonymous?: boolean
   /** Stable pseudonym (e.g. "Student-7f3a2c") used for watermarks & privacy. */
   alias?: string
   /** 'student' | 'teacher' | 'therapist' — admins can do everything. */
   role?: 'student' | 'teacher' | 'therapist'
+  /** Active teacher subscription plan tier when authorized, else null. */
+  teacherPlan?: 'free' | 'monthly' | 'quarterly' | 'yearly' | null
+  /** Whether the student guided onboarding tour was completed or skipped. */
+  studentTourDone?: boolean
 }
 
 export interface ProfilePatch {
@@ -54,6 +59,8 @@ interface AuthState {
   logout: () => Promise<void>
   init: () => Promise<void>
   updateProfile: (patch: ProfilePatch) => Promise<AuthUser>
+  setTeacherPlan: (plan: AuthUser['teacherPlan']) => void
+  markStudentTourDone: () => void
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>
   deleteAccount: (password: string) => Promise<void>
 }
@@ -124,6 +131,14 @@ export const useAuthStore = create<AuthState>((set) => ({
     })
     set((state) => ({ user: state.user ? { ...state.user, ...user } : user }))
     return user
+  },
+
+  setTeacherPlan: (plan) => {
+    set((state) => (state.user ? { user: { ...state.user, teacherPlan: plan ?? null } } : state))
+  },
+
+  markStudentTourDone: () => {
+    set((state) => (state.user ? { user: { ...state.user, studentTourDone: true } } : state))
   },
 
   changePassword: async (currentPassword, newPassword) => {

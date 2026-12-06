@@ -4,6 +4,24 @@ import { useToastStore } from '../../store/toastStore'
 import type { Course, LessonRow } from '../../lib/types'
 import Splash from '../../components/Splash'
 
+async function probeDirectVideoHeight(url: string): Promise<number | null> {
+  if (!/\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(url.trim())) return null
+  return new Promise((resolve) => {
+    const v = document.createElement('video')
+    v.preload = 'metadata'
+    const done = (h: number | null) => {
+      clearTimeout(timer)
+      v.removeAttribute('src')
+      v.load()
+      resolve(h)
+    }
+    const timer = window.setTimeout(() => done(null), 2500)
+    v.onloadedmetadata = () => done(v.videoHeight > 0 ? v.videoHeight : null)
+    v.onerror = () => done(null)
+    v.src = url.trim()
+  })
+}
+
 export default function Lessons() {
   const push = useToastStore((s) => s.push)
   const [courses, setCourses] = useState<Course[] | null>(null)
@@ -12,6 +30,7 @@ export default function Lessons() {
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [videoUrl, setVideoUrl] = useState('')
+  const [sourceHeight, setSourceHeight] = useState('')
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -38,14 +57,27 @@ export default function Lessons() {
     if (!courseId) return
     setBusy(true)
     try {
-      await api('/api/teacher/lessons', {
-        method: 'POST',
-        body: JSON.stringify({ courseId, title, description, videoUrl }),
-      })
-      push('Lesson published — enrolled students can see it now.')
+      const detectedHeight = sourceHeight
+        ? Number(sourceHeight)
+        : await probeDirectVideoHeight(videoUrl)
+      const res = await api<{ id: number; downscaled?: boolean; notice?: string | null }>(
+        '/api/teacher/lessons',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            courseId,
+            title,
+            description,
+            videoUrl,
+            ...(detectedHeight ? { sourceHeight: detectedHeight, forceAutoScale: true } : {}),
+          }),
+        },
+      )
+      push(res.notice || 'Lesson published — enrolled students can see it now.')
       setTitle('')
       setDescription('')
       setVideoUrl('')
+      setSourceHeight('')
       loadLessons(courseId)
     } catch (err) {
       push(err instanceof Error ? err.message : 'Failed to publish', 'err')
@@ -119,6 +151,19 @@ export default function Lessons() {
               placeholder="https://…"
               className="border-border bg-bg mt-1.5 w-full rounded-lg border px-3 py-2.5 text-[14px] outline-none placeholder:text-muted/50 focus:border-accent"
             />
+          </label>
+          <label className="font-ui mt-4 block text-[12.5px] font-semibold text-muted">
+            Source resolution (auto-scaled if above your plan limit)
+            <select
+              value={sourceHeight}
+              onChange={(e) => setSourceHeight(e.target.value)}
+              className="border-border bg-bg mt-1.5 w-full rounded-lg border px-3 py-2.5 text-[14px] outline-none focus:border-accent"
+            >
+              <option value="">Auto-detect from video URL</option>
+              <option value="720">720p HD</option>
+              <option value="1080">1080p Full HD (downscales to 720p on 720p plans)</option>
+              <option value="2160">4K / 2160p (downscales to plan cap)</option>
+            </select>
           </label>
           <button
             type="submit"

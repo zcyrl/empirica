@@ -201,12 +201,13 @@ export async function scanPaymentReminders(env, filter = {}) {
 }
 
 /**
- * Delete screenshot images 12 months after the payment was confirmed (or
- * waived). The course_payments row and the ledger stay for accounting.
+ * Delete screenshot images (and their sender phone numbers) 12 months after
+ * the payment was confirmed (or waived). The payment row and the ledger stay
+ * for accounting.
  */
 export async function purgeConfirmedProofs(env, now = Date.now()) {
   const cutoff = now - 365 * DAY_MS
-  const res = await env.DB.prepare(
+  const course = await env.DB.prepare(
     `DELETE FROM payment_proofs
      WHERE payment_id IN (
        SELECT id FROM course_payments
@@ -217,5 +218,22 @@ export async function purgeConfirmedProofs(env, now = Date.now()) {
   )
     .bind(cutoff)
     .run()
-  return res.meta.changes ?? 0
+  let roomChanges = 0
+  try {
+    const room = await env.DB.prepare(
+      `DELETE FROM room_plan_payment_proofs
+       WHERE payment_id IN (
+         SELECT id FROM room_plan_payments
+         WHERE status = 'confirmed'
+           AND confirmed_at IS NOT NULL
+           AND confirmed_at < ?1
+       )`,
+    )
+      .bind(cutoff)
+      .run()
+    roomChanges = room.meta.changes ?? 0
+  } catch {
+    // Room subscription tables may not be migrated yet on older deployments.
+  }
+  return (course.meta.changes ?? 0) + roomChanges
 }

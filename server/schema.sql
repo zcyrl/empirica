@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS users (
   email_verified INTEGER NOT NULL DEFAULT 1,        -- 0 = unverified/anonymous
   terms_accepted_at INTEGER,                        -- when current Terms version was accepted
   terms_version TEXT,                               -- e.g. '2026-10-31'
+  student_tour_done_at INTEGER,                     -- first-login guided tour completed/skipped
   created_at    INTEGER NOT NULL,
   last_active   INTEGER
 );
@@ -87,8 +88,11 @@ CREATE TABLE IF NOT EXISTS teachers (
   title           TEXT,
   bio             TEXT,
   subjects        TEXT,
-  plan            TEXT,                    -- 'free' | 'monthly' | 'yearly'
+  plan            TEXT,                    -- 'free' | 'monthly' | 'quarterly' | 'yearly'
+  conference_mode TEXT NOT NULL DEFAULT 'empirica', -- 'empirica' | 'external'
+  student_tier    TEXT DEFAULT 's15',      -- 's15' | 's60' | 's200' | 's500'
   plan_started_at INTEGER,
+  plan_expires_at INTEGER,
   room_status     TEXT NOT NULL DEFAULT 'active',
   override_unlimited INTEGER NOT NULL DEFAULT 0,  -- admin override: ignore plan limits
   override_max_courses INTEGER,                   -- admin override: custom caps (NULL = plan default)
@@ -96,7 +100,10 @@ CREATE TABLE IF NOT EXISTS teachers (
   override_max_sessions INTEGER,
   avatar_url      TEXT,
   instapay_link_enc   TEXT,                 -- teacher's InstaPay payment link, AES-GCM at rest
-  instapay_updated_at INTEGER
+  instapay_updated_at INTEGER,
+  external_meet_url_enc TEXT,               -- default Google Meet or Zoom URL for external mode
+  external_provider TEXT,                   -- 'google_meet' | 'zoom'
+  welcome_seen_started_at INTEGER           -- plan_started_at for which "Welcome to Empirica" was shown
 );
 
 -- History of room plan changes (written on every teacher/admin plan update).
@@ -104,7 +111,10 @@ CREATE TABLE IF NOT EXISTS teacher_plan_history (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   teacher_id  INTEGER NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
   plan        TEXT,
+  conference_mode TEXT DEFAULT 'empirica',
+  student_tier TEXT,
   started_at  INTEGER,
+  expires_at  INTEGER,
   created_at  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_teacher_plan_history
@@ -136,6 +146,9 @@ CREATE TABLE IF NOT EXISTS lessons (
   video_url     TEXT,
   storage_path  TEXT,              -- R2 folder of an encoded HLS video
   video_key_enc TEXT,              -- AES-128 HLS key, encrypted at rest
+  max_height    INTEGER,           -- enforced max vertical resolution (e.g. 720 or 1080)
+  source_height INTEGER,           -- detected original height before downscaling
+  size_bytes    INTEGER,           -- recorded R2 object sum in bytes (for accurate GB metering)
   position      INTEGER NOT NULL DEFAULT 1,
   created_at    INTEGER NOT NULL
 );
@@ -174,16 +187,20 @@ CREATE INDEX IF NOT EXISTS idx_homework_course ON homework(course_id);
 -- Scheduled teacher live sessions. A teacher opens the actual class from a row;
 -- started_at/ended_at let students see the Join button only while it is running.
 CREATE TABLE IF NOT EXISTS teacher_sessions (
-  id           INTEGER PRIMARY KEY AUTOINCREMENT,
-  teacher_id   INTEGER NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
-  title        TEXT NOT NULL,
-  starts_at    INTEGER NOT NULL,
-  ends_at      INTEGER NOT NULL,
-  started_at   INTEGER,
-  ended_at     INTEGER,
-  meet_url_enc TEXT,
-  created_at   INTEGER NOT NULL,
-  kind         TEXT NOT NULL DEFAULT 'live'  -- live (LiveKit class) | board (writing board)
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  teacher_id        INTEGER NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
+  title             TEXT NOT NULL,
+  starts_at         INTEGER NOT NULL,
+  ends_at           INTEGER NOT NULL,
+  started_at        INTEGER,
+  ended_at          INTEGER,
+  host_last_seen_at INTEGER,
+  host_left_at      INTEGER,
+  ended_reason      TEXT,
+  provider          TEXT NOT NULL DEFAULT 'empirica', -- 'empirica' | 'google_meet' | 'zoom' | 'board'
+  meet_url_enc      TEXT,
+  created_at        INTEGER NOT NULL,
+  kind              TEXT NOT NULL DEFAULT 'live'  -- live (LiveKit / External class) | board (writing board)
 );
 CREATE INDEX IF NOT EXISTS idx_teacher_sessions ON teacher_sessions(teacher_id);
 
@@ -459,11 +476,12 @@ CREATE INDEX IF NOT EXISTS idx_payments_course ON course_payments(course_id, cre
 CREATE INDEX IF NOT EXISTS idx_payments_due ON course_payments(status, due_at);
 
 CREATE TABLE IF NOT EXISTS payment_proofs (
-  payment_id INTEGER PRIMARY KEY,
-  image      TEXT NOT NULL,                        -- data:image/(png|jpeg|webp);base64,…
-  mime       TEXT NOT NULL,
-  size       INTEGER NOT NULL,
-  created_at INTEGER NOT NULL
+  payment_id    INTEGER PRIMARY KEY,
+  image         TEXT NOT NULL,                     -- data:image/(png|jpeg|webp);base64,…
+  mime          TEXT NOT NULL,
+  size          INTEGER NOT NULL,
+  sender_number TEXT,                              -- phone number the transfer was sent from
+  created_at    INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS payment_reminders (
@@ -485,4 +503,75 @@ CREATE TABLE IF NOT EXISTS notifications (
 );
 CREATE INDEX IF NOT EXISTS idx_notifications_user
   ON notifications(user_id, read_at, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS room_plan_payments (
+  id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+  teacher_id           INTEGER NOT NULL,
+  user_id              TEXT NOT NULL,
+  teacher_name         TEXT NOT NULL,
+  teacher_email        TEXT NOT NULL,
+  plan_key             TEXT NOT NULL,
+  conference_mode      TEXT NOT NULL DEFAULT 'empirica',
+  student_tier         TEXT DEFAULT 's15',
+  max_students         INTEGER DEFAULT 15,
+  is_renewal           INTEGER NOT NULL DEFAULT 0,
+  base_days            INTEGER NOT NULL,
+  bonus_trial_days     INTEGER NOT NULL DEFAULT 0,
+  bonus_trial_ms       INTEGER NOT NULL DEFAULT 0,
+  target_expires_at    INTEGER,
+  igcse_session_label  TEXT,
+  amount_minor         INTEGER NOT NULL,
+  code                 TEXT NOT NULL UNIQUE,
+  status               TEXT NOT NULL DEFAULT 'awaiting_payment',
+  submitted_at         INTEGER,
+  confirmed_at         INTEGER,
+  confirmed_by         TEXT,
+  rejected_at          INTEGER,
+  rejected_by          TEXT,
+  reject_reason        TEXT,
+  activated_started_at INTEGER,
+  activated_expires_at INTEGER,
+  welcome_email_sent   INTEGER NOT NULL DEFAULT 0,
+  ledger_ref           TEXT,
+  created_at           INTEGER NOT NULL,
+  updated_at           INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_room_payments_teacher ON room_plan_payments(teacher_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_room_payments_status ON room_plan_payments(status, submitted_at DESC, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS room_plan_payment_proofs (
+  payment_id    INTEGER PRIMARY KEY,
+  image         TEXT NOT NULL,
+  mime          TEXT NOT NULL,
+  size          INTEGER NOT NULL,
+  sender_number TEXT,                              -- phone number the transfer was sent from
+  created_at    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS room_usage_logs (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  teacher_id      INTEGER NOT NULL,
+  session_id      INTEGER,
+  kind            TEXT NOT NULL,
+  room_name       TEXT,
+  duration_sec    INTEGER NOT NULL DEFAULT 0,
+  participants    INTEGER NOT NULL DEFAULT 1,
+  bytes_estimated INTEGER NOT NULL DEFAULT 0,
+  quality         TEXT,
+  note            TEXT,
+  created_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_room_usage_teacher ON room_usage_logs(teacher_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_room_usage_kind ON room_usage_logs(kind, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS platform_billing_config (
+  id           INTEGER PRIMARY KEY CHECK (id = 1),
+  livekit_plan TEXT NOT NULL DEFAULT 'build',
+  workers_paid INTEGER NOT NULL DEFAULT 0,
+  usd_to_egp   REAL NOT NULL DEFAULT 53.45,
+  updated_at   INTEGER NOT NULL,
+  updated_by   TEXT
+);
+INSERT OR IGNORE INTO platform_billing_config (id, livekit_plan, workers_paid, usd_to_egp, updated_at)
+VALUES (1, 'build', 0, 53.45, 0);
 

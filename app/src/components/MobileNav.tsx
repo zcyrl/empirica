@@ -146,14 +146,19 @@ export default function MobileNav() {
         </div>
       )}
 
-      <div className="flex flex-1 items-stretch justify-around overflow-x-auto no-scrollbar py-1">
+      <div
+        data-tour={inTeacherArea ? 'mobile-teacher-menu' : 'mobile-student-menu'}
+        className="flex flex-1 items-stretch justify-around overflow-x-auto no-scrollbar py-1"
+      >
         {items.map(({ to, icon: Icon, label }) => {
           const end = to === '/teacher' || to === '/dashboard'
+          const tourId = `mobile-${to.replace(/^\//, '').replace(/\//g, '-')}`
           return (
             <NavLink
               key={to}
               to={to}
               end={end}
+              data-tour={tourId}
               className={({ isActive }) =>
                 cn(
                   'flex flex-col items-center justify-center gap-0.5 px-2 py-1.5 text-[10px] font-medium transition-colors shrink-0',

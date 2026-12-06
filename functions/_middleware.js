@@ -6,7 +6,12 @@
  * zone WAF/rate-limit rules cannot be bypassed via the pages.dev hostname.
  *
  * Local development is never redirected.
+ *
+ * After that, HTML page loads go through the Turnstile human gate
+ * (functions/api/_human-gate.js) until the visitor holds a valid cookie.
  */
+
+import { VERIFY_PATH, gatePage, handleVerify, hasHumanCookie, shouldGate } from './api/_human-gate.js'
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
@@ -26,6 +31,17 @@ function apiNotFound() {
   })
 }
 
+/** Shows the Turnstile check before any page until the visitor has passed it. */
+async function humanGate(context) {
+  const { request, env } = context
+  const url = new URL(request.url)
+  if (url.pathname === VERIFY_PATH) return handleVerify(request, env || {})
+  if (shouldGate(request, env || {}) && !(await hasHumanCookie(request, env || {}))) {
+    return gatePage(request, env || {})
+  }
+  return context.next()
+}
+
 export async function onRequest(context) {
   const url = new URL(context.request.url)
 
@@ -39,7 +55,7 @@ export async function onRequest(context) {
   const isPagesDev = host === 'pages.dev' || host.endsWith('.pages.dev')
   const isLocal = LOCAL_HOSTS.has(host) || host.endsWith('.localhost')
 
-  if (!isPagesDev || isLocal) return context.next()
+  if (!isPagesDev || isLocal) return humanGate(context)
 
   const canonicalHost = ((context.env && context.env.CANONICAL_HOST) || '')
     .trim()
@@ -52,7 +68,7 @@ export async function onRequest(context) {
     canonicalHost === host ||
     canonicalHost.endsWith('.pages.dev')
   ) {
-    return context.next()
+    return humanGate(context)
   }
   const target = new URL(context.request.url)
   target.protocol = 'https:'

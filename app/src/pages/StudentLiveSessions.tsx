@@ -14,10 +14,12 @@ interface StudentSession {
   endsAt: number
   startedAt: number | null
   endedAt: number | null
+  endedReason?: string | null
   teacherId: number
   teacherName: string
   roomName: string
   meetUrl: string | null
+  provider?: 'empirica_live' | 'google_meet' | 'zoom'
   kind?: 'live' | 'board'
 }
 
@@ -71,6 +73,8 @@ export default function StudentLiveSessions() {
           {rows.map((s) => {
             const live = s.startedAt !== null && s.endedAt === null
             const board = s.kind === 'board'
+            const isExternal = !board && (s.provider === 'google_meet' || s.provider === 'zoom' || Boolean(s.meetUrl))
+            const extLabel = s.provider === 'zoom' ? 'Zoom' : 'Google Meet'
             const KindIcon = board ? PenLine : Video
             return (
               <div
@@ -92,7 +96,7 @@ export default function StudentLiveSessions() {
                       <h3 className="text-[16px] leading-tight font-semibold">{s.title}</h3>
                       <p className="font-ui mt-0.5 text-[12px] text-muted">
                         {s.teacherName}
-                        {board ? ' · Board session' : ''}
+                        {board ? ' · Board session' : isExternal ? ` · ${extLabel} (in Empirica)` : ''}
                       </p>
                     </div>
                   </div>
@@ -109,29 +113,29 @@ export default function StudentLiveSessions() {
                 <div className="mt-4 border-t border-border/60 pt-3">
                   {live ? (
                     <Link
-                      to={board ? `/board/${s.id}` : `/live/student/${encodeURIComponent(s.roomName)}`}
+                      to={
+                        board
+                          ? `/board/${s.id}`
+                          : isExternal
+                            ? `/live/external/${s.id}`
+                            : `/live/student/${encodeURIComponent(s.roomName)}`
+                      }
                       className="bg-accent hover:bg-accent-hover font-ui inline-flex w-full items-center justify-center gap-2 rounded-lg py-2.5 text-[13px] font-semibold text-white transition-colors dark:text-bg"
                     >
                       <KindIcon size={15} />
-                      {board ? 'Watch board' : 'Join class'}
+                      {board ? 'Watch board' : isExternal ? `Join ${extLabel} in Empirica` : 'Join class'}
                     </Link>
-                  ) : now < s.endsAt ? (
+                  ) : !s.endedAt && now < s.endsAt ? (
                     <p className="font-ui flex items-center gap-2 text-[12px] font-medium text-amber-700 dark:text-amber-300">
                       <Clock size={13} />
-                      Waiting for {s.teacherName} to start the {board ? 'board' : 'class'}.
+                      Waiting for {s.teacherName} to start the {board ? 'board' : isExternal ? extLabel : 'class'}.
                     </p>
                   ) : (
-                    <p className="font-ui text-[12px] text-muted">This session has ended.</p>
-                  )}
-                  {s.meetUrl && (
-                    <a
-                      href={s.meetUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="font-ui mt-2 inline-flex items-center gap-1.5 text-[12px] font-semibold text-accent hover:underline"
-                    >
-                      <Video size={13} /> Open Google Meet
-                    </a>
+                    <p className="font-ui text-[12px] text-muted">
+                      {s.endedReason === 'host_absent'
+                        ? 'Session closed automatically (teacher away for 15 minutes).'
+                        : 'This session has ended.'}
+                    </p>
                   )}
                 </div>
               </div>

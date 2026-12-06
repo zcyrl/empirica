@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { ArrowRight, Loader2, X } from 'lucide-react'
+import { ArrowRight, ExternalLink, Image as ImageIcon, Loader2, Receipt, X } from 'lucide-react'
 import { cn } from '../../lib/cn'
 import {
   KIND_LABEL,
@@ -107,10 +107,15 @@ export function EntryDrawer({
   const [action, setAction] = useState<EntryStatus | null>(null)
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
+  const [zoomProof, setZoomProof] = useState(false)
+  const [proofFailed, setProofFailed] = useState(false)
 
   const load = () =>
     moneyApi<EntryDetail>(`/entries/${id}`)
-      .then(setData)
+      .then((res) => {
+        setData(res)
+        setProofFailed(false)
+      })
       .catch((e) => (e instanceof LockedError ? onLocked() : setError(e.message)))
   useEffect(() => {
     void load()
@@ -207,6 +212,82 @@ export function EntryDrawer({
               </>
             )}
           </dl>
+
+          {e!.hasProof && (
+            <div className="border-border bg-bg/60 rounded-xl border p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <p className="font-ui text-muted inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase">
+                  <Receipt size={13} className="text-accent" />
+                  InstaPay Transfer Screenshot
+                </p>
+                <a
+                  href={`/api/admin/money/entries/${e!.id}/proof`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-ui text-accent inline-flex items-center gap-1 text-[11.5px] font-semibold hover:underline"
+                >
+                  Open full <ExternalLink size={11} />
+                </a>
+              </div>
+              {e!.senderNumber && (
+                <p className="font-ui text-muted mb-2 text-[11.5px]">
+                  Sent from{' '}
+                  <span className="text-text font-mono">{e!.senderNumber}</span>
+                </p>
+              )}
+              {proofFailed ? (
+                <p className="font-ui text-muted py-4 text-center text-[12px]">
+                  Screenshot could not be loaded (re-unlock cashflow if your 15-minute session expired).
+                </p>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setZoomProof(true)}
+                  className="group relative block w-full overflow-hidden rounded-lg border border-border/80 bg-black/20"
+                  title="Click to enlarge screenshot"
+                >
+                  <img
+                    src={`/api/admin/money/entries/${e!.id}/proof`}
+                    alt={`InstaPay receipt for ${e!.ref}`}
+                    onError={() => setProofFailed(true)}
+                    className="mx-auto max-h-64 w-full object-contain transition-transform group-hover:scale-[1.01]"
+                  />
+                  <span className="font-ui bg-surface/90 text-text border-border/80 absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold shadow-xs">
+                    <ImageIcon size={11} /> Click to enlarge
+                  </span>
+                </button>
+              )}
+              {zoomProof && (
+                <div
+                  className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+                  onClick={() => setZoomProof(false)}
+                >
+                  <div
+                    className="border-border bg-surface max-h-[92vh] w-full max-w-3xl overflow-auto rounded-2xl border p-4 shadow-2xl"
+                    onClick={(ev) => ev.stopPropagation()}
+                  >
+                    <div className="mb-3 flex items-center justify-between">
+                      <p className="font-serif text-[17px] font-semibold">
+                        InstaPay Screenshot · {e!.ref}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setZoomProof(false)}
+                        className="text-muted hover:text-text rounded-lg p-1.5"
+                      >
+                        <X size={18} />
+                      </button>
+                    </div>
+                    <img
+                      src={`/api/admin/money/entries/${e!.id}/proof`}
+                      alt={`Full InstaPay receipt for ${e!.ref}`}
+                      className="mx-auto max-h-[78vh] rounded-xl object-contain"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           <div>
             <p className="font-ui text-muted mb-2 text-[11px] font-semibold uppercase">History</p>
@@ -365,6 +446,11 @@ export function PartyDrawer({
                       </p>
                       <p className="font-ui text-muted text-[11px]">
                         {KIND_LABEL[e.kind]} · {dateTime(e.occurredAt)}
+                        {e.hasProof && (
+                          <span className="text-accent ml-1.5 inline-flex items-center gap-0.5 font-semibold">
+                            · <Receipt size={10} /> Screenshot
+                          </span>
+                        )}
                       </p>
                     </div>
                     <div className="text-right">

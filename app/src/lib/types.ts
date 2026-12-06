@@ -105,6 +105,8 @@ export interface HomeworkItem {
   description: string | null
   dueAt: number | null
   createdAt: number
+  completed?: boolean
+  completedAt?: number | null
 }
 
 export interface HistoryRow {
@@ -143,12 +145,28 @@ export interface UserRow {
   lastActive: number | null
 }
 
+export interface StudyActivityDay {
+  date: string
+  count: number
+  lessons: number
+  homework: number
+  sessions: number
+}
+
 export interface Overview {
   lessonsFinished: number
   lessonsTotal: number
   coursesEnrolled: number
   masteryPct: number
   streakDays: number
+  longestStreak?: number
+  activityDays?: StudyActivityDay[]
+  activityTotals?: {
+    total: number
+    lessons: number
+    homework: number
+    sessions: number
+  }
   recent: HistoryRow[]
   continueWatching: EnrollmentCourse[]
 }

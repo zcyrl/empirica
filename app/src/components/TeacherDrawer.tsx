@@ -14,10 +14,25 @@ interface TeacherDetail {
   userName: string | null
   avatarUrl: string | null
   roomStatus: string
+  conferenceMode?: 'empirica' | 'external'
+  studentTier?: string
   authorized: boolean
   unlimited: boolean
-  plan: { key: string; label: string; priceEgp: number; days: number; startedAt: number; expiresAt: number | null; active: boolean } | null
-  limits: { maxCourses: number | null; maxLessons: number | null; maxOnlineSessions: number | null }
+  plan: {
+    key: string
+    label: string
+    conferenceMode?: 'empirica' | 'external'
+    studentTier?: string
+    studentTierLabel?: string
+    maxStudents?: number
+    maxVideoQuality?: '720p' | '1080p'
+    priceEgp: number
+    days: number
+    startedAt: number
+    expiresAt: number | null
+    active: boolean
+  } | null
+  limits: { maxStudents?: number | null; maxCourses: number | null; maxLessons: number | null; maxOnlineSessions: number | null }
   overrides: { unlimited: boolean; maxCourses: number | null; maxLessons: number | null; maxSessions: number | null }
   usage: { courses: number; lessons: number; hostedVideos: number; sessions: number }
   courses: { id: number; name: string; subject: string; level: string; price: number | null; lessonCount: number; studentCount: number }[]
@@ -45,6 +60,7 @@ export default function TeacherDrawer({
   const [maxLessons, setMaxLessons] = useState('')
   const [maxSessions, setMaxSessions] = useState('')
   const [plan, setPlan] = useState('')
+  const [conferenceMode, setConferenceMode] = useState<'empirica' | 'external'>('empirica')
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -59,6 +75,11 @@ export default function TeacherDrawer({
         setMaxLessons(d.overrides.maxLessons === null ? '' : String(d.overrides.maxLessons))
         setMaxSessions(d.overrides.maxSessions === null ? '' : String(d.overrides.maxSessions))
         setPlan(d.plan?.key ?? '')
+        setConferenceMode(
+          d.conferenceMode === 'external' || d.plan?.conferenceMode === 'external'
+            ? 'external'
+            : 'empirica',
+        )
       })
       .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load teacher'))
   }, [teacherId])
@@ -95,7 +116,7 @@ export default function TeacherDrawer({
         method: 'POST',
         // Setting a plan is the admin's confirmation step: activate the room
         // at the same time so a pending request becomes usable.
-        body: JSON.stringify({ plan, roomStatus: 'active' }),
+        body: JSON.stringify({ plan, conferenceMode, roomStatus: 'active' }),
       })
       push('Plan activated and recorded in the subscription history.')
       const d = await api<TeacherDetail>(`/api/admin/teachers/${teacherId}`)
@@ -151,6 +172,12 @@ export default function TeacherDrawer({
                 {data?.plan && (
                   <span className="font-ui inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[10.5px] font-semibold text-muted">
                     <Crown size={11} /> {data.plan.label}
+                    {' · '}
+                    {(data.conferenceMode || data.plan.conferenceMode) === 'external'
+                      ? 'External (Meet/Zoom)'
+                      : 'Empirica Conf.'}
+                    {data.plan.studentTierLabel ? ` · ${data.plan.studentTierLabel}` : ''}
+                    {data.plan.maxVideoQuality ? ` · ${data.plan.maxVideoQuality}` : ''}
                   </span>
                 )}
                 {data?.unlimited && (
@@ -199,7 +226,15 @@ export default function TeacherDrawer({
                     [
                       ['Courses', data.usage.courses, data.limits.maxCourses],
                       ['Videos', data.usage.lessons, data.limits.maxLessons],
-                      ['Live sessions', data.usage.sessions, data.limits.maxOnlineSessions],
+                      [
+                        (data.conferenceMode || data.plan?.conferenceMode) === 'external'
+                          ? 'External classes'
+                          : 'Live sessions',
+                        data.usage.sessions,
+                        (data.conferenceMode || data.plan?.conferenceMode) === 'external'
+                          ? null
+                          : data.limits.maxOnlineSessions,
+                      ],
                     ] as [string, number, number | null][]
                   ).map(([label, used, max]) => (
                     <div key={label} className="border-border bg-bg rounded-xl border p-3 text-center">
@@ -214,7 +249,12 @@ export default function TeacherDrawer({
                   ))}
                 </div>
                 <p className="font-ui mt-2 text-[11.5px] text-muted">
-                  {data.usage.hostedVideos} of {data.usage.lessons} lessons have an encrypted hosted video.
+                  {data.usage.hostedVideos} of {data.usage.lessons} lessons have an encrypted hosted video · Max students:{' '}
+                  <strong>{data.limits.maxStudents === null || data.limits.maxStudents === undefined ? '∞' : data.limits.maxStudents}</strong> ·{' '}
+                  {(data.conferenceMode || data.plan?.conferenceMode) === 'external'
+                    ? 'R2 upload cap:'
+                    : 'Quality cap:'}{' '}
+                  <strong>{data.plan?.maxVideoQuality ?? '720p'}</strong>.
                 </p>
               </section>
 
@@ -228,8 +268,17 @@ export default function TeacherDrawer({
                     className="border-border bg-bg font-ui rounded-lg border px-3 py-2 text-[13px] outline-none focus:border-accent"
                   >
                     <option value="free">Free Trial</option>
-                    <option value="monthly">Monthly</option>
-                    <option value="yearly">Year Session</option>
+                    <option value="monthly">1 Month</option>
+                    <option value="quarterly">3 Months</option>
+                    <option value="yearly">1 Year Session</option>
+                  </select>
+                  <select
+                    value={conferenceMode}
+                    onChange={(e) => setConferenceMode(e.target.value === 'external' ? 'external' : 'empirica')}
+                    className="border-border bg-bg font-ui rounded-lg border px-3 py-2 text-[13px] outline-none focus:border-accent"
+                  >
+                    <option value="empirica">Empirica Conference</option>
+                    <option value="external">External (Meet/Zoom)</option>
                   </select>
                   <button
                     type="button"

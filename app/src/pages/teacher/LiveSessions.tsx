@@ -6,9 +6,11 @@ import { useNow, useTabRefresh } from '../../lib/useNow'
 import { cn } from '../../lib/cn'
 import Splash from '../../components/Splash'
 import SessionTimeBadge from '../../components/SessionTimeBadge'
-import { CalendarPlus, Video, Trash2, Lock, PlayCircle, PenLine } from 'lucide-react'
+import { CalendarPlus, Video, Trash2, Lock, PlayCircle, PenLine, Share2, Link2 } from 'lucide-react'
+import { shareSessionLink } from '../../lib/share'
 
 type SessionKind = 'live' | 'board'
+type SessionProvider = 'empirica_live' | 'google_meet' | 'zoom'
 
 interface SessionRow {
   id: number
@@ -17,13 +19,24 @@ interface SessionRow {
   endsAt: number
   startedAt: number | null
   endedAt: number | null
+  endedReason?: string | null
   createdAt: number
   kind: SessionKind
+  provider?: SessionProvider
+  meetUrl?: string | null
 }
 interface RoomInfo {
+  room?: { id: number; name: string }
   authorized: boolean
   unlimited: boolean
-  plan: { label: string; maxOnlineSessions: number | null; usage: { sessions: number } }
+  conferenceMode?: 'empirica' | 'external'
+  externalMeeting?: { configured: boolean; provider: string | null; url: string | null }
+  plan: {
+    label: string
+    maxOnlineSessions: number | null
+    maxBoardSessions?: number | null
+    usage: { sessions: number; boardSessions?: number }
+  }
 }
 
 const fmt = (ts: number) =>
@@ -46,6 +59,9 @@ export default function TeacherLiveSessions() {
   const [form, setForm] = useState({ title: '', date: '', from: '', to: '', meetUrl: '' })
   const [kind, setKind] = useState<SessionKind>('live')
   const [startingBoard, setStartingBoard] = useState(false)
+  const [startingExternal, setStartingExternal] = useState(false)
+  const [extLinkInput, setExtLinkInput] = useState('')
+  const [extSaving, setExtSaving] = useState(false)
 
   const reload = useCallback(() => {
     api<SessionRow[]>('/api/teacher/sessions')
@@ -54,11 +70,64 @@ export default function TeacherLiveSessions() {
         push(e instanceof Error ? e.message : 'Failed to load sessions', 'err')
         setRows([])
       })
-    api<RoomInfo>('/api/teacher/room').then(setRoom).catch(() => {})
+    api<RoomInfo>('/api/teacher/room')
+      .then((res) => {
+        setRoom(res)
+        if (res.externalMeeting?.url) {
+          setExtLinkInput((prev) => prev || res.externalMeeting?.url || '')
+          setForm((prev) => (prev.meetUrl ? prev : { ...prev, meetUrl: res.externalMeeting?.url || '' }))
+        }
+      })
+      .catch(() => {})
   }, [push])
 
   useEffect(reload, [reload])
   useTabRefresh(reload)
+
+  const saveDefaultExternalLink = async () => {
+    const trimmed = extLinkInput.trim()
+    if (!trimmed) {
+      push('Paste a valid Google Meet or Zoom link first.', 'err')
+      return
+    }
+    setExtSaving(true)
+    try {
+      const res = await api<{ ok: boolean; provider: string | null; url: string | null }>(
+        '/api/teacher/room/external-link',
+        {
+          method: 'PUT',
+          body: JSON.stringify({ meetUrl: trimmed }),
+        },
+      )
+      setForm((prev) => ({ ...prev, meetUrl: res.url || trimmed }))
+      push(`Saved default ${res.provider === 'zoom' ? 'Zoom' : 'Google Meet'} link.`)
+      reload()
+    } catch (e) {
+      push(e instanceof Error ? e.message : 'Could not save meeting link', 'err')
+    } finally {
+      setExtSaving(false)
+    }
+  }
+
+  /** Start an external Meet / Zoom class immediately inside Empirica. */
+  const startExternalNow = async () => {
+    const url = (extLinkInput.trim() || room?.externalMeeting?.url || '').trim()
+    if (!url) {
+      push('Paste your Google Meet or Zoom room link below first to start.', 'err')
+      return
+    }
+    setStartingExternal(true)
+    try {
+      const res = await api<{ id: number }>('/api/teacher/sessions', {
+        method: 'POST',
+        body: JSON.stringify({ kind: 'live', now: true, title: 'Live class', meetUrl: url }),
+      })
+      navigate(`/live/external/${res.id}`)
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Could not start the class', 'err')
+      setStartingExternal(false)
+    }
+  }
 
   /** Open a board right now (creates a board session that starts immediately). */
   const startBoardNow = async () => {
@@ -81,7 +150,18 @@ export default function TeacherLiveSessions() {
       if (!session.startedAt || (session.kind === 'board' && session.endedAt)) {
         await api(`/api/teacher/sessions/${session.id}/start`, { method: 'POST' })
       }
-      navigate(session.kind === 'board' ? `/board/${session.id}` : '/live/teacher')
+      if (session.kind === 'board') {
+        navigate(`/board/${session.id}`)
+      } else if (
+        session.provider === 'google_meet' ||
+        session.provider === 'zoom' ||
+        session.meetUrl ||
+        room?.conferenceMode === 'external'
+      ) {
+        navigate(`/live/external/${session.id}`)
+      } else {
+        navigate('/live/teacher')
+      }
     } catch (err) {
       push(err instanceof Error ? err.message : 'Could not start the class', 'err')
     } finally {
@@ -91,6 +171,12 @@ export default function TeacherLiveSessions() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
+    const isExt = room?.conferenceMode === 'external'
+    const meetUrl = (form.meetUrl || (isExt ? extLinkInput || room?.externalMeeting?.url || '' : '')).trim()
+    if (kind === 'live' && isExt && !meetUrl) {
+      push('Please provide a Google Meet or Zoom link for this session.', 'err')
+      return
+    }
     const startsAt = new Date(`${form.date}T${form.from}`).getTime()
     const endsAt = new Date(`${form.date}T${form.to}`).getTime()
     setBusy(true)
@@ -102,11 +188,17 @@ export default function TeacherLiveSessions() {
           startsAt,
           endsAt,
           kind,
-          meetUrl: kind === 'live' ? form.meetUrl || undefined : undefined,
+          meetUrl: kind === 'live' && meetUrl ? meetUrl : undefined,
         }),
       })
       push(kind === 'board' ? 'Board session scheduled.' : 'Live session scheduled.')
-      setForm({ title: '', date: '', from: '', to: '', meetUrl: '' })
+      setForm({
+        title: '',
+        date: '',
+        from: '',
+        to: '',
+        meetUrl: room?.externalMeeting?.url || '',
+      })
       reload()
     } catch (err) {
       push(err instanceof Error ? err.message : 'Failed to schedule session', 'err')
@@ -125,9 +217,31 @@ export default function TeacherLiveSessions() {
   }
 
   if (!rows || !room) return <Splash />
-  const max = room.plan.maxOnlineSessions
-  const used = room.plan.usage.sessions
-  const atLimit = !room.unlimited && max !== null && used >= max
+  const isExternalMode = room.conferenceMode === 'external'
+  const maxLive = room.plan.maxOnlineSessions
+  const usedLive = room.plan.usage.sessions
+  const maxBoard = room.plan.maxBoardSessions ?? room.plan.maxOnlineSessions
+  const usedBoard = room.plan.usage.boardSessions ?? 0
+  const atLiveLimit = !room.unlimited && !isExternalMode && maxLive !== null && usedLive >= maxLive
+  const atBoardLimit = !room.unlimited && maxBoard !== null && usedBoard >= maxBoard
+  const atCurrentKindLimit = kind === 'board' ? atBoardLimit : atLiveLimit
+
+  const shareSession = (s: SessionRow) => {
+    const board = s.kind === 'board'
+    const ext = !board && (s.provider === 'google_meet' || s.provider === 'zoom' || Boolean(s.meetUrl))
+    const path = board
+      ? `/share/board/${s.id}`
+      : ext
+        ? `/share/external/${s.id}`
+        : room.room?.id
+          ? `/share/live/${room.room.id}?s=${s.id}`
+          : `/app/live-sessions`
+    void shareSessionLink({
+      path,
+      title: `${s.title} · Empirica`,
+      text: `Join ${s.title} live on Empirica:`,
+    })
+  }
 
   return (
     <div>
@@ -135,30 +249,101 @@ export default function TeacherLiveSessions() {
         <div>
           <h1 className="text-[36px] leading-tight font-semibold">Live Sessions</h1>
           <p className="font-ui mt-1 text-[13.5px] text-muted">
-            Schedule online sessions for your students. {used}
-            {max === null ? ' · unlimited' : ` / ${max}`} used on your {room.plan.label} plan.
+            {isExternalMode
+              ? 'External Conference (Google Meet / Zoom) · Unlimited live classes · '
+              : `${usedLive}${maxLive === null ? ' live (unlimited)' : ` / ${maxLive} live`} · `}
+            {usedBoard}
+            {maxBoard === null ? ' board (unlimited)' : ` / ${maxBoard} board`} used on your{' '}
+            {room.plan.label} plan.
           </p>
         </div>
         {room.authorized && (
-          <div className="flex flex-wrap items-center gap-2">
-            <Link
-              to="/live/teacher"
-              className="bg-accent hover:bg-accent-hover font-ui inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-[12.5px] font-semibold text-white shadow-sm transition-colors dark:text-bg"
-            >
-              <Video size={15} /> Start live class
-            </Link>
-            <button
-              type="button"
-              onClick={startBoardNow}
-              disabled={startingBoard || atLimit}
-              title={atLimit ? 'Your plan has no sessions left' : undefined}
-              className="font-ui inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-[12.5px] font-semibold text-white shadow-sm transition-colors hover:bg-emerald-500 disabled:opacity-60"
-            >
-              <PenLine size={15} /> {startingBoard ? 'Opening board…' : 'Start board session'}
-            </button>
+          <div className="flex flex-col items-end gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              {!isExternalMode && room.room?.id && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void shareSessionLink({
+                      path: `/share/live/${room.room!.id}`,
+                      title: `${room.room!.name} · Empirica Live`,
+                      text: 'Join my live classroom on Empirica:',
+                    })
+                  }
+                  className="font-ui border-border hover:border-accent hover:text-accent inline-flex items-center gap-1.5 rounded-lg border px-3 py-2.5 text-[12.5px] font-semibold transition-colors"
+                  title="Share your live room link (WhatsApp preview banner)"
+                >
+                  <Share2 size={14} /> Share live link
+                </button>
+              )}
+              {isExternalMode ? (
+                <button
+                  type="button"
+                  onClick={startExternalNow}
+                  disabled={startingExternal}
+                  className="bg-accent hover:bg-accent-hover font-ui inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-[12.5px] font-semibold text-white shadow-sm transition-colors disabled:opacity-60 dark:text-bg"
+                >
+                  <Video size={15} /> {startingExternal ? 'Opening class…' : 'Start Meet / Zoom class'}
+                </button>
+              ) : (
+                <Link
+                  to="/live/teacher"
+                  className="bg-accent hover:bg-accent-hover font-ui inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-[12.5px] font-semibold text-white shadow-sm transition-colors dark:text-bg"
+                >
+                  <Video size={15} /> Start live class
+                </Link>
+              )}
+              <button
+                type="button"
+                onClick={startBoardNow}
+                disabled={startingBoard || atBoardLimit}
+                title={atBoardLimit ? 'Your plan has no board sessions left' : 'Auto-stops if teacher leaves for >15 min'}
+                className="font-ui inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-[12.5px] font-semibold text-white shadow-sm transition-colors hover:bg-emerald-500 disabled:opacity-60"
+              >
+                <PenLine size={15} /> {startingBoard ? 'Opening board…' : 'Start board session'}
+              </button>
+            </div>
+            <p className="font-ui text-[11px] text-muted">
+              Note: Board &amp; live sessions auto-end if the host is away for &gt;15 minutes.
+            </p>
           </div>
         )}
       </header>
+
+      {isExternalMode && room.authorized && (
+        <div className="mb-5 rounded-xl border border-accent/35 bg-surface/85 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="font-ui flex items-center gap-1.5 text-[13px] font-semibold">
+                <Link2 size={14} className="text-accent" />
+                {room.externalMeeting?.configured
+                  ? `External Conference Room (${room.externalMeeting.provider === 'zoom' ? 'Zoom' : 'Google Meet'})`
+                  : 'Set your Google Meet or Zoom room link to host inside Empirica'}
+              </p>
+              <p className="font-ui mt-0.5 text-[12px] text-muted">
+                Students join this meeting directly inside Empirica without opening another tab.
+              </p>
+            </div>
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:min-w-[360px]">
+              <input
+                type="url"
+                value={extLinkInput}
+                onChange={(e) => setExtLinkInput(e.target.value)}
+                placeholder="https://meet.google.com/abc-defg-hij or https://zoom.us/j/..."
+                className="border-border bg-bg font-ui min-w-[220px] flex-1 rounded-lg border px-3 py-1.5 text-[12.5px] outline-none focus:border-accent"
+              />
+              <button
+                type="button"
+                onClick={saveDefaultExternalLink}
+                disabled={extSaving || !extLinkInput.trim()}
+                className="bg-accent hover:bg-accent-hover font-ui rounded-lg px-3.5 py-1.5 text-[12px] font-semibold text-white disabled:opacity-50 dark:text-bg"
+              >
+                {extSaving ? 'Saving…' : room.externalMeeting?.configured ? 'Update' : 'Save link'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {!room.authorized && (
         <div className="mb-5 flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3">
@@ -168,11 +353,12 @@ export default function TeacherLiveSessions() {
           </p>
         </div>
       )}
-      {atLimit && (
+      {atCurrentKindLimit && (
         <div className="mb-5 flex items-center gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3">
           <Lock size={15} className="text-red-500" />
           <p className="font-ui text-[12.5px] font-medium text-red-600 dark:text-red-400">
-            You reached your plan&apos;s {max} live sessions. Upgrade or contact the admin for a limit increase.
+            You reached your plan&apos;s {kind === 'board' ? `${maxBoard} board` : `${maxLive} live`}{' '}
+            sessions. Upgrade or renew your plan to continue.
           </p>
         </div>
       )}
@@ -211,8 +397,10 @@ export default function TeacherLiveSessions() {
           </div>
           <p className="font-ui mt-2 text-[11.5px] text-muted">
             {kind === 'board'
-              ? 'A live writing board: only you write; enrolled students watch in real time. Open notes or past papers on it.'
-              : 'A live video class with camera, microphone and screen share.'}
+              ? 'A live writing board: only you write; enrolled students watch in real time. Auto-ends if host leaves for >15 min.'
+              : isExternalMode
+                ? 'Hosts your Google Meet or Zoom classroom directly inside Empirica. Auto-ends if host leaves for >15 min.'
+                : 'A live video class inside Empirica with camera, mic & screen share. Auto-ends if host leaves for >15 min.'}
           </p>
           <label className="font-ui mt-3 block text-[12px] font-semibold text-muted">
             Title
@@ -257,20 +445,23 @@ export default function TeacherLiveSessions() {
             </label>
           </div>
           {kind === 'live' && (
-          <label className="font-ui mt-3 block text-[12px] font-semibold text-muted">
-            Meeting link (optional, encrypted at rest)
-            <input
-              type="url"
-              value={form.meetUrl}
-              onChange={(e) => setForm({ ...form, meetUrl: e.target.value })}
-              placeholder="https://meet.google.com/…"
-              className="border-border bg-bg mt-1 w-full rounded-lg border px-3 py-2 text-[13px] outline-none focus:border-accent"
-            />
-          </label>
+            <label className="font-ui mt-3 block text-[12px] font-semibold text-muted">
+              {isExternalMode
+                ? 'Google Meet or Zoom link * (hosted inside Empirica)'
+                : 'Optional Google Meet / Zoom link (runs in-app instead of LiveKit)'}
+              <input
+                type="url"
+                required={isExternalMode && !room.externalMeeting?.configured && !extLinkInput.trim()}
+                value={form.meetUrl}
+                onChange={(e) => setForm({ ...form, meetUrl: e.target.value })}
+                placeholder="https://meet.google.com/abc-defg-hij or https://zoom.us/j/1234567890"
+                className="border-border bg-bg mt-1 w-full rounded-lg border px-3 py-2 text-[13px] outline-none focus:border-accent"
+              />
+            </label>
           )}
           <button
             type="submit"
-            disabled={busy || !room.authorized || atLimit}
+            disabled={busy || !room.authorized || atCurrentKindLimit}
             className="bg-accent hover:bg-accent-hover font-ui mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg py-2.5 text-[13px] font-semibold text-white disabled:opacity-60 dark:text-bg"
           >
             <CalendarPlus size={15} /> {busy ? 'Scheduling…' : kind === 'board' ? 'Schedule board session' : 'Schedule session'}
@@ -300,12 +491,25 @@ export default function TeacherLiveSessions() {
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <p className="truncate text-[13.5px] font-medium">{s.title}</p>
-                        {board && (
+                        {board ? (
                           <span className="font-ui rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300">
                             Board
                           </span>
-                        )}
+                        ) : s.provider === 'zoom' ? (
+                          <span className="font-ui rounded-md bg-blue-500/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-blue-600 dark:text-blue-300">
+                            Zoom
+                          </span>
+                        ) : s.provider === 'google_meet' || s.meetUrl ? (
+                          <span className="font-ui rounded-md bg-amber-500/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
+                            Google Meet
+                          </span>
+                        ) : null}
                         <SessionTimeBadge startsAt={s.startsAt} endsAt={s.endsAt} now={now} />
+                        {s.endedReason === 'host_absent' && (
+                          <span className="font-ui rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
+                            Auto-ended (15m away)
+                          </span>
+                        )}
                       </div>
                       <p className="font-ui mt-1 text-[11.5px] text-muted">
                         {fmt(s.startsAt)} → {fmt(s.endsAt)}
@@ -318,30 +522,41 @@ export default function TeacherLiveSessions() {
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       {!missed && (
-                        <button
-                          type="button"
-                          onClick={() => openClass(s)}
-                          disabled={startingId === s.id || !room.authorized}
-                          className={cn(
-                            'font-ui inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-semibold transition-colors disabled:opacity-60',
-                            live
-                              ? 'border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300'
-                              : 'bg-accent hover:bg-accent-hover text-white dark:text-bg',
-                          )}
-                        >
-                          <PlayCircle size={13} />
-                          {startingId === s.id
-                            ? 'Opening…'
-                            : live
-                              ? board
-                                ? 'Open board'
-                                : 'Open class'
-                              : board
-                                ? s.endedAt
-                                  ? 'Reopen board'
-                                  : 'Start board'
-                                : 'Create class'}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => shareSession(s)}
+                            title="Share session link (WhatsApp preview banner)"
+                            className="font-ui border-border hover:border-accent hover:text-accent inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11.5px] font-semibold transition-colors"
+                          >
+                            <Share2 size={12} />
+                            <span className="hidden sm:inline">Share</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openClass(s)}
+                            disabled={startingId === s.id || !room.authorized}
+                            className={cn(
+                              'font-ui inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-semibold transition-colors disabled:opacity-60',
+                              live
+                                ? 'border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300'
+                                : 'bg-accent hover:bg-accent-hover text-white dark:text-bg',
+                            )}
+                          >
+                            <PlayCircle size={13} />
+                            {startingId === s.id
+                              ? 'Opening…'
+                              : live
+                                ? board
+                                  ? 'Open board'
+                                  : 'Open class'
+                                : board
+                                  ? s.endedAt
+                                    ? 'Reopen board'
+                                    : 'Start board'
+                                  : 'Start class'}
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"

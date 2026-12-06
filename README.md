@@ -75,7 +75,9 @@ class (**Teacher → Live Sessions → Start board session**, or the **Board ses
 switch in the schedule form). Enrolled students watch in real time and follow
 the teacher's tab and view. The teacher opens a clean whiteboard, notes (PDF,
 images, TXT/Markdown), past papers (PDF only) or graph paper from the
-semicircle launcher; each opens as a tab in the board header.
+semicircle launcher; each opens as a tab in the board header. The teacher and
+students can also share microphone and camera; a student's camera is only
+available after the teacher unmutes them, and only the teacher sees it.
 
 Realtime sync runs on a Cloudflare Durable Object in a separate worker
 (`board-worker/`), which must be deployed before the Pages project. See
@@ -94,13 +96,15 @@ See [docs/money-ledger.md](docs/money-ledger.md).
 
 Students pay teachers directly through InstaPay. The teacher saves an encrypted
 payment link in **Room & Plan**; each installment gets a unique `EMP-XXXX-XXXX`
-transaction code. The student pays in InstaPay, uploads a screenshot, and the
-teacher confirms or rejects it from **Payments**. Courses can be sold in full or
+transaction code. The student pays in InstaPay, uploads a screenshot and the
+phone number the transfer was sent from, and the teacher confirms or rejects it
+from **Payments**. Courses can be sold in full or
 in up to 3 installments (14/30/60-day intervals), split equally or into custom
 amounts chosen by the teacher (validated to add up to the price), with inbox/email reminders, a
 14-day grace period, and automatic course lockout after it. Screenshot images
-are purged 12 months after confirmation; payment records are kept for 5 years.
-Apply `npm run db:migrate:payments` and deploy `jobs-worker/` before Pages. See
+and sender numbers are purged 12 months after confirmation; payment records are
+kept for 5 years. Apply `npm run db:migrate:payments` and
+`npm run db:migrate:payment-sender` and deploy `jobs-worker/` before Pages. See
 [docs/payments.md](docs/payments.md).
 
 ## Student IDs and video watermarks
@@ -323,8 +327,12 @@ deploying course payments (see [docs/payments.md](docs/payments.md)):
 ```bash
 npm run db:migrate:payments:local
 npm run db:migrate:installment-splits:local
+npm run db:migrate:room-plans:local
+npm run db:migrate:payment-sender:local
 npm run db:migrate:payments
 npm run db:migrate:installment-splits
+npm run db:migrate:room-plans
+npm run db:migrate:payment-sender
 npm run jobs:deploy
 ```
 

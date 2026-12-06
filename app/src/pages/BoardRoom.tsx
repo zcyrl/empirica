@@ -20,11 +20,15 @@ import {
   Minimize2,
   PenLine,
   Power,
+  Share2,
   Users,
+  Video,
+  VideoOff,
   Volume2,
   WifiOff,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import { shareSessionLink } from '../lib/share'
 import { cn } from '../lib/cn'
 import { useToastStore } from '../store/toastStore'
 import { useThemeStore } from '../store/themeStore'
@@ -56,12 +60,16 @@ interface BoardMeta {
   endsAt: number
   startedAt: number | null
   endedAt: number | null
+  endedReason?: string | null
   teacherName: string
   role: 'teacher' | 'viewer'
   status: 'waiting' | 'live' | 'ended'
   configured: boolean
   /** LiveKit is configured, so the board has voice. */
   voice: boolean
+  allowCamera?: boolean
+  maxStudents?: number | null
+  maxSessionMinutes?: number
 }
 
 const fmt = (ts: number) =>
@@ -117,7 +125,17 @@ export default function BoardRoom() {
         waiting
       />
     )
-  if (meta.status === 'ended') return <Notice title={meta.title} text="This board session has ended." />
+  if (meta.status === 'ended')
+    return (
+      <Notice
+        title={meta.title}
+        text={
+          meta.endedReason === 'host_absent'
+            ? 'This board session closed automatically because the teacher was away for more than 15 minutes.'
+            : 'This board session has ended.'
+        }
+      />
+    )
   return <LiveBoard meta={meta} onEnded={() => setMeta({ ...meta, status: 'ended' })} push={push} />
 }
 
@@ -141,9 +159,9 @@ function LiveBoard({
     const model = new BoardModel(meta.role)
     const socket = new BoardSocket(meta.id, model)
     const ops = teacher ? new BoardOps(model, socket) : null
-    const voice = meta.voice ? new BoardVoice(meta.id, meta.role) : null
+    const voice = meta.voice ? new BoardVoice(meta.id, meta.role, meta.allowCamera ?? true) : null
     return { model, socket, ops, voice }
-  }, [meta.id, meta.role, meta.voice, teacher])
+  }, [meta.allowCamera, meta.id, meta.role, meta.voice, teacher])
   const { model, socket, ops, voice } = conn
 
   const canvasRef = useRef<BoardCanvasHandle>(null)
@@ -186,7 +204,14 @@ function LiveBoard({
       model.on('end', () => {
         if (!teacher) onEnded()
       }),
-      socket.onChange(() => setLink({ status: socket.status, rtt: socket.rtt })),
+      socket.onChange(() => {
+        setLink({ status: socket.status, rtt: socket.rtt })
+        if (socket.capNotice) {
+          const cap = socket.capNotice
+          socket.capNotice = null
+          push(cap, 'err')
+        }
+      }),
       ops ? ops.onHistory(rerender) : () => {},
       voice ? voice.onChange(rerender) : () => {},
       model.on('roster', () => {
@@ -217,7 +242,7 @@ function LiveBoard({
         if (prev && me && prev.s === 'approved' && me.s === 'approved' && prev.m !== me.m) {
           if (me.m) {
             void voice?.leaveSpeaker()
-            push('Your teacher muted your microphone.')
+            push('Your teacher muted your microphone and camera.')
           } else push(voice ? 'Your teacher unmuted you — tap “Unmute” to speak.' : 'Your teacher unmuted you.')
         }
         rerender()
@@ -235,6 +260,49 @@ function LiveBoard({
   useEffect(() => {
     if (link.status === 'ended' && !teacher) onEnded()
   }, [link.status, teacher, onEnded])
+
+  // Keep server-side host heartbeat active while the teacher has the board open; stamp leave on unload.
+  useEffect(() => {
+    if (!teacher) return
+    const beat = () => {
+      void api(`/api/teacher/sessions/${meta.id}/heartbeat`, { method: 'POST' }).catch(() => {})
+    }
+    const sendLeave = () => {
+      try {
+        if (navigator.sendBeacon) {
+          navigator.sendBeacon(`/api/teacher/sessions/${meta.id}/leave`, new Blob(['{}'], { type: 'application/json' }))
+        }
+      } catch {
+        // Ignore on unload
+      }
+    }
+    const id = window.setInterval(beat, 30_000)
+    window.addEventListener('pagehide', sendLeave)
+    return () => {
+      window.clearInterval(id)
+      window.removeEventListener('pagehide', sendLeave)
+      sendLeave()
+    }
+  }, [meta.id, teacher])
+
+  // iPadOS opens its copy/paste/cut popover on a long press or Apple Pencil
+  // selection. The board has no selectable content, so suppress it while the
+  // board is open; drawing must never be interrupted by that menu.
+  useEffect(() => {
+    const noMenu = (e: Event) => e.preventDefault()
+    const noSelection = () => {
+      const sel = document.getSelection()
+      if (sel && !sel.isCollapsed) sel.removeAllRanges()
+    }
+    document.addEventListener('contextmenu', noMenu)
+    document.addEventListener('selectstart', noMenu)
+    document.addEventListener('selectionchange', noSelection)
+    return () => {
+      document.removeEventListener('contextmenu', noMenu)
+      document.removeEventListener('selectstart', noMenu)
+      document.removeEventListener('selectionchange', noSelection)
+    }
+  }, [])
 
   const lastMe = useRef<typeof model.me>(null)
   const me = model.me
@@ -500,6 +568,14 @@ function LiveBoard({
     }
   }
 
+  const shareBoard = () => {
+    void shareSessionLink({
+      path: `/share/board/${meta.id}`,
+      title: `${meta.title} — Live Board · Empirica`,
+      text: `Join ${meta.teacherName}'s live interactive board session on Empirica:`,
+    })
+  }
+
   const endSession = async () => {
     try {
       await api(`/api/teacher/sessions/${meta.id}/end`, { method: 'POST' })
@@ -523,7 +599,10 @@ function LiveBoard({
     link.rtt === null ? 'bg-muted' : link.rtt < 120 ? 'bg-emerald-500' : link.rtt < 300 ? 'bg-amber-500' : 'bg-red-500'
 
   return (
-    <div className="bg-bg text-text fixed inset-0 flex flex-col">
+    <div
+      className="bg-bg text-text board-no-callout fixed inset-0 flex flex-col"
+      onContextMenu={(e) => e.preventDefault()}
+    >
       {/* ── Header ── */}
       <header className="border-border bg-surface/90 relative z-30 flex h-14 shrink-0 items-center gap-2 border-b px-2 backdrop-blur sm:px-3">
         <Link
@@ -564,21 +643,54 @@ function LiveBoard({
             {link.rtt !== null ? `${link.rtt} ms` : '—'}
           </span>
           {teacher && voice && (
-            <button
-              type="button"
-              onClick={() => void voice.setTeacherMic(!voice.micOn)}
-              disabled={voice.busy}
-              aria-pressed={voice.micOn}
-              data-testid="teacher-mic"
-              title={voice.micOn ? 'Mute your microphone' : 'Talk to your students'}
-              className={cn(
-                'font-ui flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-semibold transition-colors disabled:opacity-60',
-                voice.micOn ? 'bg-emerald-600 text-white' : 'border-border hover:bg-surface-2 border',
-              )}
-            >
-              {voice.micOn ? <Mic size={14} /> : <MicOff size={14} />}
-              <span className="hidden sm:inline">{voice.busy ? 'Connecting…' : voice.micOn ? 'Mic on' : 'Mic off'}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => void voice.setTeacherMic(!voice.micOn)}
+                disabled={voice.busy}
+                aria-pressed={voice.micOn}
+                data-testid="teacher-mic"
+                title={voice.micOn ? 'Mute your microphone' : 'Talk to your students'}
+                className={cn(
+                  'font-ui flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-semibold transition-colors disabled:opacity-60',
+                  voice.micOn ? 'bg-emerald-600 text-white' : 'border-border hover:bg-surface-2 border',
+                )}
+              >
+                {voice.micOn ? <Mic size={14} /> : <MicOff size={14} />}
+                <span className="hidden sm:inline">
+                  {voice.micBusy ? 'Connecting…' : voice.micOn ? 'Mic on' : 'Mic off'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void voice.setTeacherCamera(!voice.cameraOn)}
+                disabled={voice.busy || meta.allowCamera === false}
+                aria-pressed={voice.cameraOn}
+                data-testid="teacher-camera"
+                title={
+                  meta.allowCamera === false
+                    ? 'Board camera requires 3 Months or 1 Year plan'
+                    : voice.cameraOn
+                      ? 'Turn off your camera'
+                      : 'Show yourself to your students'
+                }
+                className={cn(
+                  'font-ui flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-semibold transition-colors disabled:opacity-60',
+                  voice.cameraOn ? 'bg-emerald-600 text-white' : 'border-border hover:bg-surface-2 border',
+                )}
+              >
+                {voice.cameraOn ? <Video size={14} /> : <VideoOff size={14} />}
+                <span className="hidden sm:inline">
+                  {meta.allowCamera === false
+                    ? 'Cam locked'
+                    : voice.cameraBusy
+                      ? 'Connecting…'
+                      : voice.cameraOn
+                        ? 'Camera on'
+                        : 'Camera'}
+                </span>
+              </button>
+            </>
           )}
           {teacher && (
             <button
@@ -610,15 +722,26 @@ function LiveBoard({
             </button>
           )}
           {teacher && (
-            <button
-              type="button"
-              onClick={copyInvite}
-              className="font-ui hover:bg-surface-2 hidden h-8 items-center gap-1.5 rounded-lg px-2 text-[12px] font-semibold sm:flex"
-              title="Copy the student link"
-            >
-              {copied ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
-              {copied ? 'Copied' : 'Invite'}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={shareBoard}
+                className="font-ui hover:bg-surface-2 flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12px] font-semibold"
+                title="Share board link (with WhatsApp preview banner)"
+              >
+                <Share2 size={14} />
+                <span className="hidden sm:inline">Share</span>
+              </button>
+              <button
+                type="button"
+                onClick={copyInvite}
+                className="font-ui hover:bg-surface-2 hidden h-8 items-center gap-1.5 rounded-lg px-2 text-[12px] font-semibold sm:flex"
+                title="Copy the student link"
+              >
+                {copied ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
+                {copied ? 'Copied' : 'Invite'}
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -791,6 +914,44 @@ function LiveBoard({
                 {me.m ? 'Muted' : voice.micOn ? 'Mute' : 'Unmute'}
               </button>
             )}
+            {voice && (
+              <button
+                type="button"
+                data-testid="student-camera"
+                disabled={me.m || voice.busy || meta.allowCamera === false}
+                onClick={() => void voice.setStudentCamera(!voice.cameraOn)}
+                title={
+                  meta.allowCamera === false
+                    ? 'Board camera requires 3 Months or 1 Year plan'
+                    : me.m
+                      ? 'Your teacher has muted your camera'
+                      : voice.cameraOn
+                        ? 'Turn off your camera'
+                        : 'Turn on your camera'
+                }
+                className={cn(
+                  'font-ui flex h-11 items-center gap-1.5 rounded-xl px-3 text-[12.5px] font-semibold shadow-lg transition-colors disabled:cursor-not-allowed',
+                  me.m || meta.allowCamera === false
+                    ? 'border-border bg-surface/95 text-muted border opacity-80'
+                    : voice.cameraOn
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                      : 'border-border bg-surface/95 hover:bg-surface-2 border',
+                )}
+              >
+                {voice.cameraOn ? <Video size={16} /> : <VideoOff size={16} />}
+                <span className="hidden sm:inline">
+                  {meta.allowCamera === false
+                    ? 'Cam locked'
+                    : voice.cameraBusy
+                      ? 'Connecting…'
+                      : me.m
+                        ? 'Muted'
+                        : voice.cameraOn
+                          ? 'Camera on'
+                          : 'Camera'}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               data-testid="raise-hand"
@@ -805,6 +966,25 @@ function LiveBoard({
               {me.h ? 'Lower hand' : 'Raise hand'}
             </button>
           </div>
+        )}
+
+        {voice && admitted && (
+          <CameraDock
+            voice={voice}
+            tiles={
+              teacher
+                ? [
+                    { owner: 'self', label: 'You' },
+                    ...model.roster
+                      .filter((r) => r.s === 'approved' && r.on)
+                      .map((r) => ({ owner: `student:${r.u}`, label: r.n })),
+                  ]
+                : [
+                    { owner: 'teacher', label: meta.teacherName },
+                    { owner: 'self', label: 'You' },
+                  ]
+            }
+          />
         )}
 
         {importing && (
@@ -900,6 +1080,53 @@ function LiveBoard({
       )}
     </div>
   )
+}
+
+function CameraDock({
+  voice,
+  tiles,
+}: {
+  voice: BoardVoice
+  tiles: { owner: string; label: string }[]
+}) {
+  const shown = tiles.flatMap((tile) => {
+    const el = voice.getVideo(tile.owner)
+    return el ? [{ ...tile, el }] : []
+  })
+  if (!shown.length) return null
+  return (
+    <div
+      className="pointer-events-none absolute right-3 bottom-[calc(84px+env(safe-area-inset-bottom))] z-20 flex max-w-[min(620px,calc(100vw-24px))] gap-2 overflow-x-auto pb-1 [scrollbar-width:none]"
+      data-testid="camera-dock"
+    >
+      {shown.map(({ owner, label, el }) => (
+        <div
+          key={owner}
+          className="border-border bg-surface/95 relative h-[78px] w-[122px] shrink-0 overflow-hidden rounded-xl border shadow-lg backdrop-blur sm:h-[96px] sm:w-[150px]"
+        >
+          <AttachedVideo el={el} />
+          <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-black/55 px-2 py-0.5 text-[10.5px] font-semibold text-white">
+            {label}
+          </span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** Move a LiveKit-owned <video> element into a React tile without recreating it. */
+function AttachedVideo({ el }: { el: HTMLVideoElement }) {
+  const hostRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+    host.appendChild(el)
+    void el.play().catch(() => {})
+    return () => {
+      if (el.parentElement === host) host.removeChild(el)
+    }
+  }, [el])
+  return <div ref={hostRef} className="h-full w-full [&>video]:h-full [&>video]:w-full [&>video]:object-cover" />
 }
 
 function Confirm(p: { title: string; text: string; action: string; onCancel: () => void; onConfirm: () => void }) {

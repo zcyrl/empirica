@@ -115,6 +115,7 @@ const MAX_ASSET_BYTES = 2_000_000
 const MAX_STROKES = 50_000
 const INIT_CHUNK_BYTES = 200_000
 const HAND_COOLDOWN_MS = 2_000
+const HOST_ABSENT_AUTO_END_MS = 15 * 60 * 1000
 const ID_RE = /^[A-Za-z0-9_-]{1,40}$/
 const UID_RE = /^[A-Za-z0-9-]{1,64}$/
 const HASH_RE = /^[a-f0-9]{64}$/
@@ -224,6 +225,10 @@ export class BoardRoom extends DurableObject<Env> {
       if (role !== 'teacher' && role !== 'viewer') return new Response('Forbidden', { status: 403 })
       if (!UID_RE.test(uid)) return new Response('Forbidden', { status: 403 })
       if (role === 'teacher' && this.ended) this.setEnded(false)
+      const maxHdr = Number(request.headers.get('x-board-max-students') || 0)
+      if (role === 'teacher' && Number.isFinite(maxHdr) && maxHdr >= 0) {
+        this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('maxStudents', ?)`, String(Math.round(maxHdr)))
+      }
       const name = safeHeader(request.headers.get('x-board-name'), 80) || 'Student'
       const code = safeHeader(request.headers.get('x-board-code'), 32)
       const pair = new WebSocketPair()
@@ -231,11 +236,21 @@ export class BoardRoom extends DurableObject<Env> {
       this.ctx.acceptWebSocket(server, [role])
 
       if (role === 'teacher') {
+        this.sql.exec(`DELETE FROM meta WHERE k IN ('hostLeftAt', 'endedReason')`)
+        void this.ctx.storage.deleteAlarm()
         this.setAtt(server, { role, uid, name, code, ok: true })
         this.sendInit(server, role)
         this.sendRoster(server)
         this.broadcast({ t: 'teacher', on: true }, 'viewer')
       } else {
+        if (!this.teacherOnline() && !this.ended) {
+          const existingLeft = this.metaNumber('hostLeftAt')
+          if (!existingLeft) {
+            const leftAt = Date.now()
+            this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('hostLeftAt', ?)`, String(leftAt))
+            void this.ctx.storage.setAlarm(leftAt + HOST_ABSENT_AUTO_END_MS)
+          }
+        }
         const person = this.upsertPerson(uid, name, code)
         const ok = person.status === 'approved'
         this.setAtt(server, { role, uid, name, code, ok })
@@ -294,22 +309,13 @@ export class BoardRoom extends DurableObject<Env> {
     }
 
     if (url.pathname === '/end' && request.method === 'POST') {
-      this.setEnded(true)
-      this.live.clear()
-      this.sql.exec(`UPDATE people SET hand = 0, muted = 1`)
-      this.broadcast({ t: 'end' })
-      for (const ws of this.ctx.getWebSockets('viewer')) {
-        try {
-          ws.close(4000, 'Session ended')
-        } catch {
-          /* already closed */
-        }
-      }
-      this.sendRoster()
-      return Response.json({ ok: true })
+      const reason = url.searchParams.get('reason') || 'manual'
+      this.endRoom(reason)
+      return Response.json({ ok: true, endedReason: reason })
     }
 
     if (url.pathname === '/wipe' && request.method === 'POST') {
+      void this.ctx.storage.deleteAlarm()
       for (const ws of this.ctx.getWebSockets()) {
         try {
           ws.close(4001, 'Session deleted')
@@ -330,10 +336,27 @@ export class BoardRoom extends DurableObject<Env> {
         tabs: this.tabOrder.length,
         viewers: this.admittedOnline(),
         teacher: this.teacherOnline(),
+        ended: this.ended,
+        hostLeftAt: this.metaNumber('hostLeftAt'),
+        endedReason: this.metaString('endedReason'),
       })
     }
 
     return new Response('Not found', { status: 404 })
+  }
+
+  async alarm() {
+    if (this.ended || this.teacherOnline()) {
+      this.sql.exec(`DELETE FROM meta WHERE k = 'hostLeftAt'`)
+      return
+    }
+    const leftAt = this.metaNumber('hostLeftAt')
+    const now = Date.now()
+    if (leftAt && now - leftAt < HOST_ABSENT_AUTO_END_MS - 1000) {
+      await this.ctx.storage.setAlarm(leftAt + HOST_ABSENT_AUTO_END_MS)
+      return
+    }
+    this.endRoom('host_absent')
   }
 
   /* ───────────── WebSocket handlers ───────────── */
@@ -383,6 +406,11 @@ export class BoardRoom extends DurableObject<Env> {
         this.live.clear()
         this.broadcast({ t: 'teacher', on: false }, 'viewer')
         this.broadcast({ t: 'ptr', tab: null }, 'viewer')
+        if (!this.ended) {
+          const leftAt = Date.now()
+          this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('hostLeftAt', ?)`, String(leftAt))
+          void this.ctx.storage.setAlarm(leftAt + HOST_ABSENT_AUTO_END_MS)
+        }
       }
     }
     this.sendPresence(ws)
@@ -411,25 +439,40 @@ export class BoardRoom extends DurableObject<Env> {
     const now = Date.now()
     switch (m.t) {
       case 'admit': {
+        const capRow = this.sql.exec<{ v: string }>(`SELECT v FROM meta WHERE k = 'maxStudents'`).toArray()[0]
+        const maxStudents = capRow ? Number(capRow.v) : 0
+        let approvedCount =
+          maxStudents > 0
+            ? (this.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM people WHERE status = 'approved'`).one()?.n ?? 0)
+            : 0
         const uids = all
           ? this.sql
               .exec<{ uid: string }>(`SELECT uid FROM people WHERE status = 'pending'`)
               .toArray()
               .map((r) => r.uid)
           : [target!]
+        let capped = false
         for (const u of uids) {
+          if (maxStudents > 0 && approvedCount >= maxStudents) {
+            capped = true
+            break
+          }
           const res = this.sql.exec(
             `UPDATE people SET status = 'approved', muted = 1, hand = 0, updated = ? WHERE uid = ? AND status = 'pending'`,
             now,
             u,
           )
           if (!res.rowsWritten) continue
+          approvedCount++
           for (const ws of this.socketsOf(u)) {
             const a = this.att(ws)!
             this.setAtt(ws, { ...a, ok: true })
             this.sendMe(ws, this.person(u)!)
             this.sendInit(ws, 'viewer')
           }
+        }
+        if (capped) {
+          this.broadcast({ t: 'cap', maxStudents }, 'teacher')
         }
         break
       }
@@ -735,6 +778,40 @@ export class BoardRoom extends DurableObject<Env> {
   private setEnded(v: boolean) {
     this.ended = v
     this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('ended', ?)`, v ? '1' : '0')
+  }
+
+  private metaNumber(k: string): number | null {
+    const row = this.sql.exec<{ v: string }>(`SELECT v FROM meta WHERE k = ?`, k).toArray()[0]
+    if (!row) return null
+    const n = Number(row.v)
+    return Number.isFinite(n) && n > 0 ? n : null
+  }
+
+  private metaString(k: string): string | null {
+    const row = this.sql.exec<{ v: string }>(`SELECT v FROM meta WHERE k = ?`, k).toArray()[0]
+    return row ? row.v : null
+  }
+
+  private endRoom(reason: string) {
+    this.setEnded(true)
+    this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('endedReason', ?)`, reason)
+    this.sql.exec(`DELETE FROM meta WHERE k = 'hostLeftAt'`)
+    void this.ctx.storage.deleteAlarm()
+    this.live.clear()
+    this.sql.exec(`UPDATE people SET hand = 0, muted = 1`)
+    this.broadcast({ t: 'end', reason })
+    const closeMsg =
+      reason === 'host_absent'
+        ? 'Session ended automatically (host away >15 minutes)'
+        : 'Session ended'
+    for (const ws of this.ctx.getWebSockets('viewer')) {
+      try {
+        ws.close(4000, closeMsg)
+      } catch {
+        /* already closed */
+      }
+    }
+    this.sendRoster()
   }
 
   private sendInit(ws: WebSocket, role: Role) {

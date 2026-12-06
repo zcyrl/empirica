@@ -11,7 +11,7 @@ import {
   useTracks,
   VideoTrack,
 } from '@livekit/components-react'
-import { RoomEvent, Track } from 'livekit-client'
+import { RoomEvent, Track, type LocalTrackPublication } from 'livekit-client'
 import {
   AlertTriangle,
   Check,
@@ -26,6 +26,7 @@ import {
   MonitorUp,
   PhoneOff,
   RefreshCw,
+  Share2,
   ShieldCheck,
   Tablet,
   Users,
@@ -38,6 +39,8 @@ import {
   createScreenIngress,
   endLiveClass,
   getLiveToken,
+  leaveLiveRoomBeacon,
+  sendLiveUsagePing,
   acceptWaitingStudent,
   declineWaitingStudent,
   listAttendees,
@@ -63,6 +66,7 @@ import { cn } from '../../lib/cn'
 import ConnectionBadge from './ConnectionBadge'
 import DeviceIssueBanner from './DeviceIssueBanner'
 import LiveStage from './LiveStage'
+import { shareSessionLink } from '../../lib/share'
 
 type JoinMode = 'av' | 'muted'
 
@@ -148,10 +152,22 @@ export default function TeacherLiveRoom() {
             videoCodec: 'vp8',
             dtx: true,
             red: true,
-            screenShareEncoding: { maxBitrate: 2_000_000, maxFramerate: 15 },
+            videoEncoding: {
+              maxBitrate:
+                session.maxBitrateBps ?? (session.maxVideoQuality === '1080p' ? 1_600_000 : 900_000),
+              maxFramerate: 30,
+            },
+            screenShareEncoding: {
+              maxBitrate:
+                session.maxBitrateBps ?? (session.maxVideoQuality === '1080p' ? 1_600_000 : 900_000),
+              maxFramerate: 15,
+            },
           },
           videoCaptureDefaults: {
-            resolution: { width: 1280, height: 720, frameRate: 30 },
+            resolution:
+              session.maxVideoQuality === '1080p'
+                ? { width: 1920, height: 1080, frameRate: 30 }
+                : { width: 1280, height: 720, frameRate: 30 },
           },
           audioCaptureDefaults: {
             echoCancellation: true,
@@ -372,6 +388,126 @@ function TeacherRoomInner({
     }
   }, [room, setDeviceIssue])
 
+  // Real runtime 720p/1080p cap enforcement: validate captured dimensions and
+  // auto-downscale any camera or screen-share stream exceeding the plan limit.
+  useEffect(() => {
+    const capHeight = session.maxHeight ?? (session.maxVideoQuality === '1080p' ? 1080 : 720)
+    const capWidth = Math.round((capHeight * 16) / 9)
+    const capBitrateBps = session.maxBitrateBps ?? (capHeight <= 720 ? 900_000 : 1_600_000)
+
+    const enforceTrackCap = async (pub: LocalTrackPublication) => {
+      if (pub.kind !== Track.Kind.Video || !pub.track) return
+      const mediaTrack = pub.track.mediaStreamTrack
+      if (!mediaTrack) return
+      const settings = mediaTrack.getSettings()
+      const rawHeight = Number(settings.height || 0)
+      const isScreen = pub.source === Track.Source.ScreenShare
+
+      if (rawHeight > capHeight) {
+        try {
+          await mediaTrack.applyConstraints({
+            width: { max: capWidth },
+            height: { max: capHeight },
+            frameRate: { max: isScreen ? 15 : 30 },
+          })
+        } catch {
+          // Some display-capture implementations reject applyConstraints; WebRTC
+          // sender scaling below still forces the encoded stream down cleanly.
+        }
+        const sender = pub.track.sender
+        if (sender && typeof sender.getParameters === 'function') {
+          try {
+            const params = sender.getParameters()
+            if (Array.isArray(params.encodings) && params.encodings.length > 0) {
+              const scaleDown = Math.max(1, rawHeight / capHeight)
+              params.encodings = params.encodings.map((enc) => ({
+                ...enc,
+                scaleResolutionDownBy: Math.max(enc.scaleResolutionDownBy ?? 1, scaleDown),
+                maxBitrate: Math.min(enc.maxBitrate ?? capBitrateBps, capBitrateBps),
+              }))
+              await sender.setParameters(params)
+            }
+          } catch {
+            // Browser rejected dynamic parameter mutation.
+          }
+        }
+        setNotice(
+          `${isScreen ? 'Screen share' : 'Camera'} (${rawHeight}p) automatically downscaled to ${capHeight}p per your plan limit.`,
+        )
+        void sendLiveUsagePing({
+          roomName: session.roomName,
+          durationSec: 0,
+          participants: Math.max(1, room.remoteParticipants.size + 1),
+          quality: `${capHeight}p`,
+          downscaledFromHeight: rawHeight,
+          sourceLabel: isScreen ? 'screen' : 'camera',
+        }).catch(() => {})
+        return
+      }
+
+      const sender = pub.track.sender
+      if (sender && typeof sender.getParameters === 'function') {
+        try {
+          const params = sender.getParameters()
+          if (Array.isArray(params.encodings) && params.encodings.length > 0) {
+            params.encodings = params.encodings.map((enc) => ({
+              ...enc,
+              maxBitrate: Math.min(enc.maxBitrate ?? capBitrateBps, capBitrateBps),
+            }))
+            await sender.setParameters(params)
+          }
+        } catch {
+          // Ignore sender update refusal on codecs/browsers that lock encodings.
+        }
+      }
+    }
+
+    const onLocalPublished = (pub: LocalTrackPublication) => {
+      void enforceTrackCap(pub)
+    }
+    room.localParticipant.trackPublications.forEach((pub) => {
+      void enforceTrackCap(pub)
+    })
+    room.on(RoomEvent.LocalTrackPublished, onLocalPublished)
+    return () => {
+      room.off(RoomEvent.LocalTrackPublished, onLocalPublished)
+    }
+  }, [room, session.maxBitrateBps, session.maxHeight, session.maxVideoQuality, session.roomName, setNotice])
+
+  // Report live classroom usage every 30s so Admin Cashflow reflects real minutes & egress.
+  useEffect(() => {
+    const capHeight = session.maxHeight ?? (session.maxVideoQuality === '1080p' ? 1080 : 720)
+    const capBitrateBps = session.maxBitrateBps ?? (capHeight <= 720 ? 900_000 : 1_600_000)
+    const ping = () => {
+      const participants = Math.max(1, room.remoteParticipants.size + 1)
+      let videoActive = false
+      room.localParticipant.trackPublications.forEach((pub) => {
+        if (pub.kind === Track.Kind.Video && !pub.isMuted) videoActive = true
+      })
+      const bytesPerSecPerParticipant = videoActive ? Math.round(capBitrateBps / 8) : 6_000
+      const bytesEstimated = bytesPerSecPerParticipant * 30 * participants
+      void sendLiveUsagePing({
+        roomName: session.roomName,
+        durationSec: 30,
+        participants,
+        bytesEstimated,
+        quality: session.maxVideoQuality ?? `${capHeight}p`,
+      }).catch(() => {})
+    }
+    const id = window.setInterval(ping, 30_000)
+    return () => window.clearInterval(id)
+  }, [room, session.maxBitrateBps, session.maxHeight, session.maxVideoQuality, session.roomName])
+
+  // Record host departure when leaving without pressing End so the 15-min absence timer runs.
+  useEffect(() => {
+    const onHide = () => leaveLiveRoomBeacon()
+    window.addEventListener('pagehide', onHide)
+    return () => {
+      window.removeEventListener('pagehide', onHide)
+      leaveLiveRoomBeacon()
+    }
+  }, [])
+
   const toggleMic = async () => {
     setDeviceIssue(null)
     try {
@@ -430,11 +566,14 @@ function TeacherRoomInner({
       void openIpadShare()
       return
     }
+    const capHeight = session.maxHeight ?? (session.maxVideoQuality === '1080p' ? 1080 : 720)
+    const capWidth = Math.round((capHeight * 16) / 9)
+    const capBitrate = session.maxBitrateBps ?? (capHeight <= 720 ? 900_000 : 1_600_000)
     try {
       await localParticipant.setScreenShareEnabled(
         !isScreenShareEnabled,
-        { audio: true, resolution: { width: 1920, height: 1080, frameRate: 15 } },
-        { simulcast: false, screenShareEncoding: { maxBitrate: 2_000_000, maxFramerate: 15 } },
+        { audio: true, resolution: { width: capWidth, height: capHeight, frameRate: 15 } },
+        { simulcast: false, screenShareEncoding: { maxBitrate: capBitrate, maxFramerate: 15 } },
       )
     } catch (error) {
       const name = error instanceof DOMException ? error.name : ''
@@ -502,6 +641,25 @@ function TeacherRoomInner({
         </div>
 
         <div className="ml-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              const tid =
+                session.teacherId ||
+                Number(session.roomName.match(/^empirica-room-(\d+)$/)?.[1] || 0)
+              const qs = session.sessionId ? `?s=${session.sessionId}` : ''
+              void shareSessionLink({
+                path: tid > 0 ? `/share/live/${tid}${qs}` : `/app/live/student/${encodeURIComponent(session.roomName)}`,
+                title: `Live Class with ${session.teacherName} · Empirica`,
+                text: `Join ${session.teacherName}'s live classroom on Empirica:`,
+              })
+            }}
+            className="font-ui inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-1.5 text-[11.5px] font-medium text-white/75 transition-colors hover:bg-white/5"
+            title="Share session link (WhatsApp preview banner)"
+          >
+            <Share2 size={13} />
+            <span className="hidden sm:inline">Share</span>
+          </button>
           <button
             type="button"
             onClick={copyInvite}

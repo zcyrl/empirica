@@ -4,6 +4,7 @@ import { useToastStore } from '../store/toastStore'
 import Splash from '../components/Splash'
 import { cn } from '../lib/cn'
 import { Check, GraduationCap, MessageSquare, X } from 'lucide-react'
+import RoomSubscriptionsPanel from '../components/admin/RoomSubscriptionsPanel'
 
 function Avatar({ src, name }: { src: string | null; name: string }) {
   const [failed, setFailed] = useState(false)
@@ -165,9 +166,11 @@ export default function RequestsPage() {
       <header className="mb-5">
         <h1 className="text-[36px] leading-tight font-semibold">Requests & Feedback</h1>
         <p className="font-ui mt-1 text-[13.5px] text-muted">
-          Confirm teacher room applications, then they choose a plan in their portal.
+          Confirm teacher room applications and verify InstaPay room subscriptions.
         </p>
       </header>
+
+      <RoomSubscriptionsPanel />
 
       <div className="rounded-card border border-border bg-surface/80 mb-6">
         <div className="border-border/70 flex items-center gap-2 border-b px-5 py-3.5">

@@ -21,6 +21,7 @@ import {
   formatCairoDateTime,
   statusLabel,
   statusTone,
+  validateSenderNumber,
 } from '../lib/payments'
 import { processPaymentProofImage } from '../lib/imageUtils'
 import InstaPayLogo from '../components/InstaPayLogo'
@@ -50,6 +51,7 @@ interface PaymentDetail {
   updatedAt: number
   viewerRole: 'student' | 'teacher' | 'admin'
   hasProof: boolean
+  senderNumber: string | null
   canPay: boolean
   plan: {
     id: number
@@ -72,6 +74,7 @@ export default function PayPage() {
   const [uploading, setUploading] = useState(false)
   const [preview, setPreview] = useState<string | null>(null)
   const [previewBytes, setPreviewBytes] = useState(0)
+  const [senderNumber, setSenderNumber] = useState('')
   const [justSubmitted, setJustSubmitted] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
 
@@ -80,6 +83,7 @@ export default function PayPage() {
     api<PaymentDetail>(`/api/payments/${paymentId}`)
       .then((data) => {
         setPayment(data)
+        if (data.senderNumber) setSenderNumber((prev) => prev || data.senderNumber || '')
         setError(null)
       })
       .catch((err) => setError(err instanceof Error ? err.message : 'Failed to load the payment.'))
@@ -118,11 +122,16 @@ export default function PayPage() {
 
   const submitProof = async () => {
     if (!preview || !payment) return
+    const sender = validateSenderNumber(senderNumber)
+    if (!sender.ok || !sender.value) {
+      push(sender.error || 'Enter the phone number you transferred from.', 'err')
+      return
+    }
     setUploading(true)
     try {
       await api(`/api/payments/${payment.id}/proof`, {
         method: 'POST',
-        body: JSON.stringify({ image: preview }),
+        body: JSON.stringify({ image: preview, senderNumber: sender.value }),
       })
       setPreview(null)
       setPreviewBytes(0)
@@ -156,6 +165,7 @@ export default function PayPage() {
   const overdue = days < 0
   const settled = ['confirmed', 'waived', 'refunded'].includes(payment.status)
   const readOnly = payment.viewerRole !== 'student'
+  const senderCheck = validateSenderNumber(senderNumber)
 
   return (
     <div className="mx-auto max-w-5xl">
@@ -361,6 +371,13 @@ export default function PayPage() {
                 </div>
               )}
 
+              {payment.hasProof && payment.senderNumber && (
+                <p className="font-ui mt-2 text-[12px] text-muted">
+                  Sent from{' '}
+                  <strong className="font-mono text-text">{payment.senderNumber}</strong>
+                </p>
+              )}
+
               <input
                 ref={fileInput}
                 type="file"
@@ -368,6 +385,30 @@ export default function PayPage() {
                 className="hidden"
                 onChange={pickFile}
               />
+              <label className="mt-4 block">
+                <span className="font-ui text-[11.5px] font-semibold text-muted">
+                  Phone number you transferred from
+                </span>
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
+                  maxLength={32}
+                  value={senderNumber}
+                  onChange={(event) => setSenderNumber(event.target.value)}
+                  placeholder="01X XXXX XXXX"
+                  className="border-border bg-bg text-text mt-1 w-full rounded-lg border px-3 py-2 text-[13px] outline-none focus:border-accent"
+                />
+                <span className="font-ui mt-1 block text-[11px] text-muted">
+                  The number linked to your InstaPay transfer. Only you, your teacher and Empirica
+                  admins see it.
+                </span>
+                {senderNumber.trim().length > 0 && !senderCheck.ok && (
+                  <span className="font-ui mt-1 block text-[11px] text-red-500">
+                    {senderCheck.error}
+                  </span>
+                )}
+              </label>
               <div className="mt-4 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -380,7 +421,7 @@ export default function PayPage() {
                 </button>
                 <button
                   type="button"
-                  disabled={!preview || uploading}
+                  disabled={!preview || uploading || !senderCheck.ok}
                   onClick={() => void submitProof()}
                   className="bg-accent hover:bg-accent-hover font-ui inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-[12.5px] font-semibold text-white disabled:opacity-50 dark:text-bg"
                 >

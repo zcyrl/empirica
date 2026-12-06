@@ -15,6 +15,7 @@ type Msg = Record<string, unknown> & { t: string }
 export class BoardSocket {
   status: LinkStatus = 'connecting'
   rtt: number | null = null
+  capNotice: string | null = null
   private ws: WebSocket | null = null
   private queue: string[] = []
   private retry = 0
@@ -86,6 +87,14 @@ export class BoardSocket {
         return
       }
       if (m.t === 'ka') return
+      if (m.t === 'cap') {
+        const cap = Number(m.maxStudents)
+        this.capNotice = Number.isFinite(cap) && cap > 0
+          ? `Board student limit reached (max ${cap} admitted students on this plan).`
+          : 'Board student limit reached for this plan.'
+        this.listeners.forEach((fn) => fn())
+        return
+      }
       this.model.apply(m)
       if (m.t === 'init') {
         gotInit = true
