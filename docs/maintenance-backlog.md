@@ -18,7 +18,7 @@ make the history lie.
 
 GitHub only counts commits on the default branch (or `gh-pages`) when the
 commit author email is added to your GitHub account. `git config user.email`
-here is `contact@empirica-igcse.com`; confirm it under GitHub → Settings → Emails.
+should be your GitHub noreply address (Settings → Emails).
 
 ## Domain status
 
@@ -364,7 +364,7 @@ errors.
 
 ### 22. Write a deploy and rollback runbook — P3
 
-**Problem:** deploy steps are spread across `README.md`, `DEPLOY.md`, and
+**Problem:** deploy steps are spread across `README.md`, `docs/DEPLOY.md`, and
 `docs/security-hardening.md`; some are stale (the landing-page zip workflow).
 
 **Where:** new `docs/runbook.md`; link it from the README.

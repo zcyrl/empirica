@@ -51,7 +51,7 @@ Empo AI/
 ```
 
 A one-page summary also lives at the repository root in
-[`../EMPO_AI.md`](../EMPO_AI.md) so someone browsing the repo can find this
+[`../docs/EMPO_AI.md`](../docs/EMPO_AI.md) so someone browsing the repo can find this
 work without opening the folder.
 
 ## Product in one page

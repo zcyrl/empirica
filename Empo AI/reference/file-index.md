@@ -9,7 +9,7 @@ A map of this dossier. Keep it current when files are added or renamed.
 | `README.md` | Entry point, status, folder map, reading order. |
 | `AGENTS.md` | Rules and read order for future AI agents/developers. |
 | `GLOSSARY.md` | Shared terms. |
-| `../EMPO_AI.md` | One-page summary at the repository root. |
+| `../docs/EMPO_AI.md` | One-page summary in the repository docs folder. |
 
 ## Product
 

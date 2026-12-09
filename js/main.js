@@ -2,7 +2,7 @@
   "use strict";
 
   /* ==========================================================================
-     0. Auth Check & Deployment Routes (from DEPLOY.md)
+     0. Auth Check & Deployment Routes (from docs/DEPLOY.md)
      ========================================================================== */
   var C = window.EMPIRICA || {};
   if (typeof C.isLoggedIn === "function" && C.isLoggedIn() && C.COURSES_URL) {
@@ -29,7 +29,7 @@
   $$("[data-contact]").forEach(function (a) { a.href = C.CONTACT_URL || "#"; });
 
   /* ==========================================================================
-     1. Themes System (5 Themes from PLAN.md) + Distinct Two-Tone Contrast Swatches
+     1. Themes System (5 Themes from docs/PLAN.md) + Distinct Two-Tone Contrast Swatches
      ========================================================================== */
   var THEMES = [
     ["dark", "Mocha Dark", "linear-gradient(135deg, #1c1612 50%, #c8966e 50%)"],

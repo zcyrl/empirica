@@ -1,9 +1,9 @@
 /* ==========================================================================
    EMPIRICA — Design System & Floating Dynamic Island Navigation
-   Minimal, warm, comfortable aesthetic with 5 themes from PLAN.md.
+   Minimal, warm, comfortable aesthetic with 5 themes from docs/PLAN.md.
    ========================================================================== */
 
-/* ---------- 1. Design Tokens & 5 Themes from PLAN.md ---------- */
+/* ---------- 1. Design Tokens & 5 Themes from docs/PLAN.md ---------- */
 :root,
 [data-theme="dark"] {
   /* Mocha Dark (Default) */
