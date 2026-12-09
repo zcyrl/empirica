@@ -12,7 +12,7 @@ after that. Until then, leave `CANONICAL_HOST` as `DOMAIN_HERE` and
 
 Related context: `docs/maintenance-backlog.md` (task 9 and D2),
 `Empo AI/03-delivery/risks-decisions-open-questions.md` (R12, D15), and
-`docs/security-hardening.md`.
+the private security-hardening notes (kept outside the public repo).
 
 ---
 

@@ -142,8 +142,10 @@ const MAX_PENDING_TEACHER_REQUESTS = 50
 const MAX_FEEDBACK_CHARS = 1000
 const encoder = new TextEncoder()
 
-const DEFAULT_ADMIN_EMAIL = 'contact@empirica-igcse.com'
-const getAdminEmail = (env: Env) => (env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).trim().toLowerCase()
+// The admin email is a Cloudflare secret (ADMIN_EMAIL), never committed.
+// Without it, no account is promoted to admin at signup.
+const PUBLIC_CONTACT_EMAIL = 'contact@empirica-igcse.com'
+const getAdminEmail = (env: Env) => (env.ADMIN_EMAIL || '').trim().toLowerCase()
 
 /** PBKDF2 work factor, clamped to a safe range. */
 function passwordIterations(env: Env): number {
@@ -1161,7 +1163,7 @@ const bannedResponse = (env: Env, u: UserRow) => {
       reason: u.ban_reason,
       bannedAt: u.banned_at,
       deleteAt,
-      contact: env.ADMIN_EMAIL || 'contact@empirica-igcse.com',
+      contact: PUBLIC_CONTACT_EMAIL,
     },
     403,
   )
@@ -1480,7 +1482,8 @@ async function handleSignup(
   const id = crypto.randomUUID()
   const studentCode = await studentCodeForId(id)
   const { stored: passwordHash, salt } = await hashPasswordV2(password, passwordIterations(env))
-  const isAdmin = email === getAdminEmail(env) ? 1 : 0
+  const adminEmail = getAdminEmail(env)
+  const isAdmin = adminEmail && email === adminEmail ? 1 : 0
 
   await env.DB.prepare(
     `INSERT INTO users (id, email, password_hash, salt, first_name, middle_name, last_name, display_name, student_code, role, is_admin, newsletter_opt_in, email_verified, created_at)

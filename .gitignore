@@ -19,3 +19,8 @@ __pycache__/
 
 # Local Playwright MCP browser artifacts
 .playwright-mcp/
+
+# Local-only: moved git worktrees, private notes, agent scratch
+Worktree/
+private/
+.superpowers/

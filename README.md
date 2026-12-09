@@ -18,7 +18,7 @@ Empirica is a learning platform for IGCSE and national-curriculum teachers and s
 
 A separate research and design section for **Empo AI**, a planned paid study companion that answers students' questions from their own teacher's lessons and homework. It is not implemented or wired into the app yet.
 
-- One-page summary: [EMPO_AI.md](EMPO_AI.md)
+- One-page summary: [docs/EMPO_AI.md](docs/EMPO_AI.md)
 - Full dossier: [Empo AI/](Empo%20AI/README.md)
 
 ## Live classroom
@@ -152,6 +152,12 @@ docs/board-sessions.md       Board sessions: design, deploy and test plan
 docs/money-ledger.md         Cashflow money ledger and admin dashboard
 docs/payments.md             InstaPay course payments, installments and reminders
 docs/prompts/                Implementation prompts for other coding agents
+docs/DEPLOY.md               Landing-page deploy notes
+docs/PLAN.md                 Original landing-page design plan
+docs/EMPO_AI.md              One-page Empo AI summary
+Empo AI/                     Empo AI research, plans and prototype
+index.html, css/, js/, img/  Static landing page
+privacy/, terms/             Legal pages
 main-domain/README.md        Domain purchase and launch plan (waiting on purchase)
 scripts/build.mjs            Builds dist/ for Pages
 scripts/backfill-student-codes.mjs  Backfills IDs for existing accounts
@@ -222,7 +228,7 @@ curl 'http://localhost:8788/__scheduled?cron=0+6+*+*+*'
 | `LIVEKIT_API_SECRET` | Yes, for live classes | LiveKit API secret |
 | `RESEND_API_TOKEN` | For email | Resend API token |
 | `EMAIL_FROM` | Yes, for real email | Sender on a Resend-verified domain |
-| `ADMIN_EMAIL` | No | Admin contact address |
+| `ADMIN_EMAIL` | Yes (secret) | Email that becomes admin at signup. Set with `npx wrangler pages secret put ADMIN_EMAIL`; never commit it. |
 | `TURNSTILE_SECRET` | Yes, in production | Server-side Turnstile secret; signup/feedback fail closed without it |
 | `TOKEN_ENC_KEY` | For encrypted links | 32-byte (64 hex chars) key for stored meeting links |
 | `PASSWORD_ITERATIONS` | No | PBKDF2 work factor, 50,000–600,000 (default 50,000) |
@@ -374,7 +380,8 @@ Versions follow semantic versioning. The current release is **1.4.1**. See [CHAN
 
 - Every student has a stable public ID (`EMP-…`) shown in the profile and used in the lesson/live video watermark. The watermark is a deterrent, not DRM; see [docs/student-ids.md](docs/student-ids.md).
 - Do not commit `.dev.vars`, `.env` files, API tokens, or LiveKit secrets.
-- Use Cloudflare secrets for production credentials.
+- Use Cloudflare secrets for production credentials, including `ADMIN_EMAIL`.
+- Report vulnerabilities to the address in [`.well-known/security.txt`](.well-known/security.txt).
 - Rotate any credential that has been pasted into chat, a commit, or an issue.
 - Keep the LiveKit API secret on the server; it is never included in the browser bundle.
 - The browser deployment allows camera, microphone, display capture, autoplay, and fullscreen through `Permissions-Policy` in `scripts/build.mjs`.
