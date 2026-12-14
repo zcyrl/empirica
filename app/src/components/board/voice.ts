@@ -13,6 +13,7 @@
  * downloads it unless voice is used.
  */
 import type { LocalVideoTrack, RemoteTrack, RemoteVideoTrack, Room } from 'livekit-client'
+import type { BoardMediaClient } from './media'
 
 type LK = typeof import('livekit-client')
 let lkPromise: Promise<LK> | null = null
@@ -42,7 +43,7 @@ async function grant(boardId: number, path: string, body?: unknown): Promise<Voi
   }
 }
 
-export class BoardVoice {
+export class BoardVoice implements BoardMediaClient {
   /** Teacher: own microphone live. Student: own microphone live (speaker room). */
   micOn = false
   /** Teacher: own camera live. Student: own camera live (speaker room). */

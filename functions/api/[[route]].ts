@@ -14,7 +14,7 @@ import { HttpError, MAX_JSON_BYTES, readJson as readJsonBody, textField } from '
 import { checkRate, clientIp } from './_rate-limit.js'
 import { studentCodeForId } from './_student-id.js'
 import { verifyTurnstile } from './_turnstile.js'
-import { boardStub, handleBoardRoute, isBoardAssetUpload } from './_board'
+import { boardStub, handleBoardRoute, isBoardAssetUpload, isBoardMediaCall } from './_board'
 import { handleAdminMoney, ledgerPlanPayment, ledgerTherapyPayment } from './_money'
 import { recordLedger, setLedgerStatus, type LedgerStatus } from './_ledger'
 import { accessibleCourseIds, accessToTeacher, courseAccess } from './_access'
@@ -81,6 +81,9 @@ export interface Env {
   GOOGLE_MEET_TIMEZONE?: string
   /* Board relay Durable Object (board-worker/, bound by script_name) */
   BOARD?: DurableObjectNamespace
+  /* Board voice/camera: "cloudflare" (Realtime SFU, default) or "livekit".
+     The Realtime secrets live on the board worker, not here. */
+  BOARD_MEDIA_PROVIDER?: string
   /** Base URL used in payment emails. Defaults to https://empirica.pages.dev. */
   PAYMENTS_APP_URL?: string
 }
@@ -4553,6 +4556,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   if (
     mutating &&
     !isBoardAssetUpload(path, method) &&
+    !isBoardMediaCall(path, method) &&
     !(await checkRate(env, `write:user:${user.id}`, 90, 60 * 1000))
   ) {
     return json({ error: 'You are sending requests too quickly. Please slow down.' }, 429)

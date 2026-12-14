@@ -13,7 +13,16 @@
  *             admits them; nothing on the board reaches them before that.
  *  Nobody else (including other teachers and admins) can open a board.
  *
- * Voice (optional, reuses the live-class LiveKit project — no extra setup)
+ * Voice and camera — provider chosen by BOARD_MEDIA_PROVIDER ("cloudflare" by
+ * default, or "livekit"). If the chosen provider is not configured, the other
+ * one is used; if neither is, the board works with voice hidden.
+ *
+ * Cloudflare Realtime SFU (`/media/*`): the BoardRoom Durable Object is the
+ * authority (admission, mute, ownership) and holds the Realtime app token; this
+ * file only authenticates, checks enrolment, plan and session state, then
+ * forwards. See board-worker/src/media.ts.
+ *
+ * LiveKit (`/voice*`, the fallback; reuses the live-class LiveKit project)
  *  - Main room `empirica-board-<id>`: the teacher publishes their microphone
  *    and camera; admitted students are hidden, subscribe-only listeners.
  *  - Speaker rooms `empirica-board-<id>-s-<hash>`: one per unmuted student.
@@ -25,6 +34,7 @@
 import type { Env } from './[[route]]'
 import { accessToTeacher } from './_access'
 import { PLAN_ORDER, calculatePlanQuote, normalizeConferenceMode, normalizeStudentTier } from './_room-plans.js'
+import { pickMediaProvider } from './_board-media.js'
 
 type Json = (data: unknown, status?: number, headers?: Record<string, string>) => Response
 type CheckRate = (env: Env, key: string, limit: number, windowMs: number) => Promise<boolean>
@@ -83,6 +93,23 @@ interface BoardRow {
 const ASSET_UPLOAD_RE = /^\/api\/boards\/\d+\/assets$/
 
 export const isBoardAssetUpload = (path: string, method: string) => method === 'POST' && ASSET_UPLOAD_RE.test(path)
+export { isBoardMediaCall, pickMediaProvider } from './_board-media.js'
+
+/** Is Cloudflare Realtime configured on the board worker? Cached briefly per isolate. */
+let cfReadyCache: { at: number; ready: boolean } | null = null
+async function cloudflareMediaReady(env: Env, id: number): Promise<boolean> {
+  if (!env.BOARD) return false
+  const now = Date.now()
+  if (cfReadyCache && now - cfReadyCache.at < 60_000) return cfReadyCache.ready
+  try {
+    const res = await boardStub(env, id).fetch('https://board/media/config')
+    const ready = res.ok && ((await res.json()) as { configured?: boolean }).configured === true
+    cfReadyCache = { at: now, ready }
+    return ready
+  } catch {
+    return false
+  }
+}
 
 export const boardStub = (env: Env, sessionId: number) => {
   const ns = env.BOARD!
@@ -135,18 +162,24 @@ const displayName = (u: BoardCtx['user']) =>
 
 export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
   const { request, env, path, method, user, json, livekit } = ctx
-  const m = path.match(/^\/api\/boards\/(\d+)(\/ws|\/assets(?:\/([a-f0-9]{64}))?|\/voice(?:\/(speak|listen|drop))?)?$/)
+  const m = path.match(
+    /^\/api\/boards\/(\d+)(\/ws|\/assets(?:\/([a-f0-9]{64}))?|\/voice(?:\/(speak|listen|drop))?|\/media\/(session|push|unpush|pull|answer))?$/,
+  )
   if (!m) return json({ error: 'Not found' }, 404)
   const id = Number(m[1])
+  if (!Number.isSafeInteger(id) || id <= 0) return json({ error: 'Not found' }, 404)
   const sub = m[2] || ''
   const hash = m[3]
   const voiceAction = m[4] || ''
+  const mediaOp = m[5] || ''
 
   let board = await loadBoard(env, id)
   if (!board) return json({ error: 'Board session not found.' }, 404)
 
   // Reconcile if Durable Object alarm auto-ended the board due to 15m host absence.
-  if (env.BOARD && board.started_at && !board.ended_at) {
+  // Media signalling skips this: the Durable Object itself refuses media once
+  // the board has ended, and this path writes to D1.
+  if (env.BOARD && board.started_at && !board.ended_at && !mediaOp) {
     try {
       const infoRes = await boardStub(env, id).fetch('https://board/info')
       if (infoRes.ok) {
@@ -212,6 +245,11 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
 
   /* ---- metadata ---- */
   if (sub === '' && method === 'GET') {
+    const provider = pickMediaProvider(
+      env.BOARD_MEDIA_PROVIDER,
+      await cloudflareMediaReady(env, id),
+      !!livekit.wsUrl,
+    )
     if (role === 'viewer' && status === 'live') {
       try {
         await env.DB.prepare(
@@ -238,7 +276,8 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
       role,
       status,
       configured: !!env.BOARD,
-      voice: !!livekit.wsUrl,
+      voice: !!provider,
+      media: provider,
       allowCamera,
       maxStudents,
       maxSessionMinutes,
@@ -304,6 +343,36 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
         'cache-control': 'private, max-age=31536000, immutable',
       },
     })
+  }
+
+  /* ---- voice and camera (Cloudflare Realtime SFU, via the Durable Object) ---- */
+  if (mediaOp) {
+    if (method !== 'POST') return json({ error: 'Method not allowed.' }, 405)
+    if (viewerBlocked)
+      return json({ error: status === 'ended' ? 'This board session has ended.' : 'The board is not live.' }, 409)
+    const origin = request.headers.get('Origin')
+    if (origin && !ctx.sameOrigin(request)) return json({ error: 'Cross-origin request blocked.' }, 403)
+    const declared = Number(request.headers.get('content-length') || 0)
+    if (declared > 160_000) return json({ error: 'Request too large.' }, 413)
+    const body = await request.text()
+    if (body.length > 160_000) return json({ error: 'Request too large.' }, 413)
+    let res: Response
+    try {
+      res = await boardStub(env, id).fetch(`https://board/media/${mediaOp}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-board-role': role,
+          'x-board-user': user.id,
+          'x-board-allow-camera': allowCamera ? '1' : '0',
+        },
+        body,
+      })
+    } catch {
+      return json({ error: 'The board service is busy. Please try again.' }, 503)
+    }
+    const data = await res.json().catch(() => ({ error: 'Voice failed.' }))
+    return json(data, res.status, { 'cache-control': 'no-store' })
   }
 
   /* ---- voice (LiveKit tokens) ---- */

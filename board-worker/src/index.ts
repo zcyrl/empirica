@@ -51,12 +51,14 @@
  *     wait {}                        waiting for the teacher to admit you
  *     teacher {on}                   teacher connected? (students)
  *     end {}                         session ended
+ *     media {}                       re-sync voice/camera (Cloudflare Realtime)
  *     … plus every teacher board message above, relayed verbatim.
  */
 
 import { DurableObject } from 'cloudflare:workers'
+import { BoardMedia, MEDIA_SCHEMA, type MediaEnv, type SqlLike } from './media'
 
-export interface Env {
+export interface Env extends MediaEnv {
   BOARD: DurableObjectNamespace<BoardRoom>
 }
 
@@ -184,21 +186,29 @@ export class BoardRoom extends DurableObject<Env> {
   /** Socket → attachment cache (rebuilt lazily after hibernation). */
   private atts = new WeakMap<WebSocket, Attachment>()
   private lastHand = new Map<string, number>()
+  /** Voice and camera (Cloudflare Realtime SFU); inert without its secrets. */
+  private media: BoardMedia
+  private nudgeQueued = { teacher: false, students: false }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     this.sql = ctx.storage.sql
-    this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`)
-    this.sql.exec(
-      `CREATE TABLE IF NOT EXISTS strokes (id TEXT PRIMARY KEY, tab TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL)`,
-    )
-    this.sql.exec(`CREATE INDEX IF NOT EXISTS strokes_tab ON strokes(tab)`)
-    this.sql.exec(
-      `CREATE TABLE IF NOT EXISTS assets (hash TEXT PRIMARY KEY, mime TEXT NOT NULL, size INTEGER NOT NULL, data BLOB NOT NULL, created INTEGER NOT NULL)`,
-    )
-    this.sql.exec(
-      `CREATE TABLE IF NOT EXISTS people (uid TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT NOT NULL, status TEXT NOT NULL, muted INTEGER NOT NULL DEFAULT 1, hand INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL)`,
-    )
+    this.ensureSchema()
+    // SqlStorage's generic bound is stricter than the tiny interface media.ts uses.
+    const mediaSql: SqlLike = {
+      exec: <T,>(q: string, ...b: unknown[]) =>
+        this.sql.exec(q, ...(b as SqlStorageValue[])) as unknown as { toArray(): T[] },
+    }
+    this.media = new BoardMedia(mediaSql, env, {
+      person: (uid) => {
+        const p = this.person(uid)
+        return p ? { status: p.status, muted: p.muted === 1 } : null
+      },
+      online: (uid) =>
+        this.socketsOf(uid).some((ws) => ws.readyState === WebSocket.OPEN && this.att(ws)?.ok === true),
+      ended: () => this.ended,
+      nudge: (target) => this.nudge(target),
+    })
     for (const row of this.sql.exec<{ k: string; v: string }>(`SELECT k, v FROM meta`)) {
       if (row.k === 'tabs') {
         const list = JSON.parse(row.v) as Tab[]
@@ -211,6 +221,38 @@ export class BoardRoom extends DurableObject<Env> {
     this.seq = top.s ?? 0
     // Respond to keepalive pings without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ka"}', '{"t":"ka"}'))
+  }
+
+  private ensureSchema() {
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`)
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS strokes (id TEXT PRIMARY KEY, tab TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL)`,
+    )
+    this.sql.exec(`CREATE INDEX IF NOT EXISTS strokes_tab ON strokes(tab)`)
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS assets (hash TEXT PRIMARY KEY, mime TEXT NOT NULL, size INTEGER NOT NULL, data BLOB NOT NULL, created INTEGER NOT NULL)`,
+    )
+    this.sql.exec(
+      `CREATE TABLE IF NOT EXISTS people (uid TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT NOT NULL, status TEXT NOT NULL, muted INTEGER NOT NULL DEFAULT 1, hand INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL)`,
+    )
+    for (const q of MEDIA_SCHEMA) this.sql.exec(q)
+  }
+
+  /** Coalesce "re-sync your media" hints into one message per target per tick. */
+  private nudge(target: 'teacher' | 'students') {
+    if (this.nudgeQueued[target]) return
+    this.nudgeQueued[target] = true
+    queueMicrotask(() => {
+      this.nudgeQueued[target] = false
+      this.broadcast({ t: 'media' }, target === 'teacher' ? 'teacher' : 'viewer')
+    })
+  }
+
+  /** Run media clean-up in the background without ever throwing into a handler. */
+  private mediaTask(p: Promise<unknown>) {
+    const safe = p.catch((e) => console.error('board media clean-up failed', e instanceof Error ? e.message : 'unknown'))
+    this.ctx.waitUntil(safe)
+    return safe
   }
 
   /* ───────────── HTTP (reached only through the Pages API binding) ───────────── */
@@ -264,6 +306,33 @@ export class BoardRoom extends DurableObject<Env> {
       return new Response(null, { status: 101, webSocket: client })
     }
 
+    const mediaMatch = url.pathname.match(/^\/media\/([a-z]{3,10})$/)
+    if (mediaMatch) {
+      if (request.method !== 'POST' && !(request.method === 'GET' && mediaMatch[1] === 'config'))
+        return Response.json({ error: 'Method not allowed.' }, { status: 405 })
+      if (mediaMatch[1] !== 'config' && ((role !== 'teacher' && role !== 'viewer') || !UID_RE.test(uid)))
+        return Response.json({ error: 'Forbidden.' }, { status: 403 })
+      let body: Record<string, unknown> = {}
+      if (request.method === 'POST') {
+        const text = await request.text()
+        if (text.length > 160_000) return Response.json({ error: 'Request too large.' }, { status: 413 })
+        try {
+          const parsed = text ? JSON.parse(text) : {}
+          body = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+        } catch {
+          return Response.json({ error: 'Invalid request.' }, { status: 400 })
+        }
+      }
+      const result = await this.media.handle(
+        mediaMatch[1],
+        { uid, role: role as 'teacher' | 'viewer', allowCamera: request.headers.get('x-board-allow-camera') === '1' },
+        body,
+      )
+      return result.ok
+        ? Response.json(result.body, { status: result.status ?? 200 })
+        : Response.json({ error: result.error, code: result.code }, { status: result.status })
+    }
+
     if (url.pathname === '/person' && request.method === 'GET') {
       const who = url.searchParams.get('u') || ''
       const p = this.person(who)
@@ -310,11 +379,14 @@ export class BoardRoom extends DurableObject<Env> {
 
     if (url.pathname === '/end' && request.method === 'POST') {
       const reason = url.searchParams.get('reason') || 'manual'
-      this.endRoom(reason)
+      await this.endRoom(reason)
       return Response.json({ ok: true, endedReason: reason })
     }
 
     if (url.pathname === '/wipe' && request.method === 'POST') {
+      this.setEnded(true)
+      // Stop every voice/camera track before the records that name them go.
+      await this.mediaTask(this.media.endAll())
       void this.ctx.storage.deleteAlarm()
       for (const ws of this.ctx.getWebSockets()) {
         try {
@@ -324,6 +396,7 @@ export class BoardRoom extends DurableObject<Env> {
         }
       }
       await this.ctx.storage.deleteAll()
+      this.ensureSchema()
       this.tabs.clear()
       this.tabOrder = []
       this.active = null
@@ -337,6 +410,7 @@ export class BoardRoom extends DurableObject<Env> {
         viewers: this.admittedOnline(),
         teacher: this.teacherOnline(),
         ended: this.ended,
+        media: this.media.configured,
         hostLeftAt: this.metaNumber('hostLeftAt'),
         endedReason: this.metaString('endedReason'),
       })
@@ -356,7 +430,7 @@ export class BoardRoom extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(leftAt + HOST_ABSENT_AUTO_END_MS)
       return
     }
-    this.endRoom('host_absent')
+    await this.endRoom('host_absent')
   }
 
   /* ───────────── WebSocket handlers ───────────── */
@@ -414,7 +488,11 @@ export class BoardRoom extends DurableObject<Env> {
       }
     }
     this.sendPresence(ws)
-    if (att?.role === 'viewer') this.sendRoster(undefined, ws)
+    if (att?.role === 'viewer') {
+      this.sendRoster(undefined, ws)
+      // The teacher stops receiving a student who went offline.
+      this.nudge('teacher')
+    }
   }
 
   /* ───────────── students ───────────── */
@@ -486,6 +564,8 @@ export class BoardRoom extends DurableObject<Env> {
           now,
           target,
         )
+        // No media of any kind for someone who is not (or no longer) admitted.
+        void this.mediaTask(this.media.revokeAll(target))
         for (const ws of this.socketsOf(target)) {
           try {
             ws.send(JSON.stringify({ t: 'me', s: status, m: true, h: 0 }))
@@ -498,6 +578,12 @@ export class BoardRoom extends DurableObject<Env> {
       }
       case 'mute': {
         const muted = m.m !== false
+        const affected = all
+          ? this.sql
+              .exec<{ uid: string }>(`SELECT uid FROM people WHERE status = 'approved'`)
+              .toArray()
+              .map((r) => r.uid)
+          : [target!]
         if (all) this.sql.exec(`UPDATE people SET muted = ?, updated = ? WHERE status = 'approved'`, muted ? 1 : 0, now)
         else
           this.sql.exec(
@@ -508,6 +594,9 @@ export class BoardRoom extends DurableObject<Env> {
             now,
             target,
           )
+        // Muting cuts the student's published tracks on the SFU right away,
+        // before (and regardless of) what their browser does.
+        if (muted) for (const u of affected) void this.mediaTask(this.media.revokeStudent(u))
         if (all) for (const p of this.people()) this.sendMeTo(p.uid)
         else this.sendMeTo(target!)
         break
@@ -792,7 +881,7 @@ export class BoardRoom extends DurableObject<Env> {
     return row ? row.v : null
   }
 
-  private endRoom(reason: string) {
+  private endRoom(reason: string): Promise<unknown> {
     this.setEnded(true)
     this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('endedReason', ?)`, reason)
     this.sql.exec(`DELETE FROM meta WHERE k = 'hostLeftAt'`)
@@ -812,6 +901,8 @@ export class BoardRoom extends DurableObject<Env> {
       }
     }
     this.sendRoster()
+    // Every voice/camera track for everyone stops with the session.
+    return this.mediaTask(this.media.endAll())
   }
 
   private sendInit(ws: WebSocket, role: Role) {

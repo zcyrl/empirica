@@ -120,6 +120,8 @@ export type BoardEvent =
   | 'roster'
   | 'me'
   | 'hand'
+  /** Voice/camera changed on the server: re-sync what this client receives. */
+  | 'media'
 
 export const uid = (n = 10) => {
   const a = crypto.getRandomValues(new Uint8Array(n))
@@ -450,6 +452,10 @@ export class BoardModel {
       case 'end': {
         this.ended = true
         this.emit('end')
+        return
+      }
+      case 'media': {
+        this.emit('media')
         return
       }
     }

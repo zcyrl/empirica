@@ -45,6 +45,8 @@ import BoardToolbar, {
 } from '../components/board/BoardToolbar'
 import StudentsPanel from '../components/board/StudentsPanel'
 import { BoardVoice } from '../components/board/voice'
+import { BoardRealtime } from '../components/board/voice-cf'
+import type { BoardMediaClient } from '../components/board/media'
 import { chime } from '../components/board/chime'
 import BoardTabs from '../components/board/BoardTabs'
 import RadialMenu, { type LaunchKind } from '../components/board/RadialMenu'
@@ -65,8 +67,10 @@ interface BoardMeta {
   role: 'teacher' | 'viewer'
   status: 'waiting' | 'live' | 'ended'
   configured: boolean
-  /** LiveKit is configured, so the board has voice. */
+  /** A voice provider is configured, so the board has voice and camera. */
   voice: boolean
+  /** Which provider serves voice: Cloudflare Realtime (default) or LiveKit. */
+  media?: 'cloudflare' | 'livekit' | null
   allowCamera?: boolean
   maxStudents?: number | null
   maxSessionMinutes?: number
@@ -159,9 +163,13 @@ function LiveBoard({
     const model = new BoardModel(meta.role)
     const socket = new BoardSocket(meta.id, model)
     const ops = teacher ? new BoardOps(model, socket) : null
-    const voice = meta.voice ? new BoardVoice(meta.id, meta.role, meta.allowCamera ?? true) : null
+    const voice: BoardMediaClient | null = !meta.voice
+      ? null
+      : meta.media === 'livekit'
+        ? new BoardVoice(meta.id, meta.role, meta.allowCamera ?? true)
+        : new BoardRealtime(meta.id, meta.role, meta.allowCamera ?? true)
     return { model, socket, ops, voice }
-  }, [meta.allowCamera, meta.id, meta.role, meta.voice, teacher])
+  }, [meta.allowCamera, meta.id, meta.media, meta.role, meta.voice, teacher])
   const { model, socket, ops, voice } = conn
 
   const canvasRef = useRef<BoardCanvasHandle>(null)
@@ -194,11 +202,18 @@ function LiveBoard({
   useEffect(() => {
     const offs = [
       model.on('tabs', rerender),
-      model.on('pres', rerender),
+      model.on('pres', () => {
+        voice?.setAudienceSize?.(model.viewers)
+        rerender()
+      }),
+      // The server changed what this client may receive (mute, camera, reload…).
+      model.on('media', () => voice?.resync?.()),
       model.on('teacher', rerender),
       model.on('ready', () => {
         // A brand-new board starts with one clean whiteboard.
         if (teacher && model.tabs.length === 0) addBlank('whiteboard')
+        // After a socket reconnect, catch up on anything missed.
+        voice?.resync?.()
         rerender()
       }),
       model.on('end', () => {
@@ -249,7 +264,12 @@ function LiveBoard({
       }),
     ]
     socket.start()
+    // Closing or reloading the tab releases mic/camera on the server at once
+    // (keepalive requests), instead of waiting for the SFU to time them out.
+    const release = () => voice?.stop()
+    window.addEventListener('pagehide', release)
     return () => {
+      window.removeEventListener('pagehide', release)
       offs.forEach((f) => f())
       socket.stop()
       voice?.stop()
@@ -1086,7 +1106,7 @@ function CameraDock({
   voice,
   tiles,
 }: {
-  voice: BoardVoice
+  voice: BoardMediaClient
   tiles: { owner: string; label: string }[]
 }) {
   const shown = tiles.flatMap((tile) => {
@@ -1114,7 +1134,7 @@ function CameraDock({
   )
 }
 
-/** Move a LiveKit-owned <video> element into a React tile without recreating it. */
+/** Move a voice-owned <video> element into a React tile without recreating it. */
 function AttachedVideo({ el }: { el: HTMLVideoElement }) {
   const hostRef = useRef<HTMLDivElement>(null)
   useEffect(() => {

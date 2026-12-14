@@ -78,8 +78,10 @@ browser ──wss /api/boards/:id/ws──▶ Pages Function (auth, access check
 
 - `board-worker/src/index.ts` — the `BoardRoom` Durable Object. No public route;
   only the Pages API reaches it, so its `x-board-role` header is trusted.
+- `board-worker/src/media.ts` — voice/camera authority over Cloudflare Realtime SFU.
 - `functions/api/_board.ts` — authentication, access rules and forwarding
-  (`GET /api/boards/:id`, `/ws`, `POST /assets`, `GET /assets/:hash`).
+  (`GET /api/boards/:id`, `/ws`, `POST /assets`, `GET /assets/:hash`,
+  `POST /media/*`, LiveKit `/voice*`).
 - `app/src/components/board/` — model, socket, canvas, toolbar, launcher, tabs, importers.
 - `app/src/pages/BoardRoom.tsx` — the page.
 - D1: `teacher_sessions.kind` (`live` | `board`).
@@ -103,21 +105,123 @@ browser ──wss /api/boards/:id/ws──▶ Pages Function (auth, access check
 
 ### Voice and video
 
-Board voice and video reuse the live-class LiveKit project (`LIVEKIT_*` secrets) —
-there is nothing new to configure. Without those secrets the board works normally
-and the voice/camera controls are hidden (mute still records the student's status).
+Board voice and camera run on **Cloudflare Realtime SFU** by default, with
+LiveKit kept as an instant fallback. The provider is chosen per deployment:
+
+| `BOARD_MEDIA_PROVIDER` (Pages var) | Cloudflare secrets set | LiveKit secrets set | Board uses |
+| --- | --- | --- | --- |
+| `cloudflare` (default) | yes | any | Cloudflare Realtime |
+| `cloudflare` | no | yes | LiveKit (automatic fallback) |
+| `livekit` | any | yes | LiveKit |
+| `livekit` | yes | no | Cloudflare Realtime (automatic fallback) |
+| any | no | no | No voice: the board works, mic/camera controls are hidden |
+
+Live video classes (`/api/livekit/*`) are unchanged and stay on LiveKit.
+
+#### How it works (Cloudflare Realtime)
+
+```text
+browser ──POST /api/boards/:id/media/{session,push,pull,answer,unpush}──▶ Pages Function
+   │                                   (login, enrolment, plan, board live?)
+   │                                                 │ env.BOARD
+   │                                                 ▼
+   │                         BoardRoom Durable Object — the media authority
+   │                         · admitted? muted? whose session? what may they receive?
+   │                         · holds the Realtime app token; calls the SFU API
+   │                                                 │ HTTPS (Bearer token)
+   ▼                                                 ▼
+ WebRTC media (UDP/TURN) ◀──────────────▶ Cloudflare Realtime SFU
+```
+
+- **The Durable Object is the source of truth.** It already knows who is admitted
+  and muted, so it decides every media action. The browser never sees the
+  Realtime secret and never names a track: it asks "sync me" and the server
+  replies with exactly what that person may receive.
+- **One connection per device.** The mic and camera each get their own send-only
+  connection; turning a device off (or being muted) closes it. A separate
+  receive-only connection pulls what the server allows.
+- **Teacher:** publishes mic and camera; receives only students who are
+  **admitted, unmuted and online**.
+- **Students:** receive **only the teacher's** tracks. They can publish mic and
+  camera only while the teacher has them unmuted (camera uses the same grant,
+  plus the plan rule). Students never receive another student's track and are
+  never told another student's session or track names.
+- **Mute is enforced on the server.** Muting, removing or declining a student
+  makes the Durable Object force-close that student's published tracks *and* the
+  teacher's pulls of them on the SFU immediately (measured ≈ 0.3–0.7 s), before
+  and regardless of what the student's browser does. A push that was in flight
+  when the mute happened is closed again and refused.
+- **End** closes every track for everyone; **Delete** does the same before
+  wiping strokes and pages. After End, every media request returns 409.
+- **No raw IDs reach Cloudflare:** sessions are anonymous, track names are just
+  `mic`/`cam`, and no correlation id or TURN identifier is sent.
+- **TURN:** the server generates Cloudflare TURN credentials (6 h TTL, cached
+  for 1 h) and hands them to the browser with each session, so restrictive
+  networks relay over `turn.cloudflare.com` (UDP/TCP/TLS on 3478/5349/443/80).
+  Without the TURN secrets the board falls back to STUN only.
+- **Bandwidth caps** (free-tier protection, enforced in the browser): Opus
+  mono ≤ 32 kbps; teacher camera ≤ 1280×720, 24 fps, 900 kbps; student camera
+  ≤ 640×360, 20 fps, 300 kbps. Plan rules from `_room-plans.js` still apply
+  (for example voice only on the 1-month plan); the server refuses a camera
+  connection when the plan has no board camera.
+- **Self-healing:** the server nudges clients over the board socket when what
+  they receive changes; clients also re-sync after a socket reconnect, when the
+  tab becomes visible again, when the network comes back, and every 45 s as a
+  safety net. Failed connections are rebuilt with backoff; an SFU session that
+  expired is replaced automatically.
+- **Limits:** 90 media requests per person per minute (in memory in the Durable
+  Object, so signalling costs no D1 writes); SDP ≤ 64 KB; one live publication
+  per person per device; a reload or second tab replaces the previous session.
+
+Code: `board-worker/src/media.ts` (authority + Realtime API), `board-worker/src/index.ts`
+(mute/remove/end hooks), `functions/api/_board.ts` (`/media/*` routes, provider choice),
+`app/src/components/board/voice-cf.ts` (browser client), `voice.ts` (LiveKit fallback).
+
+#### Secrets (board worker, not the Pages project)
+
+The Realtime calls are made by the `empirica-board` worker (it must act when a
+teacher presses mute), so the secrets go there:
+
+| Secret | What it is |
+| --- | --- |
+| `CF_REALTIME_APP_ID` | Realtime SFU app id (dashboard → Realtime → SFU, or `POST /accounts/:id/calls/apps`) |
+| `CF_REALTIME_APP_TOKEN` | That app's secret. Never sent to browsers. |
+| `CF_TURN_KEY_ID` | TURN key id (optional but recommended) |
+| `CF_TURN_KEY_API_TOKEN` | That TURN key's secret |
+
+One by one:
+
+```bash
+npx wrangler secret put CF_REALTIME_APP_ID -c board-worker/wrangler.jsonc
+npx wrangler secret put CF_REALTIME_APP_TOKEN -c board-worker/wrangler.jsonc
+npx wrangler secret put CF_TURN_KEY_ID -c board-worker/wrangler.jsonc
+npx wrangler secret put CF_TURN_KEY_API_TOKEN -c board-worker/wrangler.jsonc
+```
+
+Or all at once from the git-ignored `private/realtime-secrets.env`
+(`KEY=value` lines): `npm run board:secrets`.
+
+`BOARD_MEDIA_PROVIDER` is a plain var in the Pages `wrangler.jsonc`
+(`"cloudflare"`). To switch back to LiveKit instantly, set it to `"livekit"` in
+the dashboard (Pages → Settings → Variables) or in `wrangler.jsonc` and redeploy
+Pages; nothing else changes. Clients that already have the board open keep their
+provider until they reload.
+
+Local development: put the same four lines in `board-worker/.dev.vars`
+(git-ignored) before `npm run board:dev`.
+
+#### LiveKit fallback
+
+When LiveKit serves the board it reuses the live-class LiveKit project
+(`LIVEKIT_*` secrets):
 
 - Main room `empirica-board-<id>`: the teacher publishes their microphone and
   camera; admitted students join hidden and subscribe-only.
 - Speaker rooms `empirica-board-<id>-s-<hash>`: one per unmuted student, who may
   publish their microphone and camera (10-minute token) and cannot hear or see
-  anyone. The teacher joins each as a hidden listener. Students never see or hear
-  each other.
-- Camera uses the same grant as the microphone: a muted student cannot turn
-  either on. Muting disconnects the teacher's listener at once and removes the
-  student from their room; tokens are only issued to admitted (and, for
-  publishing, unmuted) students.
-- LiveKit identities and room names are hashes; raw user IDs never reach LiveKit.
+  anyone. The teacher joins each as a hidden listener.
+- Muting disconnects the teacher's listener at once and removes the student from
+  their room; LiveKit identities and room names are hashes.
 
 ### Access rules
 
@@ -140,9 +244,15 @@ The Durable Object worker must exist before the Pages project that binds to it.
 
 ```bash
 npm run db:migrate:boards        # adds teacher_sessions.kind
+npm run board:secrets            # once: Realtime + TURN secrets on empirica-board
 npm run board:deploy             # deploys the empirica-board worker
 npm run build && npx wrangler pages deploy dist --project-name empirica
 ```
+
+The order is safe either way round: until the new board worker (with its
+secrets) is live, the Pages side cannot see Cloudflare Realtime and keeps using
+LiveKit. No D1 migration is needed for Realtime; its state lives in each
+board's Durable Object storage.
 
 `npm run deploy` runs the worker deploy, build and Pages deploy in that order.
 
@@ -178,3 +288,38 @@ Apply `npm run db:migrate:boards:local` to an existing local database first.
     camera appears to the teacher; the teacher's own camera appears to the student.
     Mute → both buttons go away and any video stops.
 13. Palette → Chalkboard + Dots → the student sees the same board; the pen turns white.
+
+### Voice and camera on Cloudflare Realtime (1 teacher, 2 students)
+
+Use three separate browsers or profiles (teacher, student A, student B), each
+signed in as that user, with headphones so the mics do not echo.
+
+1. Teacher opens the board, turns on **Mic** and **Camera**. Admit A and B.
+   - Both students hear the teacher and see the teacher tile.
+2. A raises a hand; teacher **unmutes A**. A taps **Unmute** and **Camera**.
+   - The teacher hears A and sees A's tile.
+   - **B cannot hear or see A** (B has only the teacher tile; B's
+     `chrome://webrtc-internals` shows teacher tracks only).
+3. Teacher **mutes A** while A is talking.
+   - A's audio stops for the teacher within about 1 s; A's buttons lock and
+     A's camera preview disappears.
+   - A cannot turn the mic back on (it says the teacher has not unmuted them).
+4. Unmute A again → A can speak again. **Remove** A → A is disconnected and
+   receives nothing.
+5. Teacher turns the camera off → students' teacher tile disappears; back on →
+   it returns within a few seconds.
+6. Reload the teacher tab mid-class → students hear the teacher again after
+   the teacher turns the mic back on.
+7. **End** → all audio and video stop for everyone at once.
+8. Restrictive network: repeat 1–2 for a student on a network that blocks UDP
+   (or a phone hotspot behind a strict firewall). `chrome://webrtc-internals`
+   should show a `relay` candidate pair, and audio still works.
+9. Fallback: set `BOARD_MEDIA_PROVIDER=livekit`, redeploy Pages, reload →
+   the board uses LiveKit with the same buttons and rules.
+10. Without the Realtime secrets (and without LiveKit) the board loads with no
+    mic/camera controls and everything else works.
+
+Automated: `npm test` covers the access rules and state transitions
+(`board-worker/src/media.test.ts`: non-admitted student, muted student pushing,
+student pulling another student, mute during an in-flight push, end, reload,
+expired sessions, provider fallback).

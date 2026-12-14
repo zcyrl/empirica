@@ -29,6 +29,10 @@
     // "PASSWORD_ITERATIONS": "100000",
     // Set to "1" to pause signup/teacher requests/feedback during an attack.
     "LOCKDOWN": "0",
-    "HUMAN_GATE": "1"
+    "HUMAN_GATE": "1",
+    // Board voice/camera: "cloudflare" (Realtime SFU, secrets on the
+    // empirica-board worker) or "livekit". Falls back to the other one if the
+    // chosen provider is not configured. See docs/board-sessions.md.
+    "BOARD_MEDIA_PROVIDER": "cloudflare"
   }
 }
