@@ -1124,6 +1124,8 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
                   SUM(CASE WHEN kind = 'live_ping' THEN bytes_estimated ELSE 0 END) AS live_bytes,
                   SUM(CASE WHEN kind = 'board_ping' THEN duration_sec * participants ELSE 0 END) AS board_psec,
                   SUM(CASE WHEN kind = 'board_ping' THEN bytes_estimated ELSE 0 END) AS board_bytes,
+                  SUM(CASE WHEN kind = 'board_rt_ping' THEN duration_sec * participants ELSE 0 END) AS rt_psec,
+                  SUM(CASE WHEN kind = 'board_rt_ping' THEN bytes_estimated ELSE 0 END) AS rt_bytes,
                   SUM(CASE WHEN kind IN ('downscale_live', 'downscale_lesson') THEN 1 ELSE 0 END) AS downscales,
                   SUM(CASE WHEN kind = 'limit_block' THEN 1 ELSE 0 END) AS blocks,
                   SUM(CASE WHEN kind = 'email_sent' THEN 1 ELSE 0 END) AS emails
@@ -1138,6 +1140,8 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
             live_bytes: number
             board_psec: number
             board_bytes: number
+            rt_psec: number
+            rt_bytes: number
             downscales: number
             blocks: number
             emails: number
@@ -1148,12 +1152,13 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
              COALESCE(SUM(CASE WHEN kind IN ('live_ping', 'board_ping') THEN duration_sec * participants ELSE 0 END), 0) AS psec,
              COALESCE(SUM(CASE WHEN kind IN ('live_ping', 'board_ping') THEN bytes_estimated ELSE 0 END), 0) AS bytes,
              COALESCE(SUM(CASE WHEN kind = 'email_sent' THEN 1 ELSE 0 END), 0) AS emails,
-             COALESCE(SUM(CASE WHEN kind = 'board_ping' THEN 1 ELSE 0 END), 0) AS board_pings
+             COALESCE(SUM(CASE WHEN kind IN ('board_ping', 'board_rt_ping') THEN 1 ELSE 0 END), 0) AS board_pings,
+             COALESCE(SUM(CASE WHEN kind = 'board_rt_ping' THEN bytes_estimated ELSE 0 END), 0) AS rt_bytes
            FROM room_usage_logs WHERE created_at >= ?1`,
         )
           .bind(monthStart)
-          .first<{ psec: number; bytes: number; emails: number; board_pings: number }>()
-          .catch(() => ({ psec: 0, bytes: 0, emails: 0, board_pings: 0 })),
+          .first<{ psec: number; bytes: number; emails: number; board_pings: number; rt_bytes: number }>()
+          .catch(() => ({ psec: 0, bytes: 0, emails: 0, board_pings: 0, rt_bytes: 0 })),
         env.DB.prepare(
           `SELECT rp.teacher_id,
                   COUNT(pp.payment_id) AS total_proofs,
@@ -1198,6 +1203,8 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
         live_bytes: number
         board_psec: number
         board_bytes: number
+        rt_psec: number
+        rt_bytes: number
         downscales: number
         blocks: number
         emails: number
@@ -1237,15 +1244,21 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
       const boardSessions = sessRow?.board_sessions ?? 0
       const liveMins = Math.round(((useRow?.live_psec ?? 0) / 60) * 10) / 10
       const liveGb = Number(((useRow?.live_bytes ?? 0) / (1024 * 1024 * 1024)).toFixed(3))
-      const boardMins = Math.round(((useRow?.board_psec ?? 0) / 60) * 10) / 10
-      const boardGb = Number(((useRow?.board_bytes ?? 0) / (1024 * 1024 * 1024)).toFixed(3))
-      const totalLkMins = liveMins + boardMins
-      const totalLkGb = liveGb + boardGb
+      // Board voice: LiveKit (fallback, `board_ping`) or Cloudflare Realtime (`board_rt_ping`).
+      const lkBoardMins = Math.round(((useRow?.board_psec ?? 0) / 60) * 10) / 10
+      const lkBoardGb = Number(((useRow?.board_bytes ?? 0) / (1024 * 1024 * 1024)).toFixed(3))
+      const rtBoardMins = Math.round(((useRow?.rt_psec ?? 0) / 60) * 10) / 10
+      const rtBoardGb = Number(((useRow?.rt_bytes ?? 0) / (1024 * 1024 * 1024)).toFixed(3))
+      const boardMins = Math.round((lkBoardMins + rtBoardMins) * 10) / 10
+      const boardGb = Number((lkBoardGb + rtBoardGb).toFixed(3))
+      const totalLkMins = liveMins + lkBoardMins
+      const totalLkGb = liveGb + lkBoardGb
 
       // Paid-Rate metered cost from actual recorded telemetry (+ R2 + DO ops)
       const lkCostUsd =
         totalLkMins * INFRA_UNIT_RATES.livekitPerMinUsd +
-        totalLkGb * INFRA_UNIT_RATES.livekitPerGbDownUsd
+        totalLkGb * INFRA_UNIT_RATES.livekitPerGbDownUsd +
+        rtBoardGb * INFRA_UNIT_RATES.realtimePerGbEgressUsd
       const r2CostUsd = storageGb * INFRA_UNIT_RATES.r2StoragePerGbMonthUsd + (useRow ? 0.02 : 0)
       const doCostUsd = boardSessions * 0.0045
       const opsCostUsd = (useRow?.emails ?? 0) * 0.001 + (t.plan && t.plan !== 'free' ? 0.15 : 0.05)
@@ -1369,11 +1382,17 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
           lkExtraGb * INFRA_UNIT_RATES.livekitPerGbDownUsd
         : 0)
 
+    const rtPool = FREE_POOL_LIMITS.cloudflareRealtime
+    const monthRtGb = Number(((monthUsageRows?.rt_bytes ?? 0) / (1024 * 1024 * 1024)).toFixed(3))
+    const rtActualBillUsd = Math.max(0, monthRtGb - rtPool.freeEgressGbPerMonth) * rtPool.perGbUsd
+
     const r2ExtraGb = Math.max(0, monthR2Gb - FREE_POOL_LIMITS.r2.freeStorageGbMonth)
     const r2ActualBillUsd = r2ExtraGb * INFRA_UNIT_RATES.r2StoragePerGbMonthUsd
 
     const workersActualBillUsd = config.workersPaid ? FREE_POOL_LIMITS.cloudflareDo.workersPaidBaseMonthlyUsd : 0
-    const actualOutOfPocketUsd = Number((lkActualBillUsd + r2ActualBillUsd + workersActualBillUsd).toFixed(2))
+    const actualOutOfPocketUsd = Number(
+      (lkActualBillUsd + rtActualBillUsd + r2ActualBillUsd + workersActualBillUsd).toFixed(2),
+    )
     const actualOutOfPocketEgp = Math.round(actualOutOfPocketUsd * rate)
 
     const totalSubRevenueEgp = Math.round(totals.subRevenueMinor / 100)
@@ -1456,6 +1475,16 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
           withinFreeLimit: monthR2Gb <= FREE_POOL_LIMITS.r2.freeStorageGbMonth,
           actualBillUsd: Number(r2ActualBillUsd.toFixed(2)),
           paidRateEquivalentUsd: Number((monthR2Gb * INFRA_UNIT_RATES.r2StoragePerGbMonthUsd).toFixed(2)),
+        },
+        cloudflareRealtime: {
+          label: rtPool.label,
+          note: rtPool.note,
+          usedGb: monthRtGb,
+          freeGb: rtPool.freeEgressGbPerMonth,
+          pct: Math.min(100, Math.round((monthRtGb / rtPool.freeEgressGbPerMonth) * 1000) / 10),
+          withinFreeLimit: monthRtGb <= rtPool.freeEgressGbPerMonth,
+          actualBillUsd: Number(rtActualBillUsd.toFixed(2)),
+          paidRateEquivalentUsd: Number((monthRtGb * rtPool.perGbUsd).toFixed(2)),
         },
         cloudflareDo: {
           label: FREE_POOL_LIMITS.cloudflareDo.label,

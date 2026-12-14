@@ -30,7 +30,7 @@ Understanding **how students are counted** is critical because different parts o
 | Count Type                               | Definition                                                                                                | Where It Applies                                          | Why It Matters for Cost                                                                                              |
 | ---------------------------------------- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | **1. Enrolled Students (Room Tier Cap)** | Distinct students enrolled across a teacher's courses.                                                    | Teacher Room Plans (`free`, `s15`, `s60`, `s200`, `s500`) | Sets the **hard ceiling** for worst-case cost budgeting and tier selection.                                          |
-| **2. Live Concurrent Participants**      | `Students in room + 1 Teacher` (+1 hidden side-room connection when a student is unmuted to speak).       | LiveKit Cloud (Live Classes & Board Voice)                | Billed by **participant-minutes** (`(Students + 1) × Minutes`) AND **downstream GB** (`Students × Bitrate × Hours`). |
+| **2. Live Concurrent Participants**      | `Students in room + 1 Teacher` (+1 hidden side-room connection when a student is unmuted to speak).       | LiveKit Cloud (Live Classes); Cloudflare Realtime SFU (Board Voice) | LiveKit: **participant-minutes** (`(Students + 1) × Minutes`) AND **downstream GB**. Board voice (Cloudflare): **egress GB only** (`Students × Bitrate × Hours`), first **1,000 GB/month free**. |
 | **3. Active Monthly Students**           | Students who log in, watch recorded videos, submit homework/proofs, or receive emails in a 30-day window. | Cloudflare D1, R2, Pages Functions, Resend Email, Empo AI | Drives email volume, R2 video reads (Class B), D1 queries, and AI token spend.                                       |
 
 ### 1.2 Teacher Room Student Capacity Tiers
@@ -87,17 +87,35 @@ Recorded lessons are encoded via `tools/encode.fish` into **6-second `.ts` chunk
 
 ---
 
-### 2.3 Interactive Writing Board (`board-worker` Durable Objects + LiveKit Voice)
+### 2.3 Interactive Writing Board (`board-worker` Durable Objects + Cloudflare Realtime Voice)
 Board sessions have **two separate cost pieces**:
 1. **Canvas Sync (Cloudflare Durable Objects — `BoardRoom`):**
    - Uses WebSocket Hibernation (`$0` when no stroke is being drawn).
    - Formula per session: `((2,000 + 30 × Students) × $0.15 / 1M) + ((200 + 2 × Students) × $12.50 / 1M) + $0.0015`.
    - Cost for a **60-student, 1-hour board session**: **`~$0.006` (0.32 EGP)** — practically free!
-2. **Board Voice / Camera (LiveKit Audio/Cam):**
-   - **Voice-only (1-Month plan, `45 kbps = 0.0198 GB/hr`):** `$0.0024` (GB) + `$0.0300` (60m) = **`$0.0324 / student-hr` (1.73 EGP)**.
-   - **Voice + Cam (3-Month/1-Year plan, `95 kbps = 0.0417 GB/hr`):** `$0.0050` (GB) + `$0.0300` (60m) = **`$0.0350 / student-hr` (1.87 EGP)**.
+   - Voice/camera signalling adds ~3–6 Durable Object requests per student per hour (no D1 writes).
+2. **Board Voice / Camera (Cloudflare Realtime SFU, since 2026-12-14):**
+   - Billed **only on egress** from Cloudflare to browsers: **`$0.05/GB`**, with the **first 1,000 GB/month free** (account-wide, shared with Cloudflare TURN). Ingress is free; no per-minute charge.
+   - Caps enforced by the board client: Opus mono **≤ 32 kbps**, teacher camera **≤ 720p / 24 fps / 900 kbps**, student camera **≤ 360p / 20 fps / 300 kbps**. Measured on the real SFU: teacher mic ≈ 25 kbps, teacher camera ≈ 450 kbps at 540p.
+   - Per **student-hour** (worst case at the caps, incl. ~50% RTP/UDP overhead on audio):
+     - **Voice only** (1-Month plan): `~50 kbps` → **`0.0225 GB`** → **`$0.0011`** (0.06 EGP) beyond the free tier.
+     - **Voice + teacher camera** (3-Month / 1-Year plans): `~0.0225 + 0.42 GB` → **`0.4425 GB`** → **`$0.0221`** (1.18 EGP) beyond the free tier.
+     - An unmuted student only adds egress to the **teacher**: `+0.0225 GB/h` (voice) or `+0.16 GB/h` (voice + camera) **per class-hour**, not per student.
+   - **Free hours per month inside the 1,000 GB free tier** (teacher talking to every student for the whole hour):
 
-> **Hidden Cost Alert:** Even in `external` (Zoom/Meet) mode, routing Board voice through LiveKit accounts for **92%–98% of the entire External Mode cost**! Turning off LiveKit audio on the board when a teacher is already on Zoom/Meet drops board cost by **99.5%**.
+     | Students in the board | Voice only: GB per class-hour | **Free class-hours / month** | Voice + teacher cam: GB per class-hour | **Free class-hours / month** |
+     | --- | --- | --- | --- | --- |
+     | 1 | 0.0225 | **44,444** | 0.4425 | **2,260** |
+     | 2 | 0.045 | **22,222** | 0.885 | **1,130** |
+     | 3 | 0.0675 | **14,815** | 1.3275 | **753** |
+     | 4 | 0.09 | **11,111** | 1.77 | **565** |
+     | 5 | 0.1125 | **8,889** | 2.2125 | **452** |
+
+     For comparison, LiveKit's free 5,000 participant-minutes covered only **~13 class-hours/month** for 5 students + teacher, platform-wide.
+   - Rule of thumb: **voice is effectively free at any realistic scale**; only the teacher camera uses meaningful bandwidth (~0.44 GB per student-hour). 1,000 GB ≈ **2,260 student-hours of voice + camera** per month before the first cent.
+   - LiveKit stays configured as an instant fallback (`BOARD_MEDIA_PROVIDER=livekit`); when it serves the board the old LiveKit costs apply (`$0.0324–$0.0350/student-hr`).
+
+> **Pricing (2026-12-14):** `_room-plans.js` now costs board voice/camera on Cloudflare Realtime egress, and plan prices were re-set from it (with floors). See §6.
 
 ---
 
@@ -145,14 +163,15 @@ Here is the exact **marginal cost of 1 student** performing each action on paid 
 | --- | --- | --- | --- |
 | **Attend 1 hour of 720p Live Class** | 60 LiveKit mins + 0.3735 GB down | **`$0.0748`** | **4.00 EGP** |
 | **Attend 1 hour of 1080p Live Class** | 60 LiveKit mins + 0.5933 GB down | **`$0.1012`** | **5.41 EGP** |
-| **Attend 1 hour of Board + Voice** | 60 LiveKit mins + 0.0198 GB + DO | **`$0.0324`** | **1.73 EGP** |
-| **Attend 1 hour of Board + Voice & Cam** | 60 LiveKit mins + 0.0417 GB + DO | **`$0.0350`** | **1.87 EGP** |
+| **Attend 1 hour of Board + Voice** | 0.0225 GB Cloudflare Realtime egress + DO (first 1,000 GB/mo free) | **`$0.0012`** (`$0` inside free tier) | **0.06 EGP** |
+| **Attend 1 hour of Board + Voice & Teacher Cam** | 0.4425 GB Cloudflare Realtime egress + DO (first 1,000 GB/mo free) | **`$0.0222`** (`$0` inside free tier) | **1.19 EGP** |
+| *(LiveKit fallback)* Board + Voice / + Cam | 60 LiveKit mins + 0.02–0.04 GB + DO | `$0.0324` / `$0.0350` | 1.73 / 1.87 EGP |
 | **Attend 1 hour of Silent Board (DO only)** | ~30 DO reqs + ~2 GB-s | **`$0.0001`** | **0.005 EGP** |
 | **Watch 1 hour of Recorded R2 Video** | 600 HLS GETs + `$0` egress | **`$0.00022`** | **0.012 EGP** |
 | **Store 1 hour of 720p Video on R2 (per mo)** | 0.3955 GB-month | **`$0.0059`** | **0.32 EGP** |
 | **1 Month of LMS-Only Student** (8 hrs R2 watch, 4 emails, 250 API reqs, proofs) | R2 reads + D1 + Resend share | **`$0.003–$0.028`** | **0.20 – 1.50 EGP** |
-| **1 Month of Native Live Student (Realistic 65%)** (5 live 720p hrs + 8 board hrs + 8 R2 hrs) | LiveKit + R2 + DO + Resend | **`$0.64`** | **~34 EGP** |
-| **1 Month of Native Live Student (Worst-Case 100%)** (8 live 720p hrs + 16 board hrs + 8 R2 hrs) | LiveKit + R2 + DO + Resend | **`$1.12`** | **~60 EGP** |
+| **1 Month of Native Live Student (Realistic 65%)** (5 live 720p hrs + 8 board hrs + 8 R2 hrs) | LiveKit (live) + Cloudflare Realtime (board) + R2 + DO + Resend | **`$0.39`** | **~21 EGP** |
+| **1 Month of Native Live Student (Worst-Case 100%)** (8 live 720p hrs + 16 board hrs + 8 R2 hrs) | LiveKit (live) + Cloudflare Realtime (board) + R2 + DO + Resend | **`$0.62`** | **~33 EGP** |
 | **1 Month of Empo AI Free Student** (150–450 msgs on Flash-Lite) | Gemini API tokens | **`$0.06–$0.18`** | **3 – 10 EGP** |
 | **1 Month of Empo AI Plus Student** (600 msgs on Flash) | Gemini API tokens | **`$1.44`** | **~77 EGP** |
 
@@ -166,7 +185,8 @@ How many students can run on Empirica for **$0.00/month** before any paid plan i
 | --- | --- | --- | --- |
 | **A. LMS + External Zoom/Meet + YouTube/Unlisted** | Courses, homework, student IDs, InstaPay payments, silent board, therapy Meet links | **Resend Free** (3,000 emails/mo, 100/day) | **750 – 1,000 active students/mo** |
 | **B. LMS + External Zoom/Meet + Encrypted R2 Video** | Everything in A + AES-128 HLS watermarked lessons on R2 | **R2 Free Storage** (10 GB) & **Resend** (3k emails/mo) | **~750 active students** watching up to **16,666 hrs/mo** across **25.3 hrs** of 720p recorded lessons |
-| **C. Native Live Classes (LiveKit Build Free)** | Built-in blind classroom + waiting room + board voice | **LiveKit Build** (5,000 participant-mins/mo hits *before* 50 GB) | **10 trial classes/mo platform-wide** (10 students + 1 teacher × 45m = 495 mins/class) → **5 Free-Trial teachers/mo** OR **1 teacher with 9 students** (8 × 60m classes) |
+| **C. Native Live Classes (LiveKit Build Free)** | Built-in blind classroom + waiting room | **LiveKit Build** (5,000 participant-mins/mo hits *before* 50 GB) | **10 trial classes/mo platform-wide** (10 students + 1 teacher × 45m = 495 mins/class) → **5 Free-Trial teachers/mo** OR **1 teacher with 9 students** (8 × 60m classes) |
+| **C2. Board Sessions with Voice/Camera (Cloudflare Realtime)** | Live board + teacher voice/camera + unmuted students, waiting room, blind classroom | **Realtime free egress** (1,000 GB/mo, shared with TURN) | **~44,000 student-hours of voice** or **~2,260 student-hours of voice + teacher camera** per month (e.g. 5 students: ~8,900 voice class-hours or ~450 camera class-hours) |
 | **D. Therapy Portal Only** | Booking requests, payment tracking, auto Google Meet links | **Resend Free** (3,000 emails/mo) | **~1,000 therapy bookings/mo** |
 
 > **Important Note on `onboarding@resend.dev`:** Until you buy a custom domain (`~$12/yr`) and verify it in Resend, Resend only delivers emails to your own owner email. So **real-world free operation with external students starts at `~$1.25/mo` (~67 EGP/mo) for the domain**.
@@ -180,87 +200,94 @@ Assumptions per active student per month (realistic 65% usage):
 - **R2 Video Library:** `~0.12 GB` per active student (min `5 GB`)
 - **Emails:** 4 emails/student/mo
 - **API Requests:** 250 requests/student/mo
-- **Native Live Profile (Column B):** 5 hours 720p live + 8 hours board voice/student/mo (+5% teacher minutes)
+- **Native Live Profile (Column B):** 5 hours 720p live on LiveKit + 8 hours board voice on Cloudflare Realtime per student/mo (+5% teacher minutes)
 
-| Total Active Students | Mode A: External Zoom/Meet + R2 + Silent Board (Total Cost) | Mode A Cost / Student | Mode B: Native Empirica Live + Board Voice (Total Cost) | Mode B Cost / Student | LiveKit Mins / GB (Mode B) | Emails / R2 Storage | Upgrades Triggered |
+| Total Active Students | Mode A: External Zoom/Meet + R2 + Board (Total Cost) | Mode A Cost / Student | Mode B: Native Empirica Live + Board Voice (Total Cost) | Mode B Cost / Student | LiveKit Mins / GB (live video only) | Board Voice Egress (Cloudflare) | Upgrades Triggered |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **10** | **`$0.00`** (0 EGP) | **0.0 EGP** | **`$50.00`** (2,673 EGP)* | 267.3 EGP | 8,190m / 20 GB | 40 / 5 GB | *LiveKit Ship if >5k mins |
-| **50** | **`$1.25`** (67 EGP) | **1.3 EGP** | **`$51.25`** (2,739 EGP) | 54.8 EGP | 40,950m / 101 GB | 200 / 6 GB | Custom Domain (`$1.25`) |
-| **100** | **`$1.28`** (68 EGP) | **0.7 EGP** | **`$56.28`** (3,008 EGP) | 30.1 EGP | 81,900m / 203 GB | 400 / 12 GB | +Workers Paid (`$5`), R2 >10 GB |
-| **250** | **`$1.55`** (83 EGP) | **0.3 EGP** | **`$114.70`** (6,131 EGP) | 24.5 EGP | 204,750m / 506 GB | 1,000 / 30 GB | LiveKit Ship overages start |
-| **500** | **`$2.00`** (107 EGP) | **0.2 EGP** | **`$278.30`** (14,875 EGP) | 29.8 EGP | 409,500m / 1,013 GB | 2,000 / 60 GB | Still inside Resend Free |
-| **1,000** | **`$27.90`** (1,491 EGP) | **1.5 EGP** | **`$625.51`** (33,433 EGP) | 33.4 EGP | 819,000m / 2,026 GB | 4,000 / 120 GB | +Resend Pro (`$20`) |
-| **2,500** | **`$31.32`** (1,674 EGP) | **0.7 EGP** | **`$1,607.83`** (85,939 EGP) | 34.4 EGP | 2.05M m / 5,065 GB | 10,000 / 300 GB | Pure linear LiveKit scaling |
-| **5,000** | **`$40.14`** (2,145 EGP) | **0.4 EGP** | **`$3,248.17`** (173,615 EGP) | 34.7 EGP | 4.10M m / 10,129 GB | 20,000 / 600 GB | Consider LiveKit Scale / self-host |
+| **10** | **`$0.00`** (0 EGP) | **0.0 EGP** | **`$0.00`** (0 EGP) | 0.0 EGP | 3,150m / 19 GB | 2 GB (free) | LiveKit Build (free) still enough |
+| **50** | **`$1.25`** (67 EGP) | **1.3 EGP** | **`$51.25`** (2,739 EGP) | 54.8 EGP | 15,750m / 93 GB | 9 GB (free) | Domain (`$1.25`) + LiveKit Ship (`$50`) |
+| **100** | **`$1.28`** (68 EGP) | **0.7 EGP** | **`$56.28`** (3,008 EGP) | 30.1 EGP | 31,500m / 187 GB | 18 GB (free) | +Workers Paid (`$5`), R2 >10 GB |
+| **250** | **`$1.55`** (83 EGP) | **0.3 EGP** | **`$82.58`** (4,414 EGP) | 17.7 EGP | 78,750m / 467 GB | 45 GB (free) | LiveKit GB overage starts |
+| **500** | **`$2.00`** (107 EGP) | **0.2 EGP** | **`$142.81`** (7,633 EGP) | 15.3 EGP | 157,500m / 934 GB | 90 GB (free) | LiveKit minute overage starts |
+| **1,000** | **`$27.90`** (1,491 EGP) | **1.5 EGP** | **`$354.52`** (18,949 EGP) | 18.9 EGP | 315,000m / 1,868 GB | 180 GB (free) | +Resend Pro (`$20`) |
+| **2,500** | **`$31.32`** (1,674 EGP) | **0.7 EGP** | **`$930.37`** (49,728 EGP) | 19.9 EGP | 787,500m / 4,669 GB | 450 GB (free) | Board voice still inside the free 1,000 GB |
+| **5,000** | **`$40.14`** (2,145 EGP) | **0.4 EGP** | **`$1,893.25`** (101,194 EGP) | 20.2 EGP | 1.57M m / 9,338 GB | 900 GB (free) | Consider LiveKit Scale / self-host |
 
-> **Scale Insight:** At **5,000 students**, running Empirica in **External + R2 + Silent Board** mode costs only **2,145 EGP/month total** (`0.40 EGP/student`), whereas running full **Native LiveKit** costs **173,615 EGP/month** (`34.7 EGP/student` — fully covered by teacher room subscriptions priced at `49–75 EGP/student`).
+> **Scale Insight:** Board voice no longer adds LiveKit minutes, so Native mode costs about **half** what it did (5,000 students: ~`$1,893/mo` vs `$3,248/mo` before). Board voice for 5,000 students (~900 GB/month) still fits inside Cloudflare's free 1,000 GB.
 
 ---
 
 ## 6. Complete Teacher Room Pricing Tables
 
-### 6.1 Empirica Native Mode (LiveKit Video + Board Voice + R2 HLS) — *Live in `_room-plans.js`*
+Prices come from `functions/api/_room-plans.js` (this section is generated from it). Rule since 2026-12-14:
+**price = max(worst-case cost + 15%, floor, monthly ≥ 3-month per-month price + 10%)**, rounded up to 5 EGP.
+- *Worst-case cost* = 100% of the tier's maximum students in every allowed live and board session for the full 60 minutes, at paid rates (LiveKit for live video; Cloudflare Realtime egress for board voice/camera, ignoring its 1,000 GB free tier).
+- *Floor* = 60% of the pre-2026-12-14 price (`PRICE_FLOORS_EGP`), so cheap tiers still cover fixed costs (domain, Workers Paid, LiveKit base, support).
+- *Monthly premium*: a 1-month plan always costs at least 10% more per month than the 3-month plan, so longer plans always save money.
+- Margin columns: profit as a share of price at 100% worst-case attendance, and at a realistic 65% (live and board usage × 0.65).
 
-| Tier | Cycle | Quotas (Courses / Lessons / R2 / Live / Board) | Worst-Case Cost (USD) | Worst-Case Cost (EGP) | **Price (EGP)** | Price / Student / Mo | Margin (100% / 65% Attend.) |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| **Free Trial** (1–10) | 7 Days | 1 / 5 / 2 GB / 2 live (45m) / 5 board | $0.00 | 0 | **0 EGP** | 0 EGP | Acquisition |
-| **`s15` (1–15)** | 1 Month (720p) | 4 / 30 / 15 GB / 8 live / 16 board | $18.31 | 979 | **1,130 EGP** | 75 EGP | 13.4% / **43%** |
-| | 3 Months (1080p) | 8 / 80 / 35 GB / 14 live / 32 board | $42.69 | 2,282 | **2,625 EGP** | 58 EGP | 13.1% / **42%** |
-| | 1 Year IGCSE (8m, 1080p) | 15 / 200 / 80 GB / 34 live / 76 board | $108.72 | 5,811 | **6,685 EGP** | 56 EGP | 13.1% / **41%** |
-| **`s60` (16–60)** | 1 Month (720p) | 6 / 40 / 35 GB / 8 live / 16 board | $69.21 | 3,699 | **4,255 EGP** | 71 EGP | 13.1% / **43%** |
-| | 3 Months (1080p) | 12 / 100 / 80 GB / 14 live / 32 board | $159.74 | 8,538 | **9,820 EGP** | 55 EGP | 13.1% / **43%** |
-| | 1 Year IGCSE (8m, 1080p) | 20 / 260 / 180 GB / 34 live / 76 board | $397.38 | 21,240 | **24,430 EGP** | 51 EGP | 13.1% / **42%** |
-| **`s200` (61–200)** | 1 Month (720p) | 8 / 50 / 70 GB / 8 live / 16 board | $226.86 | 12,126 | **13,945 EGP** | 70 EGP | 13.0% / **43%** |
-| | 3 Months (1080p) | 16 / 140 / 160 GB / 14 live / 32 board | $520.64 | 27,828 | **32,005 EGP** | 53 EGP | 13.1% / **43%** |
-| | 1 Year IGCSE (8m, 1080p) | 28 / 350 / 360 GB / 34 live / 76 board | $1,278.39 | 68,330 | **78,580 EGP** | 49 EGP | 13.0% / **42%** |
-| **`s500` (201–500)** | 1 Month (720p) | 12 / 80 / 140 GB / 8 live / 16 board | $564.56 | 30,176 | **34,705 EGP** | 69 EGP | 13.0% / **43%** |
-| | 3 Months (1080p) | 24 / 200 / 320 GB / 14 live / 32 board | $1,293.33 | 69,128 | **79,500 EGP** | 53 EGP | 13.0% / **43%** |
-| | 1 Year IGCSE (8m, 1080p) | 40 / 500 / 700 GB / 34 live / 76 board | $3,160.35 | 168,921 | **194,260 EGP** | 49 EGP | 13.0% / **42%** |
+### 6.1 Empirica Native Mode (LiveKit Video + Cloudflare Realtime Board Voice + R2 HLS)
 
-### 6.2 External Conference Mode (Zoom/Meet + Board WITH LiveKit Audio) — *Live in `_room-plans.js`*
+| Tier | Cycle | Quotas (Courses / Lessons / R2 / Live / Board) | Worst-Case Cost (USD) | Worst-Case Cost (EGP) | **Price (EGP)** | Price / Student / Mo | Margin (100% / 65% Attend.) | Was |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Free Trial** (1–10) | 7 Days | 1 / 5 / 2 GB / 2 live (45m) / 5 board | $0.00 | 0 | **0 EGP** | 0 EGP | Acquisition | 0 |
+| **`s15` (1–15)** | 1 Month (720p) | 4 / 30 / 15 GB / 8 live / 16 board | $10.34 | 553 | **810 EGP** | 54 EGP | 31.8% / **53.9%** | 1,130 |
+|  | 3 Months (1080p) | 8 / 80 / 35 GB / 14 live / 32 board | $35.80 | 1,914 | **2,205 EGP** | 49 EGP | 13.2% / **41.0%** | 2,625 |
+|  | 1 Year IGCSE (8m, 1080p) | 15 / 200 / 80 GB / 34 live / 76 board | $92.36 | 4,937 | **5,680 EGP** | 47 EGP | 13.1% / **39.0%** | 6,685 |
+| **`s60` (16–60)** | 1 Month (720p) | 6 / 40 / 35 GB / 8 live / 16 board | $38.75 | 2,071 | **3,030 EGP** | 51 EGP | 31.6% / **54.7%** | 4,255 |
+|  | 3 Months (1080p) | 12 / 100 / 80 GB / 14 live / 32 board | $134.30 | 7,178 | **8,260 EGP** | 46 EGP | 13.1% / **42.2%** | 9,820 |
+|  | 1 Year IGCSE (8m, 1080p) | 20 / 260 / 180 GB / 34 live / 76 board | $336.95 | 18,010 | **20,715 EGP** | 43 EGP | 13.1% / **41.0%** | 24,430 |
+| **`s200` (61–200)** | 1 Month (720p) | 8 / 50 / 70 GB / 8 live / 16 board | $126.40 | 6,756 | **9,865 EGP** | 49 EGP | 31.5% / **55.0%** | 13,945 |
+|  | 3 Months (1080p) | 16 / 140 / 160 GB / 14 live / 32 board | $437.47 | 23,383 | **26,895 EGP** | 45 EGP | 13.1% / **42.7%** | 32,005 |
+|  | 1 Year IGCSE (8m, 1080p) | 28 / 350 / 360 GB / 34 live / 76 board | $1,080.87 | 57,773 | **66,440 EGP** | 42 EGP | 13.0% / **42.0%** | 78,580 |
+| **`s500` (201–500)** | 1 Month (720p) | 12 / 80 / 140 GB / 8 live / 16 board | $314.11 | 16,789 | **24,490 EGP** | 49 EGP | 31.4% / **55.0%** | 34,705 |
+|  | 3 Months (1080p) | 24 / 200 / 320 GB / 14 live / 32 board | $1,086.47 | 58,072 | **66,785 EGP** | 45 EGP | 13.0% / **42.8%** | 79,500 |
+|  | 1 Year IGCSE (8m, 1080p) | 40 / 500 / 700 GB / 34 live / 76 board | $2,669.06 | 142,661 | **164,065 EGP** | 41 EGP | 13.0% / **42.3%** | 194,260 |
 
-| Tier | 1 Month (EGP) | 3 Months (EGP) | 1 Year IGCSE (EGP) | Monthly Worst-Case Cost | Cost Breakdown (Monthly) |
-| --- | --- | --- | --- | --- | --- |
-| **`s15` (1–15)** | **560 EGP** | **1,295 EGP** | **3,450 EGP** | `$9.09` (486 EGP) | Board LiveKit `$8.33` + R2 `$0.39` + Ops `$0.37` |
-| **`s60` (16–60)** | **2,035 EGP** | **4,570 EGP** | **11,675 EGP** | `$33.05` (1,767 EGP) | Board LiveKit `$31.66` + R2 `$0.95` + Ops `$0.44` |
-| **`s200` (61–200)** | **6,575 EGP** | **14,565 EGP** | **36,225 EGP** | `$106.90` (5,714 EGP) | Board LiveKit `$104.24` + R2 `$2.01` + Ops `$0.65` |
-| **`s500` (201–500)** | **16,295 EGP** | **35,935 EGP** | **88,460 EGP** | `$265.02` (14,165 EGP) | Board LiveKit `$259.77` + R2 `$4.15` + Ops `$1.10` |
+### 6.2 External Conference Mode (Zoom/Meet for video + Empirica Board with Cloudflare Realtime voice)
 
-### 6.3 Recommended Addition: "LMS + Silent Board" Mode (Zoom/Meet Audio + DO-Only Board)
+| Tier | 1 Month (EGP) | 3 Months (EGP) | 1 Year IGCSE (EGP) | Monthly Worst-Case Cost | Cost Breakdown (Monthly) | Was (1M / 3M / 1Y) |
+| --- | --- | --- | --- | --- | --- | --- |
+| **`s15` (1–15)** | **340 EGP** | **870 EGP** | **2,445 EGP** | `$1.12` (60 EGP) | Board Realtime + DO `$0.36` + R2 `$0.39` + Ops `$0.37` | 560 / 1,295 / 3,450 |
+| **`s60` (16–60)** | **1,225 EGP** | **3,005 EGP** | **7,965 EGP** | `$2.59` (138 EGP) | Board Realtime + DO `$1.20` + R2 `$0.95` + Ops `$0.44` | 2,035 / 4,570 / 11,675 |
+| **`s200` (61–200)** | **3,945 EGP** | **9,450 EGP** | **24,080 EGP** | `$6.44` (344 EGP) | Board Realtime + DO `$3.78` + R2 `$2.01` + Ops `$0.65` | 6,575 / 14,565 / 36,225 |
+| **`s500` (201–500)** | **9,780 EGP** | **23,220 EGP** | **58,260 EGP** | `$14.57` (779 EGP) | Board Realtime + DO `$9.32` + R2 `$4.15` + Ops `$1.10` | 16,295 / 35,935 / 88,460 |
 
-When a teacher uses Zoom or Google Meet, they already have audio running there. Disabling LiveKit audio on the board cuts cost by **92%–98%**:
+External monthly prices sit on the floor: without LiveKit video their worst-case cost is only a few dollars, so cost + 15% alone would be 70–900 EGP. External 3-month and 1-year plans include the board camera, whose worst case (teacher 720p camera to every student, every session) is what sets their price.
 
-| Tier | Actual Monthly Infra Cost | Suggested Monthly Price | Suggested 3-Mo Price | Suggested 1-Yr IGCSE Price | **Gross Margin** |
-| --- | --- | --- | --- | --- | --- |
-| **`s15` (1–15)** | `$0.84` (**45 EGP**) | **350 EGP** | **900 EGP** | **2,200 EGP** | **87%** |
-| **`s60` (16–60)** | `$1.49` (**80 EGP**) | **950 EGP** | **2,400 EGP** | **5,800 EGP** | **92%** |
-| **`s200` (61–200)** | `$2.82` (**151 EGP**) | **2,500 EGP** | **6,500 EGP** | **15,500 EGP** | **94%** |
-| **`s500` (201–500)** | `$5.55` (**297 EGP**) | **5,000 EGP** | **13,000 EGP** | **31,000 EGP** | **94%** |
+### 6.3 "Silent Board" mode is no longer needed
+
+The old recommendation to turn board audio off for Zoom/Meet teachers existed because LiveKit board audio was 92–98% of External-mode cost. On Cloudflare Realtime, board **voice** costs about `$0.0011` per student-hour beyond the free 1,000 GB, so leaving it on costs almost nothing. Only the board **camera** uses meaningful bandwidth.
 
 ---
 
 ## 7. Break-Even Analysis & The Fixed-Cost Cliff
 
-Moving from Free Tier (`$0`) to Production Native Live (**LiveKit Ship `$50` + Workers Paid `$5` + Domain `$1.25` = `$56.25/mo` ≈ `3,007 EGP/mo`**) creates a one-time fixed-cost step. Because LiveKit Ship includes **150,000 mins + 250 GB/mo**, your profit climbs sharply once you cross 3 small teachers:
+Board voice no longer uses LiveKit, so the only reason to pay for **LiveKit Ship (`$50`)** is live *video* classes. Production fixed cost: **LiveKit Ship `$50` + Workers Paid `$5` + Domain `$1.25` = `$56.25/mo` ≈ `3,007 EGP/mo`**. Ship includes 150,000 participant-minutes + 250 GB; board voice rides on Cloudflare's free 1,000 GB.
 
-| Paying `s15` Empirica Teachers (1,130 EGP/mo) | Monthly Revenue | Total Infra Cost | Net Profit | Net Margin |
+Worst case per `s15` Empirica teacher (1 Month plan, 100% attendance): 7,680 LiveKit minutes + 44.8 GB live video, 5.8 GB board voice (Cloudflare, free tier), plus R2 + ops `$0.79`.
+
+| Paying `s15` Empirica Teachers (810 EGP/mo) | Monthly Revenue | Total Infra Cost | Net Profit | Net Margin |
 | --- | --- | --- | --- | --- |
-| 1 Teacher | 1,130 EGP | 3,034 EGP | **-1,904 EGP** | -168.5% |
-| 2 Teachers | 2,260 EGP | 3,074 EGP | **-814 EGP** | -36.0% |
-| **3 Teachers (Break-Even)** | **3,390 EGP** | **3,115 EGP** | **+275 EGP** | **+8.1%** |
-| 5 Teachers *(fits inside Ship bundle!)* | 5,650 EGP | 3,196 EGP | **+2,454 EGP** | **+43.4%** |
-| 6 Teachers | 6,780 EGP | 3,541 EGP | **+3,239 EGP** | **+47.8%** |
-| 10 Teachers | 11,300 EGP | 7,124 EGP | **+4,176 EGP** | **+37.0%** |
+| 1 Teacher | 810 EGP | 3,049 EGP | **-2,239 EGP** | -276.4% |
+| 2 Teachers | 1,620 EGP | 3,091 EGP | **-1,471 EGP** | -90.8% |
+| 3 Teachers | 2,430 EGP | 3,133 EGP | **-703 EGP** | -28.9% |
+| **4 Teachers (Break-Even)** | 3,240 EGP | 3,176 EGP | **+64 EGP** | 2.0% |
+| 5 Teachers | 4,050 EGP | 3,218 EGP | **+832 EGP** | 20.5% |
+| 6 Teachers | 4,860 EGP | 3,382 EGP | **+1,478 EGP** | 30.4% |
+| 8 Teachers | 6,480 EGP | 4,041 EGP | **+2,439 EGP** | 37.6% |
+| 10 Teachers | 8,100 EGP | 4,701 EGP | **+3,399 EGP** | 42.0% |
 
-> **Shortcut to Break-Even:** Just **1 single `s60` Empirica teacher (`4,255 EGP/mo`)** puts you into profit on Day 1 (`+1,248 EGP` net above your entire `$56` fixed floor).
+> **One `s60` Empirica teacher alone** (`3,030 EGP/mo`, worst case inside the Ship bundle): -52 EGP/month, roughly break-even by itself.
+> **Without live video classes** (board + LMS only, no LiveKit Ship), the fixed floor is just `$6.25/mo` (~334 EGP): one `s15` teacher already nets +434 EGP/month.
 
 ### Sample 10-Teacher Mixed Portfolio (~450 Enrolled Students)
-Mix: `4× s15 Empirica` + `3× s60 Empirica` + `2× s60 External` + `1× s200 Empirica` (**Revenue: `35,300 EGP/mo`**)
+Mix: `4× s15 Empirica` + `3× s60 Empirica` + `2× s60 External` + `1× s200 Empirica`, all on 1 Month plans (**Revenue: `24,645 EGP/mo`**)
 
-| Attendance Scenario | Total Monthly Cost (incl. Ship, Overages, R2, Workers, Resend Pro, Domain) | Net Monthly Profit | Annualized Net Profit | Net Margin |
+| Attendance Scenario | Total Monthly Cost (incl. Ship, Overages, Realtime, R2, Workers, Resend Pro, Domain) | Net Monthly Profit | Annualized Net Profit | Net Margin |
 | --- | --- | --- | --- | --- |
-| **100% Worst-Case** | 28,835 EGP (`$539.48`) | **+6,465 EGP** | +77,580 EGP/yr | **18.3%** |
-| **65% Realistic IGCSE** | 18,356 EGP (`$343.43`) | **+16,944 EGP** | **+203,328 EGP/yr** | **48.0%** |
+| **100% Worst-Case** | 13,320 EGP (`$249.20`) | **+11,325 EGP** | +135,902 EGP/yr | **46.0%** |
+| **65% Realistic IGCSE** | 8,630 EGP (`$161.46`) | **+16,015 EGP** | +192,181 EGP/yr | **65.0%** |
 
 ---
 
@@ -301,8 +328,8 @@ Grounded study companion answering from each teacher's own lessons & homework (s
 1. **FX Safety Buffer:** Cloud bills are in **USD**; subscriptions are in **EGP**. Audit `USD_TO_EGP` in `functions/api/_room-plans.js` and `platform_billing_config` every 30 days. If USD/EGP moves `> 5%`, update the rate immediately (or set a `+5%` buffer, e.g. `56.00`).
 2. **Protect LiveKit Free Pool:** While on LiveKit Build (`5,000 mins/mo`), default Free Trial teachers to **External Mode (Zoom/Meet)** or cap concurrent Native LiveKit trials to **≤ 4 teachers/month**.
 3. **Upgrade Triggers (Never Pay Early):**
-   - **Buy Custom Domain (`~$12/yr`):** Immediately before public student signups (unlocks Resend delivery to all inboxes).
+   - **Buy Custom Domain (`~$12/yr`):** Unlocks Resend delivery to all inboxes. Until then signup works **without** the email code (it switches on automatically once `EMAIL_FROM` is a verified domain), and forgotten passwords are reset by the admin (Admin Center → Reset password).
    - **Upgrade Workers Paid (`$5/mo`):** At `> 80,000` API requests/day or `> 100` active students.
-   - **Upgrade LiveKit Ship (`$50/mo`):** On your **1st paid `s60` Empirica teacher** or **3rd paid `s15` Empirica teacher**.
+   - **Upgrade LiveKit Ship (`$50/mo`):** Only for live *video* classes (board voice is on Cloudflare Realtime): on your **1st paid `s60` Empirica teacher** or **4th paid `s15` Empirica teacher** (see §7).
    - **Upgrade Resend Pro (`$20/mo`):** At `> 2,500` emails/month (`~650–750` active students).
 4. **Admin Cashflow Auditing (`/app/admin/money`):** Record every cloud invoice (`LiveKit`, `Cloudflare`, `Resend`, `Domain`) as an `expense` in the append-only ledger so real-time net profit is always visible alongside confirmed `plan_payment` revenue.

@@ -193,3 +193,41 @@ test('External Conference drops LiveKit video costs, removes live session cap, a
     assert.ok(cm.external[tierKey].plans.yearly.savings.savedEgp > 0)
   }
 })
+
+test('board voice is costed on Cloudflare Realtime egress, with no LiveKit minutes', async () => {
+  const { computeWorstCaseInfraCostUsd, INFRA_UNIT_RATES } = await import('./_room-plans.js')
+  const voice = computeWorstCaseInfraCostUsd({
+    maxStudents: 5, months: 1, storageGb: 0, maxOnlineSessions: 0, maxBoardSessions: 1,
+    maxVideoQuality: '720p', allowBoardCamera: false, maxSessionMinutes: 60, conferenceMode: 'external',
+  })
+  assert.equal(voice.estimatedBoardVoiceMins, 0)
+  // 5 students × 0.0225 GB + one speaker 0.0225 GB = 0.135 GB per class-hour
+  assert.ok(Math.abs(voice.estimatedBoardVoiceGb - 0.135) <= 0.006)
+  const cam = computeWorstCaseInfraCostUsd({
+    maxStudents: 5, months: 1, storageGb: 0, maxOnlineSessions: 0, maxBoardSessions: 1,
+    maxVideoQuality: '1080p', allowBoardCamera: true, maxSessionMinutes: 60, conferenceMode: 'external',
+  })
+  // 5 × (0.0225 + 0.42) + 0.16 = 2.3725 GB
+  assert.equal(cam.estimatedBoardVoiceGb, 2.37)
+  assert.equal(INFRA_UNIT_RATES.realtimePerGbEgressUsd, 0.05)
+  assert.equal(FREE_POOL_LIMITS.cloudflareRealtime.freeEgressGbPerMonth, 1000)
+})
+
+test('prices never fall below the 2026-12-14 floors, and monthly costs more per month than 3 months', async () => {
+  const { PRICE_FLOORS_EGP, MONTHLY_PREMIUM } = await import('./_room-plans.js')
+  for (const mode of CONFERENCE_MODES) {
+    for (const tier of STUDENT_TIER_ORDER) {
+      const m = calculatePlanQuote('monthly', tier, mode)
+      const q = calculatePlanQuote('quarterly', tier, mode)
+      const y = calculatePlanQuote('yearly', tier, mode)
+      for (const p of [m, q, y]) {
+        assert.ok(p.priceEgp >= PRICE_FLOORS_EGP[mode][p.key][tier], `${mode}/${tier}/${p.key} respects floor`)
+        assert.ok(p.priceEgp >= p.baseCostUsd * USD_TO_EGP * (1 + PROFIT_MARGIN), `${mode}/${tier}/${p.key} >= cost + 15%`)
+        assert.ok(p.profitMarginPct >= 15)
+      }
+      assert.ok(m.priceEgp >= (q.priceEgp / 3) * (1 + MONTHLY_PREMIUM) - 5, `${mode}/${tier} monthly premium`)
+      assert.ok(q.priceEgp < m.priceEgp * 3, `${mode}/${tier} 3 months saves vs 3 × monthly`)
+      assert.ok(y.priceEgp < m.priceEgp * 8, `${mode}/${tier} year saves vs 8 × monthly`)
+    }
+  }
+})

@@ -121,6 +121,17 @@ interface TelemetryResponse {
       actualBillUsd: number
       paidRateEquivalentUsd: number
     }
+    /** Missing on servers deployed before board voice moved to Cloudflare. */
+    cloudflareRealtime?: {
+      label: string
+      note: string
+      usedGb: number
+      freeGb: number
+      pct: number
+      withinFreeLimit: boolean
+      actualBillUsd: number
+      paidRateEquivalentUsd: number
+    }
     cloudflareDo: {
       label: string
       estimatedRequests: number
@@ -458,6 +469,21 @@ const RoomCashflowPanel = memo(function RoomCashflowPanel({
             }
             tone={freeVsPaid.r2.withinFreeLimit ? 'good' : 'warn'}
           />
+          {freeVsPaid.cloudflareRealtime && (
+            <PoolMeter
+              icon={<Database size={13} className="text-sky-500" />}
+              title={freeVsPaid.cloudflareRealtime.label}
+              subtitle={freeVsPaid.cloudflareRealtime.note}
+              pct={freeVsPaid.cloudflareRealtime.pct}
+              footerLeft={`${freeVsPaid.cloudflareRealtime.usedGb} / ${freeVsPaid.cloudflareRealtime.freeGb.toLocaleString()} GB egress`}
+              footerRight={
+                freeVsPaid.cloudflareRealtime.withinFreeLimit
+                  ? `$0 bill ($${freeVsPaid.cloudflareRealtime.paidRateEquivalentUsd} paid eq.)`
+                  : `$${freeVsPaid.cloudflareRealtime.actualBillUsd} bill`
+              }
+              tone={freeVsPaid.cloudflareRealtime.withinFreeLimit ? 'good' : 'warn'}
+            />
+          )}
           <PoolMeter
             icon={<Database size={13} className="text-violet-500" />}
             title={freeVsPaid.cloudflareDo.label}

@@ -5664,7 +5664,10 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       quality?: string
       note?: string
     }>(request)
-    const kind = body.kind === 'downscale_live' ? 'downscale_live' : 'board_ping'
+    // board_rt_ping: board voice on Cloudflare Realtime (egress-billed);
+    // board_ping: board voice on the LiveKit fallback.
+    const kind =
+      body.kind === 'downscale_live' ? 'downscale_live' : body.kind === 'board_rt_ping' ? 'board_rt_ping' : 'board_ping'
     if (body.sessionId) {
       await env.DB.prepare(
         'UPDATE teacher_sessions SET host_last_seen_at = ?1, host_left_at = NULL WHERE id = ?2 AND teacher_id = ?3 AND ended_at IS NULL',
@@ -8337,7 +8340,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         const { results: pingRows } = await env.DB.prepare(
           `SELECT id, kind, duration_sec, created_at
            FROM room_usage_logs
-           WHERE teacher_id = ?1 AND kind IN ('live_ping', 'board_ping')
+           WHERE teacher_id = ?1 AND kind IN ('live_ping', 'board_ping', 'board_rt_ping')
            ORDER BY created_at DESC LIMIT 200`,
         )
           .bind(room.id)
@@ -8364,7 +8367,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           }
         }
         for (const b of bursts) {
-          const isBoard = b.kind === 'board_ping'
+          const isBoard = b.kind === 'board_ping' || b.kind === 'board_rt_ping'
           const mins = Math.max(1, Math.round(b.sec / 60))
           items.push({
             id: `usage-${b.id}`,

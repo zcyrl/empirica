@@ -16,12 +16,19 @@ export const USD_TO_EGP = 53.45
 /** Target minimum profit margin applied on top of worst-case Paid-Rate infra cost. */
 export const PROFIT_MARGIN = 0.15
 
+/** Monthly is priced at least this much above the 3-month plan's per-month price. */
+export const MONTHLY_PREMIUM = 0.1
+
 /**
  * Verified published Cloud Provider Unit Rates (USD):
  * - Cloudflare R2 Standard: $0.015 / GB-month ($0.15 per 10 GB), $0 egress,
  *   plus Class A ($4.50 / 1M PUT/LIST) and Class B ($0.36 / 1M GET).
  * - LiveKit Cloud (Ship tier $50/mo base incl. 150k participant-mins + 250 GB;
  *   overages billed at $0.12 / GB WebRTC downstream + $0.0005 / participant-min).
+ *   Live video classes only.
+ * - Cloudflare Realtime SFU (board voice/camera since 2026-12-14): egress only,
+ *   $0.05 / GB; first 1,000 GB/month free account-wide (shared with TURN), which
+ *   worst-case pricing ignores.
  * - Cloudflare Durable Objects + Workers Paid ($5/mo base, DO hibernation skips
  *   idle duration; requests $0.15 / 1M, active duration $12.50 / 1M GB-s).
  */
@@ -29,6 +36,14 @@ export const INFRA_UNIT_RATES = {
   livekitPerMinUsd: 0.0005,
   livekitPerGbDownUsd: 0.12,
   livekitShipBaseMonthlyUsd: 50,
+  realtimePerGbEgressUsd: 0.05,
+  /** Board audio per student-hour at the client caps (Opus ≤ 32 kbps + RTP/UDP overhead). */
+  boardVoiceGbPerStudentHour: 0.0225,
+  /** Teacher camera per student-hour (≤ 720p / 900 kbps + overhead). */
+  boardCameraGbPerStudentHour: 0.42,
+  /** One unmuted student to the teacher, per class-hour: voice / voice + 360p camera. */
+  boardSpeakerVoiceGbPerHour: 0.0225,
+  boardSpeakerCameraGbPerHour: 0.16,
   r2StoragePerGbMonthUsd: 0.015,
   r2Per10GbMonthUsd: 0.15,
   r2ClassBPerMillionUsd: 0.36,
@@ -71,6 +86,12 @@ export const FREE_POOL_LIMITS = {
     freeClassBPerMonth: 10_000_000,
     freeClassAPerMonth: 1_000_000,
     note: 'First 10 GB/month + 10M reads + 1M writes are $0 every month.',
+  },
+  cloudflareRealtime: {
+    label: 'Cloudflare Realtime (Board Voice/Camera)',
+    freeEgressGbPerMonth: 1_000,
+    perGbUsd: 0.05,
+    note: 'First 1,000 GB/month of egress are $0 (SFU + TURN share it); then $0.05/GB. Ingress is free.',
   },
   cloudflareDo: {
     label: 'Cloudflare Workers + DO',
@@ -176,20 +197,22 @@ export function computeWorstCaseInfraCostUsd({
         ).toFixed(2),
       )
 
-  const boardVoiceMbps = allowBoardCamera ? 0.095 : 0.045
-  const gbPerHourBoardVoice = (boardVoiceMbps * 3600) / (8 * 1024)
-  const boardVoiceDownGb = maxBoardSessions * maxStudents * gbPerHourBoardVoice * sessionHours
-  const boardVoicePartMins = maxBoardSessions * (maxStudents + 1) * maxSessionMinutes
+  // Board voice/camera on Cloudflare Realtime: egress GB only, no minutes.
+  // Worst case: every student receives the teacher's voice (and camera when the
+  // plan allows it) for every full session, plus one student speaking.
+  const perStudentGb =
+    INFRA_UNIT_RATES.boardVoiceGbPerStudentHour + (allowBoardCamera ? INFRA_UNIT_RATES.boardCameraGbPerStudentHour : 0)
+  const speakerGb = allowBoardCamera
+    ? INFRA_UNIT_RATES.boardSpeakerCameraGbPerHour
+    : INFRA_UNIT_RATES.boardSpeakerVoiceGbPerHour
+  const boardVoiceDownGb = maxBoardSessions * sessionHours * (maxStudents * perStudentGb + speakerGb)
+  const boardVoicePartMins = 0
   const boardDoPerSession =
     ((2_000 + maxStudents * 30) * INFRA_UNIT_RATES.doRequestPerMillionUsd) / 1e6 +
     ((200 + maxStudents * 2) * INFRA_UNIT_RATES.doDurationPerMillionGbSUsd) / 1e6 +
     INFRA_UNIT_RATES.doSqliteAndStorageBasePerBoardUsd
   const cloudflareBoard = Number(
-    (
-      boardVoiceDownGb * INFRA_UNIT_RATES.livekitPerGbDownUsd +
-      boardVoicePartMins * INFRA_UNIT_RATES.livekitPerMinUsd +
-      maxBoardSessions * boardDoPerSession
-    ).toFixed(2),
+    (boardVoiceDownGb * INFRA_UNIT_RATES.realtimePerGbEgressUsd + maxBoardSessions * boardDoPerSession).toFixed(2),
   )
 
   const r2StorageAndOps = Number(
@@ -221,6 +244,25 @@ export function computeWorstCaseInfraCostUsd({
 /** Round UP to nearest 5 EGP so margin never drops below 15.0% due to rounding. */
 function ceilToFiveEgp(amount) {
   return Math.ceil(amount / 5) * 5
+}
+
+/**
+ * Minimum price per plan (EGP), frozen on 2026-12-14 at 60% of the prices
+ * before board voice moved to Cloudflare Realtime. Cost + 15% can drop below
+ * this on cheap tiers; the floor keeps fixed costs (domain, Workers Paid,
+ * LiveKit base, support) covered. Price = max(cost + 15%, floor).
+ */
+export const PRICE_FLOORS_EGP = {
+  empirica: {
+    monthly: { s15: 680, s60: 2555, s200: 8370, s500: 20825 },
+    quarterly: { s15: 1575, s60: 5895, s200: 19205, s500: 47700 },
+    yearly: { s15: 4015, s60: 14660, s200: 47150, s500: 116560 },
+  },
+  external: {
+    monthly: { s15: 340, s60: 1225, s200: 3945, s500: 9780 },
+    quarterly: { s15: 780, s60: 2745, s200: 8740, s500: 21565 },
+    yearly: { s15: 2070, s60: 7005, s200: 21735, s500: 53080 },
+  },
 }
 
 export const PLAN_ORDER = ['free', 'monthly', 'quarterly', 'yearly']
@@ -329,7 +371,7 @@ const FREE_PLAN_BASE = {
     'Hard-capped at 720p HD (uploads & live streams auto-scaled)',
     '1 course with up to 5 recorded lessons (2 GB Cloudflare R2)',
     '2 online live classes (45m cap) via LiveKit classroom',
-    '5 interactive writing board sessions via Cloudflare DO (voice)',
+    '5 interactive writing board sessions (Cloudflare Realtime voice)',
   ],
 }
 
@@ -349,7 +391,7 @@ export function calculatePlanQuote(planKey, studentTierKey = 's15', conferenceMo
           '7-day trial — unused days roll over when you subscribe',
           'Unlimited live classes inside Empirica via Zoom / Google Meet',
           'Recorded uploads validated & capped at 720p HD (5 lessons / 2 GB R2)',
-          '5 interactive writing board sessions via Cloudflare DO (voice)',
+          '5 interactive writing board sessions (Cloudflare Realtime voice)',
         ]
       : [...FREE_PLAN_BASE.perks]
     return {
@@ -383,7 +425,15 @@ export function calculatePlanQuote(planKey, studentTierKey = 's15', conferenceMo
 
   const baseCostUsd = infra.totalUsd
   const baseCostEgp = Math.round(baseCostUsd * USD_TO_EGP)
-  const priceEgp = ceilToFiveEgp(baseCostUsd * USD_TO_EGP * (1 + PROFIT_MARGIN))
+  const costPlusEgp = ceilToFiveEgp(baseCostUsd * USD_TO_EGP * (1 + PROFIT_MARGIN))
+  const floorEgp = PRICE_FLOORS_EGP[normMode]?.[spec.key]?.[normTier] ?? 0
+  // Longer plans must always save money: monthly costs at least 10% more per
+  // month than the 3-month plan (which includes the board camera).
+  const termFloorEgp =
+    planKey === 'monthly'
+      ? ceilToFiveEgp((calculatePlanQuote('quarterly', normTier, normMode).priceEgp / 3) * (1 + MONTHLY_PREMIUM))
+      : 0
+  const priceEgp = Math.max(costPlusEgp, floorEgp, termFloorEgp)
 
   const studentBullet = `Up to ${tierInfo.maxStudents} students (${tierInfo.shortLabel} range)`
   let perks
@@ -394,7 +444,7 @@ export function calculatePlanQuote(planKey, studentTierKey = 's15', conferenceMo
         '30-day access + remaining Free Trial days added on top',
         'Unlimited live video sessions inside Empirica (Google Meet / Zoom)',
         `Up to ${quotas.maxCourses} courses & ${quotas.maxLessons} recorded lessons (${quotas.maxStorageGb} GB R2, 720p cap)`,
-        `${quotas.maxBoardSessions} interactive board sessions (Cloudflare DO voice, 15m idle auto-stop)`,
+        `${quotas.maxBoardSessions} interactive board sessions (Cloudflare Realtime voice, 15m idle auto-stop)`,
         'Renewable anytime with remaining paid days preserved',
       ]
     } else if (planKey === 'quarterly') {
@@ -403,7 +453,7 @@ export function calculatePlanQuote(planKey, studentTierKey = 's15', conferenceMo
         'Covers Oct/Nov session (Jul 1 – Oct 1) · 90-day term + trial days added',
         'Unlimited live video sessions inside Empirica (Google Meet / Zoom)',
         `Up to ${quotas.maxCourses} courses & ${quotas.maxLessons} recorded lessons (${quotas.maxStorageGb} GB R2, 1080p HD)`,
-        `${quotas.maxBoardSessions} board sessions via Cloudflare DO (with camera)`,
+        `${quotas.maxBoardSessions} board sessions with voice + camera (Cloudflare Realtime)`,
         'Priority AES-128 HLS video protection',
       ]
     } else {
@@ -412,7 +462,7 @@ export function calculatePlanQuote(planKey, studentTierKey = 's15', conferenceMo
         'Covers the full IGCSE session (Nov start → June 30 end)',
         'Unlimited live video sessions inside Empirica (Google Meet / Zoom)',
         `Up to ${quotas.maxCourses} courses & ${quotas.maxLessons} recorded lessons (${quotas.maxStorageGb} GB R2, 1080p HD)`,
-        `${quotas.maxBoardSessions} board sessions via Cloudflare DO (with camera)`,
+        `${quotas.maxBoardSessions} board sessions with voice + camera (Cloudflare Realtime)`,
         'Remaining Free Trial days roll over past session end',
       ]
     }
@@ -480,7 +530,11 @@ export function calculatePlanQuote(planKey, studentTierKey = 's15', conferenceMo
     },
     baseCostUsd,
     baseCostEgp,
-    profitMarginPct: Math.round(PROFIT_MARGIN * 100),
+    // Real markup over worst-case cost (above 15% when the price floor applies).
+    profitMarginPct:
+      baseCostUsd > 0
+        ? Math.max(Math.round(PROFIT_MARGIN * 100), Math.round((priceEgp / (baseCostUsd * USD_TO_EGP) - 1) * 100))
+        : Math.round(PROFIT_MARGIN * 100),
     priceEgp,
     tagline: isExternal
       ? planKey === 'monthly'

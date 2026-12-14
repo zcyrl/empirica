@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased — 2026-12-14
+
+### Signup without the email code (until a domain is verified)
+
+- The 6-digit signup code is now **automatic**: it is required only once email can actually be delivered, meaning a Resend token plus an `EMAIL_FROM` on a verified domain, not the `onboarding@resend.dev` sandbox. `EMAIL_VERIFICATION=1` or `0` forces it either way. Signup still needs Turnstile and the per-IP limits.
+- The sign-up screen asks `/api/auth/signup-config` and hides the code step, "Forgot password?" and "Email me a sign-in link" while email cannot be delivered. If the server ever asks for a code, the code step comes back automatically.
+- Admin Center → **Reset password** creates a one-time temporary password for a user (not for admins), signs them out everywhere, and is recorded in the audit log. This is how forgotten passwords are recovered until email works.
+
+### Room plan prices re-set for Cloudflare board voice
+
+- `_room-plans.js` now costs board voice and camera on Cloudflare Realtime egress ($0.05/GB, no minutes) instead of LiveKit.
+- Price = max(worst-case cost + 15%, floor at 60% of the previous price, monthly ≥ 3-month per-month price + 10%).
+- Every plan is cheaper than before. Examples: s15 Empirica 1,130 → 810 (1 month), 2,625 → 2,205 (3 months), 6,685 → 5,680 (1 year). s15 External 560 → 340 (1 month).
+- `profitMarginPct` now reports the real markup.
+- Admin Cashflow shows a **Cloudflare Realtime** free-pool meter (1,000 GB) and meters board usage at Realtime rates. The board client logs `board_rt_ping`.
+- `docs/PRICING_AND_OPERATIONS.md` §3, §5, §6 and §7 are regenerated from the code.
+
+### pdf.js 6.5.438
+
+- Upgraded `pdfjs-dist` 5.7.284 → 6.5.438, fixing GHSA-hq66-cqwq-w95j (arbitrary JS from a malicious PDF). `npm audit` reports 0 vulnerabilities.
+- Imports now free the document through its loading task. Password-protected and corrupt PDFs get clear messages.
+
+### Board voice and camera move to Cloudflare Realtime SFU
+
+- Board sessions now carry voice and camera over **Cloudflare Realtime SFU** instead of LiveKit. Billing is egress-only ($0.05/GB, first 1,000 GB/month free), so typical classes are free. Live video classes stay on LiveKit.
+- The board's Durable Object is the media authority. It checks admission, mute state and session ownership, and it holds the Realtime secret. The browser never names a track. Students receive only the teacher. The teacher receives only students who are admitted, unmuted and online.
+- Muting, removing or declining a student force-closes their tracks on the SFU immediately (measured 0.3–0.7 s). This does not depend on the student's browser. End and Delete close every track for everyone.
+- Cloudflare TURN credentials are issued server-side for restrictive networks, with a STUN fallback. Bandwidth caps protect the free tier: Opus mono ≤ 32 kbps, teacher camera ≤ 720p/900 kbps, student camera ≤ 360p/300 kbps.
+- `BOARD_MEDIA_PROVIDER` (`cloudflare` | `livekit`) switches provider instantly. If the chosen provider is not configured, the other one is used. With neither configured, the board works and voice is hidden.
+- New secrets on the `empirica-board` worker: `CF_REALTIME_APP_ID`, `CF_REALTIME_APP_TOKEN`, `CF_TURN_KEY_ID` and `CF_TURN_KEY_API_TOKEN` (`npm run board:secrets`). No D1 migration.
+- Tests cover access rules, mute races, end, reloads, expired SFU sessions and provider fallback (`npm test`, 66 tests). An end-to-end run against the real SFU with headless Chromium passed every check, including TURN-relay-only connections.
+- Docs: `docs/board-sessions.md` (voice and video, secrets, manual checklist) and `docs/PRICING_AND_OPERATIONS.md` §2.3 (egress model and free hours for 1–5 students).
+
 ## Unreleased — 2026-11-13
 
 ### InstaPay course payments, installments and reminders
