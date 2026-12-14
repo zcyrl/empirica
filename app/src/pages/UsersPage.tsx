@@ -186,6 +186,25 @@ export default function UsersPage() {
     }
   }
 
+  const [tempPw, setTempPw] = useState<{ email: string; password: string } | null>(null)
+  const resetPassword = async (email: string) => {
+    if (!window.confirm(`Reset the password for ${email}? They will be signed out and must use the temporary password you give them.`))
+      return
+    setBusy(true)
+    try {
+      const res = await api<{ email: string; tempPassword: string }>(
+        '/api/admin/users/' + encodeURIComponent(email) + '/action',
+        { method: 'POST', body: JSON.stringify({ action: 'reset_password' }) },
+      )
+      setTempPw({ email: res.email, password: res.tempPassword })
+      push(`Temporary password created for ${res.email}. Give it to them privately.`, 'ok')
+    } catch (e) {
+      push(e instanceof Error ? e.message : 'Failed to reset password', 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const revokeSession = async (email: string) => {
     setBusy(true)
     try {
@@ -369,6 +388,41 @@ export default function UsersPage() {
 
   return (
     <div className="max-w-5xl space-y-6">
+      {tempPw && (
+        <div
+          role="alert"
+          className="font-ui rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-[13px]"
+        >
+          <p className="font-semibold">Temporary password for {tempPw.email}</p>
+          <p className="mt-1 text-muted">
+            Shown once. Give it to them privately; they can change it from their profile after signing in.
+          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <code className="rounded-lg border border-border bg-bg px-3 py-1.5 text-[15px] font-bold tracking-wider select-all">
+              {tempPw.password}
+            </code>
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(tempPw.password).then(
+                  () => push('Copied.', 'ok'),
+                  () => push('Copy failed — select the text and copy it.', 'err'),
+                )
+              }}
+              className="rounded-lg border border-border px-3 py-1.5 text-[12px] font-semibold hover:border-accent hover:text-accent cursor-pointer"
+            >
+              Copy
+            </button>
+            <button
+              type="button"
+              onClick={() => setTempPw(null)}
+              className="rounded-lg px-3 py-1.5 text-[12px] font-semibold text-muted hover:text-text cursor-pointer"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
       {/* Page Header */}
       <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
@@ -581,6 +635,17 @@ export default function UsersPage() {
                       <option value="teacher">Teacher</option>
                       <option value="therapist">Therapist</option>
                     </select>
+                    {!u.isAdmin && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => resetPassword(u.email)}
+                        title="Create a one-time temporary password (use while password-reset emails are off)"
+                        className="font-ui rounded-lg border border-border px-3 py-1.5 text-[12px] font-semibold text-muted transition-colors hover:border-accent hover:text-accent disabled:opacity-50 cursor-pointer"
+                      >
+                        Reset password
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={busy}

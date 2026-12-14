@@ -69,6 +69,9 @@ export interface Env {
   /* Optional PBKDF2 work factor override (50000–600000). Raise only after
      load-testing the Workers CPU budget. */
   PASSWORD_ITERATIONS?: string
+  /* Signup email code: "1" on, "0" off, unset = automatic (on once EMAIL_FROM
+     is a verified domain, not the Resend sandbox). */
+  EMAIL_VERIFICATION?: string
   /* LiveKit (set with `wrangler secret put LIVEKIT_API_KEY`, etc.) */
   LIVEKIT_URL?: string
   LIVEKIT_API_KEY?: string
@@ -479,6 +482,27 @@ async function readJson<T = Record<string, unknown>>(
 
 const getResendToken = (env: Env) =>
   (env.RESEND_API_TOKEN || (env as any).RESEND_API_KEY || (env as any).RESEND_KEY || '').trim()
+
+/**
+ * Can we email any address? Needs a Resend token and a verified sender domain.
+ * Resend's sandbox sender (onboarding@resend.dev) only reaches the account owner.
+ */
+const emailDeliverable = (env: Env) => {
+  const from = env.EMAIL_FROM?.trim() || ''
+  return !!getResendToken(env) && !!from && !/onboarding@resend\.dev/i.test(from)
+}
+
+/**
+ * Does signup need the 6-digit email code? EMAIL_VERIFICATION="1" forces it on,
+ * "0" forces it off; otherwise it turns on by itself once email is deliverable
+ * (a real domain verified in Resend and set as EMAIL_FROM).
+ */
+const emailVerificationRequired = (env: Env) => {
+  const v = (env.EMAIL_VERIFICATION || '').trim().toLowerCase()
+  if (v === '1' || v === 'on' || v === 'true') return true
+  if (v === '0' || v === 'off' || v === 'false') return false
+  return emailDeliverable(env)
+}
 
 /**
  * Payment notification email. Skipped gracefully until both a Resend token and
@@ -1273,6 +1297,8 @@ async function handleSendVerificationCode(
   },
 ): Promise<Response> {
   if (isLockdown(env)) return lockdownResponse()
+  if (!emailVerificationRequired(env))
+    return json({ error: 'No email code is needed right now — just create your account.', code: 'verification_off' }, 409)
   const ip = clientIp(request)
   if (
     !(await checkRate(env, `verify:ip:${ip}`, 10, 60 * 60 * 1000)) ||
@@ -1445,10 +1471,12 @@ async function handleSignup(
   if (password.length > 200) return json({ error: 'Password must be 200 characters or fewer.' }, 400)
   if (confirmPassword && confirmPassword !== password) return json({ error: 'Passwords do not match.' }, 400)
 
-  // Email ownership proof: the 6-digit code must have been verified first.
+  // Email ownership proof: the 6-digit code must have been verified first —
+  // only while email can actually be delivered (see emailVerificationRequired).
+  const needsCode = emailVerificationRequired(env)
   const verificationToken = typeof body.verificationToken === 'string' ? body.verificationToken.trim() : ''
-  if (!verificationToken) {
-    return json({ error: 'Please verify your email with the 6-digit code first.' }, 400)
+  if (needsCode && !verificationToken) {
+    return json({ error: 'Please verify your email with the 6-digit code first.', code: 'verification_required' }, 400)
   }
 
   // CAPTCHA before any account lookup / write. Consume the verified email
@@ -1466,11 +1494,13 @@ async function handleSignup(
 
   // Still prove email ownership before the existence check, so this response
   // cannot be used as an account-existence oracle.
-  try {
-    await consumeVerificationToken(env, email, verificationToken)
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : 'Email verification required.'
-    return json({ error: msg }, 403)
+  if (needsCode) {
+    try {
+      await consumeVerificationToken(env, email, verificationToken)
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'Email verification required.'
+      return json({ error: msg, code: 'verification_required' }, 403)
+    }
   }
 
   const exists = await env.DB.prepare('SELECT id FROM users WHERE email = ?1').bind(email).first()
@@ -3474,6 +3504,9 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
 
   /* ---------- public / auth ---------- */
   if (path === '/api/auth/signup' && method === 'POST') return handleSignup(request, env, background)
+  // Public: what the sign-up / sign-in screen should offer. No personal data.
+  if (path === '/api/auth/signup-config' && method === 'GET')
+    return json({ emailVerification: emailVerificationRequired(env), emailDelivery: emailDeliverable(env) })
   if (path === '/api/auth/send-code' && method === 'POST') return handleSendVerificationCode(request, env, background)
   if (path === '/api/auth/verify-code' && method === 'POST') return handleVerifyCode(request, env)
   if (path === '/api/auth/login' && method === 'POST') return handleLogin(request, env)
@@ -3805,6 +3838,31 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         await env.DB.prepare('UPDATE users SET active_session = NULL WHERE id = ?1').bind(target.id).run()
         await auditAdmin(env, user.id, 'user.revoke_session', target.id)
         return json({ ok: true, action: 'revoke_session', email: target.email })
+      }
+
+      // Until email works (no verified domain) this is how a forgotten password
+      // is recovered: the admin gets a one-time temporary password to pass on.
+      if (body.action === 'reset_password') {
+        if (target.is_admin === 1)
+          return json({ error: 'Admins change their own password from their profile.' }, 403)
+        if (!(await checkRate(env, `admin-reset:${user.id}`, 20, 60 * 60 * 1000)))
+          return json({ error: 'Too many password resets. Try again later.' }, 429)
+        const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'
+        const bytes = crypto.getRandomValues(new Uint8Array(12))
+        const tempPassword = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('')
+        const { stored, salt } = await hashPasswordV2(tempPassword, passwordIterations(env))
+        await env.DB.batch([
+          env.DB.prepare('UPDATE users SET password_hash = ?1, salt = ?2, active_session = NULL WHERE id = ?3').bind(
+            stored,
+            salt,
+            target.id,
+          ),
+          env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(target.id),
+          env.DB.prepare('DELETE FROM password_resets WHERE user_id = ?1').bind(target.id),
+          env.DB.prepare('DELETE FROM magic_links WHERE user_id = ?1').bind(target.id),
+        ])
+        await auditAdmin(env, user.id, 'user.reset_password', target.id)
+        return json({ ok: true, action: 'reset_password', email: target.email, tempPassword })
       }
 
       if (body.action === 'ban') {

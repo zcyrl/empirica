@@ -42,6 +42,26 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
   const [magicLinkSent, setMagicLinkSent] = useState(false)
   const [forgotSent, setForgotSent] = useState(false)
 
+  // What the server offers. The email code is only needed once email can be
+  // delivered (a verified sending domain); until then signup is one step.
+  // Defaults: no code step, email links shown — corrected by the server below.
+  const [verifyRequired, setVerifyRequired] = useState(false)
+  const [emailDelivery, setEmailDelivery] = useState(true)
+  useEffect(() => {
+    let alive = true
+    fetch('/api/auth/signup-config', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg: { emailVerification?: boolean; emailDelivery?: boolean } | null) => {
+        if (!alive || !cfg) return
+        setVerifyRequired(cfg.emailVerification === true)
+        setEmailDelivery(cfg.emailDelivery !== false)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [])
+
   // Email verification (signup only): 6-digit code proves ownership.
   const [code, setCode] = useState('')
   const [codeSent, setCodeSent] = useState(false)
@@ -241,7 +261,7 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
       return
     }
 
-    if (mode === 'signup' && (!emailVerified || !verificationToken)) {
+    if (mode === 'signup' && verifyRequired && (!emailVerified || !verificationToken)) {
       setError('Please verify your email with the 6-digit code first.')
       return
     }
@@ -249,11 +269,6 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
     setBusy(true)
     try {
       if (mode === 'signup') {
-        if (!emailVerified || !verificationToken) {
-          setError('Please verify your email with the 6-digit code first.')
-          setBusy(false)
-          return
-        }
         const msg = await signup(
           email.trim(),
           password,
@@ -263,7 +278,7 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
           emailFeatures,
           confirmPassword,
           turnstileToken,
-          verificationToken,
+          verifyRequired ? verificationToken : undefined,
         )
         push(msg || 'If this email is new, your account has been created. Please log in.')
         // Anti-enumeration: signup no longer auto-logs in. Go to login.
@@ -283,6 +298,9 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
       const msg = err instanceof Error ? err.message : 'Authentication failed.'
       setError(msg)
       push(msg, 'err')
+      // The server now wants the email code (e.g. a domain was just set up):
+      // show the code step instead of leaving the person stuck.
+      if (mode === 'signup' && /6-digit code|verify your email|email verification/i.test(msg)) setVerifyRequired(true)
       if (mode === 'signup') {
         setTurnstileToken('')
         setTurnstileKey((key) => key + 1)
@@ -422,7 +440,7 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
         {/* Email Input (hidden in reset mode) */}
         {mode !== 'reset' && (
           <div>
-            <div className={cn(mode === 'signup' && 'flex gap-2')}>
+            <div className={cn(mode === 'signup' && verifyRequired && 'flex gap-2')}>
               <input
                 type="email"
                 required
@@ -432,7 +450,7 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
                 placeholder="you@example.com"
                 className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
               />
-              {mode === 'signup' && (
+              {mode === 'signup' && verifyRequired && (
                 <button
                   type="button"
                   onClick={handleSendCode}
@@ -448,7 +466,7 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
 
             {/* 6-digit verification step (signup only) — always visible so
                 there is a place to enter the code, even before first send */}
-            {mode === 'signup' && !emailVerified && (
+            {mode === 'signup' && verifyRequired && !emailVerified && (
               <div className="mt-2 rounded-2xl border border-accent/30 bg-accent/5 p-3">
                 <p className="text-[12px] text-muted leading-snug">
                   {codeSent ? (
@@ -484,7 +502,7 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
                 </div>
               </div>
             )}
-            {mode === 'signup' && emailVerified && (
+            {mode === 'signup' && verifyRequired && emailVerified && (
               <div className="mt-2 flex items-center gap-2 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-[12.5px] text-emerald-400">
                 <ShieldCheck size={15} />
                 <span className="font-medium">Email verified — this address belongs to you.</span>
@@ -547,8 +565,8 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
           </div>
         )}
 
-        {/* Forgot password link in login mode */}
-        {mode === 'login' && (
+        {/* Forgot password link in login mode (needs email delivery) */}
+        {mode === 'login' && emailDelivery && (
           <div className="flex justify-end pt-0.5">
             <button
               type="button"
@@ -558,6 +576,11 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
               Forgot password?
             </button>
           </div>
+        )}
+        {mode === 'login' && !emailDelivery && (
+          <p className="pt-0.5 text-right text-[11.5px] text-muted">
+            Forgot your password? Contact Empirica support to reset it.
+          </p>
         )}
 
         {/* Terms notice in login mode */}
@@ -637,19 +660,23 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
         {(mode === 'login' || mode === 'signup') && (
           <>
             <div className="space-y-1.5 pt-2 text-center text-[13px]">
-              <div>
-                <button
-                  type="button"
-                  onClick={handleMagicLink}
-                  className="text-muted hover:text-text transition-colors cursor-pointer"
-                >
-                  Email me a sign-in link instead
-                </button>
-              </div>
+              {emailDelivery && (
+                <>
+                  <div>
+                    <button
+                      type="button"
+                      onClick={handleMagicLink}
+                      className="text-muted hover:text-text transition-colors cursor-pointer"
+                    >
+                      Email me a sign-in link instead
+                    </button>
+                  </div>
 
-              <p className="text-[11.5px] text-muted/70">
-                Can&apos;t find the email? Check your spam or junk folder.
-              </p>
+                  <p className="text-[11.5px] text-muted/70">
+                    Can&apos;t find the email? Check your spam or junk folder.
+                  </p>
+                </>
+              )}
 
               <div className="text-muted pt-1">
                 {mode === 'signup' ? (
