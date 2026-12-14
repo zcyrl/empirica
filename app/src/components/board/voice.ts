@@ -14,6 +14,7 @@
  */
 import type { LocalVideoTrack, RemoteTrack, RemoteVideoTrack, Room } from 'livekit-client'
 import type { BoardMediaClient } from './media'
+import { reportDiag } from '../../lib/diag'
 
 type LK = typeof import('livekit-client')
 let lkPromise: Promise<LK> | null = null
@@ -100,6 +101,7 @@ export class BoardVoice implements BoardMediaClient {
         : err?.name === 'NotFoundError'
           ? `No ${kind} was found on this device.`
           : err?.message || 'Voice failed.'
+    reportDiag({ area: 'board', board: this.boardId, kind: `livekit.${this.role}.${kind}`, message: this.error, detail: err?.name })
     this.changed()
   }
 

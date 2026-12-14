@@ -46,7 +46,7 @@
   <div class="legal-intro">
     <p class="legal-eyebrow">Legal · Empirica</p>
     <h1>Privacy Policy</h1>
-    <p class="legal-meta">Effective 31 October 2026 · Last updated 14 November 2026</p>
+    <p class="legal-meta">Effective 31 October 2026 · Last updated 14 December 2026</p>
     <p class="legal-summary">
       This policy explains what personal data Empirica collects, why we collect it, who we share
       it with, and the choices and rights you have — with extra care for payment proofs, therapy
@@ -146,6 +146,8 @@
       <ul>
         <li>IP address, browser and device type, operating system, language and general region;</li>
         <li>login times, session identifiers, security events and error logs;</li>
+        <li>technical session logs for live classes and board sessions: connection steps, timings, error codes and the shortened internal ID of the account involved. They never contain audio, video, what is written on the board, or your messages;</li>
+        <li>diagnostic reports from your browser when the microphone, camera, connection or page fails (the error message, browser type and the page you were on), so we can fix the problem;</li>
         <li>cookies and local-storage values described in section 4.</li>
       </ul>
     </section>
@@ -280,7 +282,8 @@
       <p>We share personal data only where needed, and only with appropriate safeguards:</p>
       <ul>
         <li><strong>Hosting and infrastructure.</strong> Cloudflare provides hosting, the database, file storage and security for Empirica.</li>
-        <li><strong>Live classes.</strong> LiveKit processes the live audio/video connection and short-lived access tokens. Teachers receive the connection details needed to run a class.</li>
+        <li><strong>Live classes.</strong> LiveKit processes the live audio/video connection and short-lived access tokens for live video classes. Teachers receive the connection details needed to run a class.</li>
+        <li><strong>Board voice and camera.</strong> On the live writing board, voice and camera are relayed through Cloudflare Realtime (and, on restrictive networks, Cloudflare’s TURN relay). Media passes through Cloudflare’s network in encrypted form only to reach the other participant. It is not recorded or stored. Cloudflare receives no names, emails or account IDs for this, only anonymous connection identifiers.</li>
         <li><strong>Email.</strong> Resend delivers sign-in links, password resets, receipts, payment notifications and reminders, and announcements.</li>
         <li><strong>Therapy meetings.</strong> Google Calendar and Google Meet create and host private therapy video links when this feature is enabled.</li>
         <li><strong>Teachers and therapists.</strong> Your teacher can see your name, student ID, submissions, progress and live-class attendance for courses you are enrolled in. For a paid course, your teacher also sees the amount, installment, transaction code, due dates, the InstaPay screenshot you upload and the sender phone number you provide, so they can match and confirm the payment. Your therapist can see your booking and the information you share in session. Teachers do not see therapy information.</li>
@@ -338,6 +341,14 @@
         <li>We keep limited technical and attendance records for security, safeguarding and service operation.</li>
         <li>Recording or sharing a live class by a user is prohibited under our <a href="/terms/#no-sharing">Terms</a>.</li>
       </ul>
+      <h3>Live writing board</h3>
+      <ul>
+        <li>Students are admitted from a waiting room. Nothing on the board, including voice, reaches a student before the teacher admits them.</li>
+        <li>Students hear and see only the teacher. They never hear or see other students and never see a participant list.</li>
+        <li>Students are muted by default. Only a student the teacher unmutes can use their microphone or camera, and only the teacher hears and sees them. When the teacher mutes a student, their audio and video are cut on our servers immediately, whatever their device does.</li>
+        <li>Your camera is never switched on for you. You turn it on yourself, and your browser asks for permission first.</li>
+        <li>Board voice and video are not recorded. The writing on the board is saved so the class can continue later, until the teacher deletes the session.</li>
+      </ul>
     </section>
 
     <section id="children">
@@ -359,6 +370,7 @@
       <ul>
         <li><strong>Account and learning data:</strong> while your account is active, then for a short period while backups expire after deletion.</li>
         <li><strong>Security logs and live-class access records:</strong> for a limited period needed to investigate abuse, sharing or security incidents.</li>
+        <li><strong>Technical session logs and browser diagnostic reports:</strong> up to <strong>30 days</strong>, to investigate faults in live classes and board sessions, then deleted automatically. IP addresses and location details are removed before these logs are kept.</li>
         <li><strong>Bans:</strong> a ban record may be retained for up to 90 days after it is lifted or reviewed, so that we can prevent repeat abuse.</li>
         <li><strong>Live-class join requests:</strong> expire automatically, normally within about 15 minutes.</li>
         <li><strong>Payment and tax records:</strong> kept for <strong>5 years</strong> for accounting, tax and legal reasons. This includes course payment plans, installment amounts, transaction codes, confirmations, rejections and the teacher’s name. If you delete your account, these financial records are kept with your name as recorded at the time; they are not used to sign you in or contact you.</li>
@@ -381,6 +393,7 @@
         <li>Session tokens are stored hashed at rest, and student accounts are limited to one active session at a time to reduce account sharing.</li>
         <li>Private therapy meeting links and teacher InstaPay payment links are encrypted at rest.</li>
         <li>Access to production systems is restricted and reviewed, and administrative actions are logged where appropriate.</li>
+        <li>If you forget your password and email reset is not available, an administrator can issue a one-time temporary password after confirming your identity. This signs you out on every device, is recorded in our admin log, and you should change it after signing in.</li>
         <li>We apply security headers and keep dependencies updated.</li>
       </ul>
       <p>

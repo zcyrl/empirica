@@ -189,6 +189,8 @@ export class BoardRoom extends DurableObject<Env> {
   /** Voice and camera (Cloudflare Realtime SFU); inert without its secrets. */
   private media: BoardMedia
   private nudgeQueued = { teacher: false, students: false }
+  /** Board (teacher_sessions) id, learnt from the `x-board-id` header. */
+  private boardId: string | null = null
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -216,6 +218,7 @@ export class BoardRoom extends DurableObject<Env> {
         this.tabOrder = list.map((t) => t.id)
       } else if (row.k === 'active') this.active = row.v
       else if (row.k === 'ended') this.ended = row.v === '1'
+      else if (row.k === 'boardId') this.boardId = row.v
     }
     const top = this.sql.exec<{ s: number | null }>(`SELECT MAX(seq) AS s FROM strokes`).one()
     this.seq = top.s ?? 0
@@ -238,6 +241,14 @@ export class BoardRoom extends DurableObject<Env> {
     for (const q of MEDIA_SCHEMA) this.sql.exec(q)
   }
 
+  /**
+   * One structured line per notable event, for the operator's session recorder
+   * (`wrangler tail`) and Workers Logs. User ids are shortened; no content.
+   */
+  private log(ev: string, data: Record<string, unknown> = {}) {
+    console.log(JSON.stringify({ ev, board: this.boardId, ...data, at: Date.now() }))
+  }
+
   /** Coalesce "re-sync your media" hints into one message per target per tick. */
   private nudge(target: 'teacher' | 'students') {
     if (this.nudgeQueued[target]) return
@@ -249,8 +260,12 @@ export class BoardRoom extends DurableObject<Env> {
   }
 
   /** Run media clean-up in the background without ever throwing into a handler. */
-  private mediaTask(p: Promise<unknown>) {
-    const safe = p.catch((e) => console.error('board media clean-up failed', e instanceof Error ? e.message : 'unknown'))
+  private mediaTask(p: Promise<unknown>, label = 'media.cleanup') {
+    const started = Date.now()
+    const safe = p.then(
+      () => this.log(label, { ms: Date.now() - started }),
+      (e) => this.log(`${label}.failed`, { ms: Date.now() - started, error: e instanceof Error ? e.message : 'unknown' }),
+    )
     this.ctx.waitUntil(safe)
     return safe
   }
@@ -261,6 +276,11 @@ export class BoardRoom extends DurableObject<Env> {
     const url = new URL(request.url)
     const role = request.headers.get('x-board-role') as Role | null
     const uid = request.headers.get('x-board-user') || ''
+    const bid = request.headers.get('x-board-id')
+    if (bid && /^\d{1,12}$/.test(bid) && bid !== this.boardId) {
+      this.boardId = bid
+      this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('boardId', ?)`, bid)
+    }
 
     if (url.pathname === '/ws') {
       if (request.headers.get('Upgrade') !== 'websocket') return new Response('Expected websocket', { status: 426 })
@@ -303,6 +323,7 @@ export class BoardRoom extends DurableObject<Env> {
         this.sendRoster()
       }
       this.sendPresence()
+      this.log('ws.open', { role, user: uid.slice(0, 8), admitted: role === 'teacher' || this.person(uid)?.status === 'approved' })
       return new Response(null, { status: 101, webSocket: client })
     }
 
@@ -323,11 +344,23 @@ export class BoardRoom extends DurableObject<Env> {
           return Response.json({ error: 'Invalid request.' }, { status: 400 })
         }
       }
+      const started = Date.now()
       const result = await this.media.handle(
         mediaMatch[1],
         { uid, role: role as 'teacher' | 'viewer', allowCamera: request.headers.get('x-board-allow-camera') === '1' },
         body,
       )
+      if (mediaMatch[1] !== 'config')
+        this.log(`media.${mediaMatch[1]}`, {
+          role,
+          user: uid.slice(0, 8),
+          purpose: typeof body.purpose === 'string' ? body.purpose : undefined,
+          status: result.ok ? (result.status ?? 200) : result.status,
+          code: result.ok ? undefined : result.code,
+          tracks: result.ok && Array.isArray(result.body.tracks) ? result.body.tracks.length : undefined,
+          pending: result.ok && typeof result.body.pending === 'number' && result.body.pending ? result.body.pending : undefined,
+          ms: Date.now() - started,
+        })
       return result.ok
         ? Response.json(result.body, { status: result.status ?? 200 })
         : Response.json({ error: result.error, code: result.code }, { status: result.status })
@@ -379,14 +412,16 @@ export class BoardRoom extends DurableObject<Env> {
 
     if (url.pathname === '/end' && request.method === 'POST') {
       const reason = url.searchParams.get('reason') || 'manual'
+      this.log('room.end', { reason })
       await this.endRoom(reason)
       return Response.json({ ok: true, endedReason: reason })
     }
 
     if (url.pathname === '/wipe' && request.method === 'POST') {
+      this.log('room.wipe')
       this.setEnded(true)
       // Stop every voice/camera track before the records that name them go.
-      await this.mediaTask(this.media.endAll())
+      await this.mediaTask(this.media.endAll(), 'media.end_all')
       void this.ctx.storage.deleteAlarm()
       for (const ws of this.ctx.getWebSockets()) {
         try {
@@ -430,6 +465,7 @@ export class BoardRoom extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(leftAt + HOST_ABSENT_AUTO_END_MS)
       return
     }
+    this.log('room.end', { reason: 'host_absent' })
     await this.endRoom('host_absent')
   }
 
@@ -470,6 +506,7 @@ export class BoardRoom extends DurableObject<Env> {
 
   private afterDisconnect(ws: WebSocket) {
     const att = this.att(ws)
+    if (att) this.log('ws.close', { role: att.role, user: att.uid.slice(0, 8) })
     if (att?.role === 'teacher') {
       const stillThere = this.ctx
         .getWebSockets('teacher')
@@ -514,6 +551,7 @@ export class BoardRoom extends DurableObject<Env> {
     const all = m.all === true
     const target = typeof m.u === 'string' && UID_RE.test(m.u) ? m.u : null
     if (!all && !target) return
+    this.log(`people.${String(m.t)}`, { target: all ? 'all' : target!.slice(0, 8), muted: m.t === 'mute' ? m.m !== false : undefined })
     const now = Date.now()
     switch (m.t) {
       case 'admit': {
@@ -565,7 +603,7 @@ export class BoardRoom extends DurableObject<Env> {
           target,
         )
         // No media of any kind for someone who is not (or no longer) admitted.
-        void this.mediaTask(this.media.revokeAll(target))
+        void this.mediaTask(this.media.revokeAll(target), 'media.revoke_all')
         for (const ws of this.socketsOf(target)) {
           try {
             ws.send(JSON.stringify({ t: 'me', s: status, m: true, h: 0 }))
@@ -596,7 +634,7 @@ export class BoardRoom extends DurableObject<Env> {
           )
         // Muting cuts the student's published tracks on the SFU right away,
         // before (and regardless of) what their browser does.
-        if (muted) for (const u of affected) void this.mediaTask(this.media.revokeStudent(u))
+        if (muted) for (const u of affected) void this.mediaTask(this.media.revokeStudent(u), 'media.revoke')
         if (all) for (const p of this.people()) this.sendMeTo(p.uid)
         else this.sendMeTo(target!)
         break
@@ -902,7 +940,7 @@ export class BoardRoom extends DurableObject<Env> {
     }
     this.sendRoster()
     // Every voice/camera track for everyone stops with the session.
-    return this.mediaTask(this.media.endAll())
+    return this.mediaTask(this.media.endAll(), 'media.end_all')
   }
 
   private sendInit(ws: WebSocket, role: Role) {

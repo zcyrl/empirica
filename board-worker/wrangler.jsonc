@@ -11,5 +11,8 @@
   "durable_objects": {
     "bindings": [{ "name": "BOARD", "class_name": "BoardRoom" }]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BoardRoom"] }]
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BoardRoom"] }],
+  // Keep the structured board logs (ws, people, media.*) for a few days in
+  // Workers Logs, even when the local session recorder is not running.
+  "observability": { "enabled": true, "head_sampling_rate": 1 }
 }

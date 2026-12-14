@@ -1,0 +1,68 @@
+name: Test and deploy
+
+# Every push to main is tested, then deployed to Cloudflare:
+# the board worker, the scheduled jobs worker, then the Pages site.
+# Nothing deploys if a test, type check or build fails.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install app dependencies
+        run: npm ci --prefix app
+      - name: Unit tests
+        run: npm test
+      - name: Type check (app)
+        run: app/node_modules/.bin/tsc --noEmit -p app
+      - name: Type check (API and board worker)
+        run: npm run typecheck:api
+      - name: Build
+        run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+          retention-days: 3
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Deploy board worker
+        run: npx --yes wrangler@4 deploy -c board-worker/wrangler.jsonc
+      - name: Deploy jobs worker
+        run: npx --yes wrangler@4 deploy -c jobs-worker/wrangler.jsonc
+      - name: Deploy Pages
+        run: npx --yes wrangler@4 pages deploy dist --project-name empirica --branch main --commit-hash "$GITHUB_SHA" --commit-message "$(git log -1 --format=%s)"

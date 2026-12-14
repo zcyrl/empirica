@@ -111,9 +111,20 @@ async function cloudflareMediaReady(env: Env, id: number): Promise<boolean> {
   }
 }
 
+/**
+ * The session's Durable Object. Every call carries `x-board-id` so the object
+ * can tag its logs with the board it serves (it cannot read its own name).
+ */
 export const boardStub = (env: Env, sessionId: number) => {
   const ns = env.BOARD!
-  return ns.get(ns.idFromName(`board-${sessionId}`))
+  const stub = ns.get(ns.idFromName(`board-${sessionId}`))
+  return {
+    fetch(input: string, init: RequestInit = {}): Promise<Response> {
+      const headers = new Headers(init.headers)
+      headers.set('x-board-id', String(sessionId))
+      return stub.fetch(input, { ...init, headers })
+    },
+  }
 }
 
 const ASSET_HEADERS = {

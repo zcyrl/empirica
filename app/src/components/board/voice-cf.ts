@@ -17,6 +17,7 @@
  * camera ≤ 720p/24 fps/900 kbps, student camera ≤ 360p/20 fps/300 kbps.
  */
 import { mediaErrorMessage, type BoardMediaClient } from './media'
+import { reportDiag } from '../../lib/diag'
 
 type Purpose = 'mic' | 'cam' | 'recv'
 interface PulledTrack {
@@ -121,7 +122,20 @@ export class BoardRealtime implements BoardMediaClient {
   private fail(e: unknown, kind: 'microphone' | 'camera' = 'microphone') {
     if (this.stopped) return
     this.error = e instanceof MediaError ? e.message : mediaErrorMessage(e, kind)
+    this.diag(`${kind}.error`, this.error, e)
     this.changed()
+  }
+
+  /** Tell the operator's session log what went wrong in this browser. */
+  private diag(kind: string, message: string, e?: unknown) {
+    const err = e as { name?: string; code?: string; status?: number } | undefined
+    reportDiag({
+      area: 'board',
+      board: this.boardId,
+      kind: `${this.role}.${kind}`,
+      message,
+      detail: err ? `name=${err.name ?? ''} code=${err.code ?? ''} status=${err.status ?? ''}` : undefined,
+    })
   }
 
   getVideo(owner: string) {
@@ -250,6 +264,7 @@ export class BoardRealtime implements BoardMediaClient {
   private watchSend(link: SendLink) {
     link.pc.onconnectionstatechange = () => {
       if (link.pc.connectionState !== 'failed' || this.send[link.purpose] !== link) return
+      this.diag(`${link.purpose}.dropped`, 'Send connection failed')
       void this.closeSend(link.purpose, true).then(() => {
         this.error =
           link.purpose === 'mic'
@@ -380,7 +395,10 @@ export class BoardRealtime implements BoardMediaClient {
         pc.ontrack = () => this.attachAll(link)
         pc.onconnectionstatechange = () => {
           if (this.recv !== link) return
-          if (pc.connectionState === 'failed') this.rebuildRecv('failed')
+          if (pc.connectionState === 'failed') {
+            this.diag('recv.failed', 'Receive connection failed; rebuilding')
+            this.rebuildRecv('failed')
+          }
         }
         this.recv = link
         this.retryDelay = 1_000

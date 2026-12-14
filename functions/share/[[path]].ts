@@ -31,15 +31,15 @@ export const onRequestGet: PagesFunction<Env> = async (ctx) => {
   const origin = url.origin
 
   let targetPath = '/app/live-sessions'
-  let title = 'Empirica Live Classroom'
-  let description = 'Join your teacher live on Empirica — interactive video, whiteboard & recorded lessons.'
-  let imagePath = '/img/share-live.png'
-  let eyebrow = 'Live Classroom'
+  let title = 'Live class on Empirica'
+  let description = 'Open the link to join your teacher.'
+  let imagePath = '/img/og-live-v2.png'
+  let eyebrow = 'Live class'
 
   try {
     if (kind === 'board' && Number.isFinite(numId) && numId > 0) {
-      imagePath = '/img/share-board.png'
-      eyebrow = 'Interactive Board Session'
+      imagePath = '/img/og-board-v2.png'
+      eyebrow = 'Board class'
       targetPath = `/app/board/${numId}`
       const row = await ctx.env.DB.prepare(
         `SELECT ts.title, ts.starts_at, t.name AS teacher_name
@@ -50,15 +50,13 @@ export const onRequestGet: PagesFunction<Env> = async (ctx) => {
         .bind(numId)
         .first<{ title: string | null; starts_at: number | null; teacher_name: string | null }>()
         .catch(() => null)
-      const tName = row?.teacher_name ? `with ${row.teacher_name}` : 'on Empirica'
+      const who = row?.teacher_name ? ` with ${row.teacher_name}` : ''
       const when = fmtWhen(row?.starts_at)
-      title = row?.title ? `${row.title} — Board Session ${tName}` : `Live Board Session ${tName}`
-      description = when
-        ? `Scheduled for ${when} · Collaborative whiteboard & voice classroom on Empirica.`
-        : 'Join this real-time interactive whiteboard & voice session on Empirica.'
+      title = row?.title ? `${row.title} · board class${who}` : `Board class${who}`
+      description = when ? `${when} (Cairo time). Open the link to join.` : 'Open the link to join the board.'
     } else if (kind === 'external' && Number.isFinite(numId) && numId > 0) {
-      imagePath = '/img/share-live.png'
-      eyebrow = 'External Video Class'
+      imagePath = '/img/og-live-v2.png'
+      eyebrow = 'Live class'
       targetPath = `/app/live/external/${numId}`
       const row = await ctx.env.DB.prepare(
         `SELECT ts.title, ts.starts_at, ts.provider, t.name AS teacher_name
@@ -70,15 +68,15 @@ export const onRequestGet: PagesFunction<Env> = async (ctx) => {
         .first<{ title: string | null; starts_at: number | null; provider: string | null; teacher_name: string | null }>()
         .catch(() => null)
       const providerLabel = row?.provider === 'zoom' ? 'Zoom' : row?.provider === 'google_meet' ? 'Google Meet' : 'Empirica'
-      const tName = row?.teacher_name ? `with ${row.teacher_name}` : 'on Empirica'
+      const who = row?.teacher_name ? ` with ${row.teacher_name}` : ''
       const when = fmtWhen(row?.starts_at)
-      title = row?.title ? `${row.title} (${providerLabel}) — ${tName}` : `Live Class ${tName} via ${providerLabel}`
+      title = row?.title ? `${row.title} · live class${who}` : `Live class${who}`
       description = when
-        ? `Scheduled for ${when} · Join directly inside Empirica (${providerLabel}).`
-        : `Join this live ${providerLabel} class directly inside your Empirica portal.`
+        ? `${when} (Cairo time) on ${providerLabel}. Open the link to join.`
+        : `On ${providerLabel}. Open the link to join.`
     } else if (kind === 'live' && Number.isFinite(numId) && numId > 0) {
-      imagePath = '/img/share-live.png'
-      eyebrow = 'Live Video Class'
+      imagePath = '/img/og-live-v2.png'
+      eyebrow = 'Live class'
       targetPath = `/app/live/student/room_t${numId}`
       const teacherRow = await ctx.env.DB.prepare('SELECT name FROM teachers WHERE id = ?1 LIMIT 1')
         .bind(numId)
@@ -96,12 +94,10 @@ export const onRequestGet: PagesFunction<Env> = async (ctx) => {
       if (sessionRow && (sessionRow.provider === 'google_meet' || sessionRow.provider === 'zoom')) {
         targetPath = `/app/live/external/${sessionRow.id}`
       }
-      const tName = teacherRow?.name ? `with ${teacherRow.name}` : 'on Empirica'
+      const who = teacherRow?.name ? ` with ${teacherRow.name}` : ''
       const when = fmtWhen(sessionRow?.starts_at)
-      title = sessionRow?.title ? `${sessionRow.title} — Live Class ${tName}` : `Live Class ${tName} · Empirica`
-      description = when
-        ? `Starts ${when} · Join live video class & interactive study materials on Empirica.`
-        : `Join ${teacherRow?.name || 'your teacher'}'s live classroom directly on Empirica.`
+      title = sessionRow?.title ? `${sessionRow.title} · live class${who}` : `Live class${who}`
+      description = when ? `${when} (Cairo time). Open the link to join.` : 'Open the link to join your teacher.'
     }
   } catch {
     // Fallback cleanly to default branding metadata

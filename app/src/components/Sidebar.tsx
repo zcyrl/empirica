@@ -18,7 +18,6 @@ import {
   ClipboardPlus,
   HeartHandshake,
   Video,
-  Sun,
   MessageSquareHeart,
   Crown,
   Inbox,
@@ -26,7 +25,6 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Pin,
-  Check,
 } from 'lucide-react'
 import Logo from './Logo'
 import PlanIcon from './PlanIcon'
@@ -36,7 +34,7 @@ import { cn } from '../lib/cn'
 import { maskEmail } from '../lib/maskEmail'
 import { useAuthStore, isTeacher, isTherapist } from '../store/authStore'
 import { useHideEmail } from '../store/emailPrivacyStore'
-import { useThemeStore, THEME_OPTIONS } from '../store/themeStore'
+import { AppearanceMenu, ThemeCards } from './ThemePicker'
 import { useSidebarStore } from '../store/sidebarStore'
 
 const studentItems = [
@@ -86,8 +84,6 @@ export default function Sidebar() {
   const user = useAuthStore((s) => s.user)
   const logout = useAuthStore((s) => s.logout)
   const { hideEmail } = useHideEmail()
-  const resolvedTheme = useThemeStore((s) => s.resolvedTheme)
-  const setTheme = useThemeStore((s) => s.setTheme)
   const compact = useSidebarStore((s) => s.compact)
   const setCompact = useSidebarStore((s) => s.setCompact)
 
@@ -164,7 +160,9 @@ export default function Sidebar() {
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
       const target = e.target as Node
-      const insideTheme = themeMenuRef.current?.contains(target) ?? false
+      const insideTheme =
+        (themeMenuRef.current?.contains(target) ?? false) ||
+        !!(target as Element | null)?.closest?.('[data-appearance-panel]')
       const insideContext = contextMenuRef.current?.contains(target) ?? false
       const insideRail = railRef.current?.contains(target) ?? false
 
@@ -307,54 +305,14 @@ export default function Sidebar() {
                 </button>
               )}
               <NotificationBell />
-              <div className="relative" ref={themeMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => setThemeMenuOpen(!themeMenuOpen)}
-                  className={cn(
-                    'rounded-lg p-1.5 text-muted transition-colors hover:bg-accent-soft hover:text-accent cursor-pointer',
-                    themeMenuOpen && 'bg-accent-soft text-accent',
-                  )}
-                  title="Switch theme"
-                  aria-label="Switch theme"
-                  aria-expanded={themeMenuOpen}
-                >
-                  <Sun size={17} />
-                </button>
-
-                {themeMenuOpen && (
-                  <div
-                    className="animate-context-menu absolute right-0 top-full z-[60] mt-2 w-48 rounded-2xl border border-border p-2 shadow-2xl"
-                    style={{ backgroundColor: 'var(--color-surface-2)' }}
-                  >
-                    {THEME_OPTIONS.map((t) => {
-                      const isActive = resolvedTheme === t.id
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => {
-                            setTheme(t.id)
-                            setThemeMenuOpen(false)
-                          }}
-                          className={cn(
-                            'w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium transition-colors text-left cursor-pointer',
-                            isActive
-                              ? 'bg-accent/15 text-accent font-semibold'
-                              : 'text-text hover:bg-accent/10',
-                          )}
-                        >
-                          <span
-                            className="w-4 h-4 rounded-full shrink-0 border border-border/80 shadow-xs"
-                            style={{ background: t.swatch }}
-                          />
-                          <span className="flex-1">{t.name}</span>
-                          {isActive && <Check size={14} className="shrink-0 text-accent" />}
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
+              <div ref={themeMenuRef}>
+                <AppearanceMenu
+                  placement="side"
+                  open={themeMenuOpen}
+                  onOpenChange={setThemeMenuOpen}
+                  className="rounded-lg p-1.5 text-muted transition-colors hover:bg-accent-soft hover:text-accent cursor-pointer"
+                  activeClassName="bg-accent-soft text-accent"
+                />
               </div>
             </div>
           </div>
@@ -667,41 +625,11 @@ export default function Sidebar() {
             <div className="px-2.5 py-1.5">
               <div className="mb-2 flex items-center justify-between">
                 <span className="font-ui text-[10.5px] font-semibold tracking-wider text-muted uppercase">
-                  Theme
+                  Appearance
                 </span>
                 <span className="font-ui text-[10px] text-muted/80">Alt+S to toggle</span>
               </div>
-              <div className="flex items-center justify-between gap-1.5">
-                {THEME_OPTIONS.map((t) => {
-                  const isActive = resolvedTheme === t.id
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      title={t.name}
-                      aria-label={`Switch to ${t.name} theme`}
-                      onClick={() => {
-                        setTheme(t.id)
-                        setContextMenu(null)
-                      }}
-                      className={cn(
-                        'flex h-7 w-7 items-center justify-center rounded-full border transition-transform duration-150 hover:scale-110 cursor-pointer',
-                        isActive
-                          ? 'border-accent ring-2 ring-accent/35 scale-105'
-                          : 'border-border/80',
-                      )}
-                      style={{ background: t.swatch }}
-                    >
-                      {isActive && (
-                        <Check
-                          size={12}
-                          className="text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.75)]"
-                        />
-                      )}
-                    </button>
-                  )
-                })}
-              </div>
+              <ThemeCards compact onPicked={() => setContextMenu(null)} />
             </div>
           </div>,
           document.body,

@@ -2,6 +2,14 @@
 
 ## Unreleased — 2026-12-14
 
+### Appearance picker, link previews, diagnostics, automatic deploys
+
+- New **Appearance** picker everywhere (sidebar, right-click menu, mobile): preview cards drawn in each theme's real colours, plus **Auto**, which follows the device's light/dark setting live. The desktop panel opens beside the sidebar instead of over it; mobile gets a bottom sheet. Arrow keys, Home/End and Escape work, focus returns to the button, and the browser bar colour follows the theme.
+- New link-preview banners (`img/og-*-v2.png`, exercise-book design) and plain preview text for board and live-class links. The app and landing page now use absolute Open Graph image URLs, so WhatsApp and similar apps show them.
+- Session diagnostics. The board Durable Object writes structured events: connections, admit and mute, every voice/camera step with timing and result, and End. Browsers report voice, camera and page failures to `POST /api/diag` (logged only, never stored). Workers Logs are enabled on the board worker.
+- Terms and Privacy updated (14 Dec 2026): board voice/camera via Cloudflare Realtime, the muted-by-default and blind-classroom rules, technical session logs and browser diagnostics kept for up to 30 days with IP addresses removed, and admin temporary passwords. `TERMS_VERSION` is now `2026-12-14`.
+- Every push to `main` now runs the tests, type checks and build in GitHub Actions, then deploys the board worker, jobs worker and Pages.
+
 ### Signup without the email code (until a domain is verified)
 
 - The 6-digit signup code is now **automatic**: it is required only once email can actually be delivered, meaning a Resend token plus an `EMAIL_FROM` on a verified domain, not the `onboarding@resend.dev` sandbox. `EMAIL_VERIFICATION=1` or `0` forces it either way. Signup still needs Turnstile and the per-IP limits.

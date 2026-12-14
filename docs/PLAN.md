@@ -102,23 +102,6 @@ Add a teacher: edit the `TEACHERS` array at the top of `js/main.js`.
 - **Payments:** test with small amounts first and keep a manual fallback.
 - **Scope creep:** finish Phase 2 before touching Phase 3.
 
-## 11. Original build brief
-```text
-Build "Empirica", an IGCSE & A Level online-lessons website for multiple teachers.
-Stack: plain HTML/CSS/JS, no framework. Fonts: Fraunces (700 headlines) + Inter.
-Look: match the Paper Sync landing page: centered hero, small bordered pill, huge tight bold serif
-headline, serif subtext, one filled accent button + one quiet button, soft pastel mesh gradient glow.
-Themes via CSS variables on [data-theme]: dark (default, mocha), light (mocha), sage, rose, ink.
-One compact half-circle icon button opens the theme menu; save choice in localStorage (try/catch).
-Logo: four-point sparkle star inside a hexagonal gem, inline SVG <symbol>, filled with theme variables.
-Splash intro once per session (sessionStorage), skippable: logo pop, expanding rings, letter-by-letter
-name, tagline, slide-up exit. Respect prefers-reduced-motion.
-Sections: hero, Teachers (tab per teacher, profile + course cards), Features, How it works, About, FAQ.
-Course cards never show prices; "View course" opens a dialog with the price.
-Teachers come from a TEACHERS array in js/main.js. Mobile-first, responsive, accessible.
-Output: index.html, css/style.css, js/main.js, img/*.svg.
-```
-
 ## 12. Update: three sections + motion scenes
 - **Home (logged out):** splash intro, glass nav panel (IGCSE · National · Psychotherapy · About · FAQ), a reel of 15 motion-graphic scenes in `img/scenes/`.
 - **IGCSE / National tabs:** teacher tabs → teacher profile card + course cards (real covers for O Level Biology and Chemistry; scenes for the rest). Price only after "View course".

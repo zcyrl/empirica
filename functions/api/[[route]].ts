@@ -139,7 +139,7 @@ const PBKDF2_DEFAULT_ITERATIONS = 50_000
 const PBKDF2_MIN_ITERATIONS = 50_000
 const PBKDF2_MAX_ITERATIONS = 600_000
 /** Version of /terms/ that is accepted by continuing to use the service. */
-const TERMS_VERSION = '2026-11-14'
+const TERMS_VERSION = '2026-12-14'
 const BAN_RETENTION_DAYS = 90
 const BAN_RETENTION_MS = BAN_RETENTION_DAYS * 24 * 60 * 60 * 1000
 const ANONYMOUS_RETENTION_DAYS = 7
@@ -3504,6 +3504,38 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
 
   /* ---------- public / auth ---------- */
   if (path === '/api/auth/signup' && method === 'POST') return handleSignup(request, env, background)
+  // Browser-side failures (voice/camera, crashes) that never reach the server
+  // otherwise. Written to the Workers log only — the operator's session
+  // recorder picks them up. Nothing is stored. Signed-in users only.
+  if (path === '/api/diag' && method === 'POST') {
+    const user = await userFromRequest(env, request)
+    if (!user) return new Response(null, { status: 204 })
+    let body: Record<string, unknown> = {}
+    try {
+      body = await readJson<Record<string, unknown>>(request, 8_000)
+    } catch {
+      return new Response(null, { status: 204 })
+    }
+    const str = (v: unknown, n: number) =>
+      typeof v === 'string' ? v.replace(/[\u0000-\u001f]+/g, ' ').slice(0, n) : undefined
+    console.log(
+      JSON.stringify({
+        ev: 'client.diag',
+        area: str(body.area, 20),
+        board: typeof body.board === 'number' && Number.isSafeInteger(body.board) ? body.board : undefined,
+        kind: str(body.kind, 40),
+        message: str(body.message, 500),
+        detail: str(body.detail, 1500),
+        page: str(body.page, 200),
+        ua: request.headers.get('user-agent')?.slice(0, 160),
+        user: user.id.slice(0, 8),
+        role: user.role,
+        at: Date.now(),
+      }),
+    )
+    return new Response(null, { status: 204 })
+  }
+
   // Public: what the sign-up / sign-in screen should offer. No personal data.
   if (path === '/api/auth/signup-config' && method === 'GET')
     return json({ emailVerification: emailVerificationRequired(env), emailDelivery: emailDeliverable(env) })
