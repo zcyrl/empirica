@@ -83,7 +83,9 @@ async function planPdf(file: File): Promise<ImportPlan> {
   const pdfjs = await loadPdfJs()
   const data = new Uint8Array(await file.arrayBuffer())
   const base = `${import.meta.env.BASE_URL}pdfjs/`
-  const doc = await pdfjs.getDocument({
+  // pdf.js 6: the loading task owns the document and its worker; destroy it
+  // to free both.
+  const task = pdfjs.getDocument({
     data,
     enableXfa: false,
     // Same-origin support files (see pdfjsAssets in vite.config.ts). If
@@ -93,9 +95,21 @@ async function planPdf(file: File): Promise<ImportPlan> {
     cMapUrl: `${base}cmaps/`,
     cMapPacked: true,
     iccUrl: `${base}iccs/`,
-  }).promise
+  })
+  let doc: Awaited<typeof task.promise>
+  try {
+    doc = await task.promise
+  } catch (e) {
+    void task.destroy()
+    const name = (e as { name?: string })?.name
+    throw new Error(
+      name === 'PasswordException'
+        ? `${file.name} is password-protected. Remove the password and try again.`
+        : `${file.name} could not be opened as a PDF.`,
+    )
+  }
   if (doc.numPages > MAX_PAGES) {
-    void doc.destroy()
+    void task.destroy()
     throw new Error(`${file.name} has ${doc.numPages} pages; the board supports up to ${MAX_PAGES}.`)
   }
   const sizes = await Promise.all(
@@ -122,7 +136,7 @@ async function planPdf(file: File): Promise<ImportPlan> {
       canvas.width = canvas.height = 0
       return blob
     },
-    dispose: () => void doc.destroy(),
+    dispose: () => void task.destroy(),
   }
 }
 
