@@ -7343,8 +7343,10 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       room = await myTeacherRow(env, user.id)
     }
     if (!room) return json({ error: 'No teacher room linked to this account yet.' }, 403)
-    // The platform owner's own room never hits plan caps or expiry.
-    if (user.is_admin === 1) {
+    // The platform owner's own room — and any room granted the exclusive unlimited
+    // override (`override_unlimited`, set via the admin limits endpoint) — never
+    // hits plan caps or expiry. Turning the override off stops the self-heal.
+    if (user.is_admin === 1 || room.override_unlimited === 1) {
       const exp = effectivePlanExpiresAt(room.plan, room.plan_started_at, room.plan_expires_at)
       const needsPlan = !room.plan || room.plan === 'free' || (exp !== null && exp <= Date.now() + 7 * 86_400_000)
       if (room.override_unlimited !== 1 || needsPlan || room.room_status !== 'active') {

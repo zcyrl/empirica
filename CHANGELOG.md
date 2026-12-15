@@ -17,7 +17,7 @@
   - Deletion is refused while students are enrolled or payments exist.
   - Price changes apply to new enrolments only.
   - Teachers do this from **Teacher → Overview**; admins edit any course from Admin Center → Courses.
-- **The platform owner's room never hits plan caps or expiry.** It is set to unlimited and kept active automatically.
+- **The platform owner's room never hits plan caps or expiry.** It is set to unlimited and kept active automatically. The same treatment now applies to any room granted the exclusive unlimited override by an administrator (e.g. `adel@empirica.com`): unlimited caps, kept active on a rolling yearly plan that renews itself before it can lapse — turning the override off in Admin returns the room to its normal plan.
 - **Profile banners are for teachers, therapists and admins only.** The server ignores student banners and the Profile page hides the control.
 - **New course card.** The top quarter shows the course cover photo, or a quiet graph-paper band when there is none, with the teacher's picture overlapping it.
 - **Secure invite links** for board sessions and live classes. Any signed-in account can ask to join one session; the teacher still admits them, and they show as **Guest**.
