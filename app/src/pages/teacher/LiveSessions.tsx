@@ -6,7 +6,7 @@ import { useNow, useTabRefresh } from '../../lib/useNow'
 import { cn } from '../../lib/cn'
 import Splash from '../../components/Splash'
 import SessionTimeBadge from '../../components/SessionTimeBadge'
-import { CalendarPlus, Video, Trash2, Lock, PlayCircle, PenLine, Share2, Link2 } from 'lucide-react'
+import { CalendarPlus, Video, Trash2, Lock, PlayCircle, PenLine, Share2, Link2, Zap } from 'lucide-react'
 import { shareSessionLink } from '../../lib/share'
 
 type SessionKind = 'live' | 'board'
@@ -62,6 +62,7 @@ export default function TeacherLiveSessions() {
   const [kind, setKind] = useState<SessionKind>('live')
   const [startingBoard, setStartingBoard] = useState(false)
   const [startingExternal, setStartingExternal] = useState(false)
+  const [startingInstant, setStartingInstant] = useState(false)
   const [extLinkInput, setExtLinkInput] = useState('')
   const [extSaving, setExtSaving] = useState(false)
   const [liveShareKey, setLiveShareKey] = useState<string | null>(null)
@@ -116,7 +117,7 @@ export default function TeacherLiveSessions() {
     }
   }
 
-  /** Start an external Meet / Zoom class immediately inside Empirica. */
+  /** Instant start: begin an external Meet / Zoom class right now at the current time. */
   const startExternalNow = async () => {
     const url = (extLinkInput.trim() || room?.externalMeeting?.url || '').trim()
     if (!url) {
@@ -127,7 +128,12 @@ export default function TeacherLiveSessions() {
     try {
       const res = await api<{ id: number }>('/api/teacher/sessions', {
         method: 'POST',
-        body: JSON.stringify({ kind: 'live', now: true, title: 'Live class', meetUrl: url }),
+        body: JSON.stringify({
+          kind: 'live',
+          now: true,
+          title: form.title.trim() || 'Live class',
+          meetUrl: url,
+        }),
       })
       navigate(`/live/external/${res.id}`)
     } catch (err) {
@@ -148,6 +154,54 @@ export default function TeacherLiveSessions() {
     } catch (err) {
       push(err instanceof Error ? err.message : 'Could not start the board', 'err')
       setStartingBoard(false)
+    }
+  }
+
+  /**
+   * Instant start from the schedule form: skip the picked date/time and begin right
+   * now at the current time, using the form's title, kind and meeting link. The server
+   * stamps `startsAt` as now for board and external sessions; Empirica live classes
+   * simply open the live room.
+   */
+  const instantStart = async () => {
+    if (kind === 'board') {
+      setStartingInstant(true)
+      try {
+        const res = await api<{ id: number }>('/api/teacher/sessions', {
+          method: 'POST',
+          body: JSON.stringify({ kind: 'board', now: true, title: form.title.trim() || 'Board session' }),
+        })
+        navigate(`/board/${res.id}`)
+      } catch (err) {
+        push(err instanceof Error ? err.message : 'Could not start the board', 'err')
+        setStartingInstant(false)
+      }
+      return
+    }
+    if (room?.conferenceMode !== 'external') {
+      navigate('/live/teacher')
+      return
+    }
+    const url = (form.meetUrl || extLinkInput || room?.externalMeeting?.url || '').trim()
+    if (!url) {
+      push('Paste a Google Meet or Zoom link first to instant-start this class.', 'err')
+      return
+    }
+    setStartingInstant(true)
+    try {
+      const res = await api<{ id: number }>('/api/teacher/sessions', {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'live',
+          now: true,
+          title: form.title.trim() || 'Live class',
+          meetUrl: url,
+        }),
+      })
+      navigate(`/live/external/${res.id}`)
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Could not start the class', 'err')
+      setStartingInstant(false)
     }
   }
 
@@ -289,9 +343,10 @@ export default function TeacherLiveSessions() {
                   type="button"
                   onClick={startExternalNow}
                   disabled={startingExternal}
-                  className="bg-accent hover:bg-accent-hover font-ui inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-[12.5px] font-semibold text-white shadow-sm transition-colors disabled:opacity-60 dark:text-bg"
+                  title="Start a Meet/Zoom class right now at the current time — no scheduling needed"
+                  className="bg-accent hover:bg-accent-hover font-ui inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-lg px-4 py-2.5 text-[12.5px] font-semibold text-white shadow-sm transition-colors disabled:opacity-60 dark:text-bg"
                 >
-                  <Video size={15} /> {startingExternal ? 'Opening class…' : 'Start Meet / Zoom class'}
+                  <Zap size={15} /> {startingExternal ? 'Opening class…' : 'Instant start'}
                 </button>
               ) : (
                 <Link
@@ -326,10 +381,11 @@ export default function TeacherLiveSessions() {
                 <Link2 size={14} className="text-accent" />
                 {room.externalMeeting?.configured
                   ? `External Conference Room (${room.externalMeeting.provider === 'zoom' ? 'Zoom' : 'Google Meet'})`
-                  : 'Set your Google Meet or Zoom room link to host inside Empirica'}
+                  : 'Set your Google Meet or Zoom room link'}
               </p>
               <p className="font-ui mt-0.5 text-[12px] text-muted">
-                Students join this meeting directly inside Empirica without opening another tab.
+                Students join from an Empirica launch page that opens the meeting in a new tab or
+                the Meet/Zoom app — keep that page open while the class runs.
               </p>
             </div>
             <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:min-w-[360px]">
@@ -407,7 +463,7 @@ export default function TeacherLiveSessions() {
             {kind === 'board'
               ? 'A live writing board: only you write; enrolled students watch in real time. Auto-ends if host leaves for >15 min.'
               : isExternalMode
-                ? 'Hosts your Google Meet or Zoom classroom directly inside Empirica. Auto-ends if host leaves for >15 min.'
+                ? 'Opens a launch page for your Google Meet or Zoom classroom (the meeting itself opens in a new tab/app). Auto-ends if host leaves for >15 min.'
                 : 'A live video class inside Empirica with camera, mic & screen share. Auto-ends if host leaves for >15 min.'}
           </p>
           <label className="font-ui mt-3 block text-[12px] font-semibold text-muted">
@@ -455,7 +511,7 @@ export default function TeacherLiveSessions() {
           {kind === 'live' && (
             <label className="font-ui mt-3 block text-[12px] font-semibold text-muted">
               {isExternalMode
-                ? 'Google Meet or Zoom link * (hosted inside Empirica)'
+                ? 'Google Meet or Zoom link * (opens in a new tab)'
                 : 'Optional Google Meet / Zoom link (runs in-app instead of LiveKit)'}
               <input
                 type="url"
@@ -467,13 +523,30 @@ export default function TeacherLiveSessions() {
               />
             </label>
           )}
-          <button
-            type="submit"
-            disabled={busy || !room.authorized || atCurrentKindLimit}
-            className="bg-accent hover:bg-accent-hover font-ui mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg py-2.5 text-[13px] font-semibold text-white disabled:opacity-60 dark:text-bg"
-          >
-            <CalendarPlus size={15} /> {busy ? 'Scheduling…' : kind === 'board' ? 'Schedule board session' : 'Schedule session'}
-          </button>
+          <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+            <button
+              type="submit"
+              disabled={busy || !room.authorized || atCurrentKindLimit}
+              className="bg-accent hover:bg-accent-hover font-ui inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-[13px] font-semibold text-white disabled:opacity-60 dark:text-bg"
+            >
+              <CalendarPlus size={15} /> {busy ? 'Scheduling…' : kind === 'board' ? 'Schedule board session' : 'Schedule session'}
+            </button>
+            <button
+              type="button"
+              onClick={instantStart}
+              disabled={startingInstant || !room.authorized || atCurrentKindLimit}
+              title={
+                kind === 'board'
+                  ? 'Start a board right now at the current time, ignoring the date and times above'
+                  : isExternalMode
+                    ? 'Start this Meet/Zoom class right now at the current time, ignoring the date and times above'
+                    : 'Start an Empirica live class right now'
+              }
+              className="font-ui border-accent/50 text-accent hover:bg-accent hover:text-white inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border px-4 py-2.5 text-[13px] font-semibold transition-colors disabled:opacity-60 dark:text-bg dark:hover:text-bg"
+            >
+              <Zap size={15} /> {startingInstant ? 'Starting…' : 'Instant start'}
+            </button>
+          </div>
         </form>
 
         <div className="rounded-card border-border bg-surface/80 border p-6">

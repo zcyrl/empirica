@@ -8,6 +8,8 @@
   - Zoom classes also show **Open in the Zoom app** (for `/j/<id>` links) and a small **Join in the browser instead** link to the Zoom web-client URL.
   - Keep the Empirica page open while the class runs in the other tab; it keeps checking every 15 seconds and switches to the ended screen when the teacher ends the class.
   - Access rules are unchanged: the meeting link is still only ever sent to the host, enrolled students and invite holders, and never appears on public share previews.
+- **Instant start.** The teacher's Live Sessions page now has an **Instant start** button (top of the page for Meet/Zoom rooms, and in the schedule form) that begins the class right now at the current time — using the form's title, type (live class or board) and meeting link — instead of picking a date and time first. The top button now carries the form title too.
+- **Ending an external class.** Empirica cannot tell when a Google Meet or Zoom call itself ends (neither provider reports it), so the hub page now makes ending one tap: a full-width **I ended the meeting — End class** button on the card, and when the teacher comes back to the Empirica tab after time away in the meeting, a prompt asks whether the meeting has ended (**End class in Empirica** / **Keep class going**). Students still move to the ended screen within the 15-second check. The existing auto-end after the host is away for over 15 minutes is unchanged.
 
 ### Courses, invites, recording
 

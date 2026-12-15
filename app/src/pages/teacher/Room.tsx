@@ -392,7 +392,8 @@ export default function TeacherRoom() {
             <div className="border-border/70 bg-bg/60 rounded-xl border p-3">
               <p className="font-semibold text-text">External Conference (Google Meet / Zoom)</p>
               <p className="mt-1 text-muted">
-                Runs your Google Meet or Zoom room inside the Empirica portal with{' '}
+                Opens your Google Meet or Zoom room from an Empirica launch page (in a new
+                tab/app) with{' '}
                 <strong className="text-text">unlimited live video classes</strong> and lower plan
                 prices (LiveKit live video fees drop to $0). Interactive{' '}
                 <strong className="text-text">Board sessions</strong> and{' '}
@@ -687,8 +688,9 @@ export default function TeacherRoom() {
                       )}
                     </div>
                     <p className="font-ui mt-1 max-w-2xl text-[12.5px] leading-relaxed text-muted">
-                      Students join your Zoom or Google Meet class directly inside Empirica using this
-                      room link. You can also override it per scheduled session on the Live Sessions page.
+                      Students join your Zoom or Google Meet class from an Empirica launch page
+                      (new tab/app) using this room link. You can also override it per scheduled
+                      session on the Live Sessions page.
                     </p>
                     <div className="mt-3 flex flex-wrap items-center gap-2">
                       <input

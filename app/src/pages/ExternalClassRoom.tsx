@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft,
@@ -129,6 +129,25 @@ export default function ExternalClassRoom() {
       window.removeEventListener('pagehide', sendLeave)
       sendLeave()
     }
+  }, [detail?.id, detail?.isHost, detail?.status])
+
+  // Empirica cannot see inside Meet/Zoom, so it cannot tell when the meeting itself
+  // ends. When the host returns to this tab after time away in the meeting, ask them.
+  const hiddenSinceRef = useRef<number | null>(null)
+  const [showEndPrompt, setShowEndPrompt] = useState(false)
+  useEffect(() => {
+    if (!detail?.isHost || detail.status !== 'live') return
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        if (hiddenSinceRef.current === null) hiddenSinceRef.current = Date.now()
+      } else if (document.visibilityState === 'visible') {
+        const since = hiddenSinceRef.current
+        hiddenSinceRef.current = null
+        if (since !== null && Date.now() - since >= 60_000) setShowEndPrompt(true)
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
   }, [detail?.id, detail?.isHost, detail?.status])
 
   const endClass = async () => {
@@ -308,7 +327,35 @@ export default function ExternalClassRoom() {
 
       {/* Meet/Zoom refuse unreliable framing, so this page is a launch hub: the meeting
           opens in its own tab/app and this page keeps polling for the ended state. */}
-      <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-4 sm:p-6">
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto p-4 sm:p-6">
+        {detail.isHost && showEndPrompt && (
+          <div className="w-full max-w-md rounded-xl border border-amber-300/25 bg-amber-300/[0.07] p-5 text-center">
+            <p className="font-ui text-[14px] font-semibold">
+              Did you end the meeting in {providerLabel}?
+            </p>
+            <p className="font-ui mt-1 text-[12.5px] leading-relaxed text-white/55">
+              Empirica can&apos;t detect when a Meet/Zoom call ends. If the meeting is over, end
+              the class here so students see the ended screen.
+            </p>
+            <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+              <button
+                type="button"
+                disabled={ending}
+                onClick={endClass}
+                className="font-ui inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl border border-red-400/30 bg-red-400/15 px-4 py-2.5 text-[13px] font-semibold text-red-100 transition-colors hover:bg-red-400/25 disabled:opacity-60"
+              >
+                <PhoneOff size={14} /> {ending ? 'Ending…' : 'End class in Empirica'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowEndPrompt(false)}
+                className="font-ui inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-xl border border-white/15 px-4 py-2.5 text-[13px] font-semibold text-white/85 transition-colors hover:bg-white/10"
+              >
+                Keep class going
+              </button>
+            </div>
+          </div>
+        )}
         <div className="w-full max-w-md rounded-xl border border-white/10 bg-white/[0.04] p-6 text-center sm:p-8">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-white/10 bg-white/5">
             <Video size={26} className="text-white/85" />
@@ -348,6 +395,17 @@ export default function ExternalClassRoom() {
             Open in a side window
           </button>
 
+          {detail.isHost && (
+            <button
+              type="button"
+              disabled={ending}
+              onClick={endClass}
+              className="font-ui mt-3 inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-red-400/30 bg-red-400/10 px-5 py-3 text-[13.5px] font-semibold text-red-100 transition-colors hover:bg-red-400/20 disabled:opacity-60"
+            >
+              <PhoneOff size={15} /> {ending ? 'Ending…' : 'I ended the meeting — End class'}
+            </button>
+          )}
+
           {detail.provider === 'zoom' && detail.embedUrl && (
             <p className="mt-3">
               <a
@@ -367,8 +425,9 @@ export default function ExternalClassRoom() {
 
           {detail.isHost && (
             <p className="font-ui mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3 text-[12.5px] leading-relaxed text-white/60">
-              You are the host — start the meeting in {providerLabel} yourself, then use{' '}
-              <span className="font-semibold text-white/85">End class</span> above when you are
+              You are the host — start the meeting in {providerLabel} yourself. Empirica
+              can&apos;t tell when the meeting ends, so tap{' '}
+              <span className="font-semibold text-white/85">End class</span> here when you are
               done.
             </p>
           )}
