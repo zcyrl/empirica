@@ -4,7 +4,7 @@ import { Clock, PenLine, Video } from 'lucide-react'
 import { api } from '../lib/api'
 import { useToastStore } from '../store/toastStore'
 import { useNow, useTabRefresh } from '../lib/useNow'
-import SessionTimeBadge from '../components/SessionTimeBadge'
+import SessionTimeBadge, { formatTimeLeft } from '../components/SessionTimeBadge'
 import Splash from '../components/Splash'
 
 interface StudentSession {
@@ -72,6 +72,9 @@ export default function StudentLiveSessions() {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {rows.map((s) => {
             const live = s.startedAt !== null && s.endedAt === null
+            // Actual run times once started/ended, not the scheduled window.
+            const actualStart = s.startedAt ?? s.startsAt
+            const actualEnd = s.endedAt ?? s.endsAt
             const board = s.kind === 'board'
             const isExternal = !board && (s.provider === 'google_meet' || s.provider === 'zoom' || Boolean(s.meetUrl))
             const extLabel = s.provider === 'zoom' ? 'Zoom' : 'Google Meet'
@@ -100,13 +103,15 @@ export default function StudentLiveSessions() {
                       </p>
                     </div>
                   </div>
-                  <SessionTimeBadge startsAt={s.startsAt} endsAt={s.endsAt} now={now} />
+                  <SessionTimeBadge startsAt={actualStart} endsAt={actualEnd} now={now} />
                 </div>
 
                 <div className="font-ui mt-4 flex items-center gap-2 text-[12px] text-muted">
                   <Clock size={13} className="shrink-0" />
                   <span>
-                    {fmt(s.startsAt)} → {fmt(s.endsAt)}
+                    {fmt(actualStart)} → {fmt(actualEnd)}
+                    {s.startedAt !== null && s.endedAt !== null &&
+                      ` · lasted ${formatTimeLeft(s.endedAt - s.startedAt)}`}
                   </span>
                 </div>
 

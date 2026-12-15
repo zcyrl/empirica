@@ -5,7 +5,7 @@ import { useToastStore } from '../../store/toastStore'
 import { useNow, useTabRefresh } from '../../lib/useNow'
 import { cn } from '../../lib/cn'
 import Splash from '../../components/Splash'
-import SessionTimeBadge from '../../components/SessionTimeBadge'
+import SessionTimeBadge, { formatTimeLeft } from '../../components/SessionTimeBadge'
 import { CalendarPlus, Video, Trash2, Lock, PlayCircle, PenLine, Share2, Link2, Zap } from 'lucide-react'
 import { shareSessionLink } from '../../lib/share'
 
@@ -577,6 +577,10 @@ export default function TeacherLiveSessions() {
                 const missed = board
                   ? now >= s.endsAt && !live
                   : s.endedAt !== null || (s.startedAt === null && now >= s.endsAt)
+                // Show actual run times once started/ended; the scheduled window alone
+                // would claim an instant class "ran" for its whole max window (e.g. 4h).
+                const actualStart = s.startedAt ?? s.startsAt
+                const actualEnd = s.endedAt ?? s.endsAt
                 const KindIcon = board ? PenLine : Video
                 return (
                   <div key={s.id} className="flex flex-wrap items-start gap-3 py-3">
@@ -600,7 +604,7 @@ export default function TeacherLiveSessions() {
                             Google Meet
                           </span>
                         ) : null}
-                        <SessionTimeBadge startsAt={s.startsAt} endsAt={s.endsAt} now={now} />
+                        <SessionTimeBadge startsAt={actualStart} endsAt={actualEnd} now={now} />
                         {s.endedReason === 'host_absent' && (
                           <span className="font-ui rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
                             Auto-ended (15m away)
@@ -608,7 +612,9 @@ export default function TeacherLiveSessions() {
                         )}
                       </div>
                       <p className="font-ui mt-1 text-[11.5px] text-muted">
-                        {fmt(s.startsAt)} → {fmt(s.endsAt)}
+                        {fmt(actualStart)} → {fmt(actualEnd)}
+                        {s.startedAt !== null && s.endedAt !== null &&
+                          ` · lasted ${formatTimeLeft(s.endedAt - s.startedAt)}`}
                       </p>
                       {live && (
                         <p className="font-ui mt-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
