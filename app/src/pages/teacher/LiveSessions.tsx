@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useState } from 'react'
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../../lib/api'
 import { useToastStore } from '../../store/toastStore'
@@ -6,7 +6,7 @@ import { useNow, useTabRefresh } from '../../lib/useNow'
 import { cn } from '../../lib/cn'
 import Splash from '../../components/Splash'
 import SessionTimeBadge, { formatTimeLeft } from '../../components/SessionTimeBadge'
-import { CalendarPlus, Video, Trash2, Lock, PlayCircle, PenLine, Share2, Link2, Zap } from 'lucide-react'
+import { Archive, CalendarPlus, Download, FileText, Layers, Video, Trash2, Lock, PlayCircle, PenLine, Share2, Link2, Zap } from 'lucide-react'
 import { shareSessionLink } from '../../lib/share'
 
 type SessionKind = 'live' | 'board'
@@ -95,6 +95,8 @@ export default function TeacherLiveSessions() {
   const [extLinkInput, setExtLinkInput] = useState('')
   const [extSaving, setExtSaving] = useState(false)
   const [liveShareKey, setLiveShareKey] = useState<string | null>(null)
+  const [exportMenuId, setExportMenuId] = useState<number | null>(null)
+  const exportMenuRef = useRef<HTMLDivElement>(null)
 
   const reload = useCallback(() => {
     // Signed share key for the live room link (preview shows details only with it).
@@ -120,6 +122,16 @@ export default function TeacherLiveSessions() {
 
   useEffect(reload, [reload])
   useTabRefresh(reload)
+
+  // Floating export menu (session rows): close on any outside press.
+  useEffect(() => {
+    if (exportMenuId === null) return
+    const close = (e: PointerEvent) => {
+      if (!exportMenuRef.current?.contains(e.target as Node)) setExportMenuId(null)
+    }
+    window.addEventListener('pointerdown', close)
+    return () => window.removeEventListener('pointerdown', close)
+  }, [exportMenuId])
 
   const saveDefaultExternalLink = async () => {
     const trimmed = extLinkInput.trim()
@@ -652,15 +664,65 @@ export default function TeacherLiveSessions() {
                     <div className="flex shrink-0 items-center gap-1.5">
                       {!missed && (
                         <>
-                          <button
-                            type="button"
-                            onClick={() => shareSession(s)}
-                            title="Share session link (WhatsApp preview banner)"
-                            className="font-ui border-border hover:border-accent hover:text-accent inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11.5px] font-semibold transition-colors"
-                          >
-                            <Share2 size={12} />
-                            <span className="hidden sm:inline">Share</span>
-                          </button>
+                          {board ? (
+                            <div ref={exportMenuId === s.id ? exportMenuRef : undefined} className="relative">
+                              <button
+                                type="button"
+                                onClick={() => setExportMenuId(exportMenuId === s.id ? null : s.id)}
+                                aria-haspopup="menu"
+                                aria-expanded={exportMenuId === s.id}
+                                title="Export this board (PDF or backup file)"
+                                className="font-ui border-border hover:border-accent hover:text-accent inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11.5px] font-semibold transition-colors"
+                              >
+                                <Download size={12} />
+                                <span className="hidden sm:inline">Export</span>
+                              </button>
+                              {exportMenuId === s.id && (
+                                <div
+                                  role="menu"
+                                  aria-label="Export format"
+                                  className="animate-context-menu border-border bg-surface/95 absolute top-full right-0 z-30 mt-2 w-[240px] rounded-2xl border p-1.5 shadow-2xl backdrop-blur"
+                                  style={{ transformOrigin: 'top right' }}
+                                >
+                                  <p className="font-ui text-muted px-2.5 pt-1.5 pb-1 text-[11px] font-semibold tracking-wide uppercase">
+                                    Export as
+                                  </p>
+                                  {[
+                                    { Icon: FileText, label: 'PDF — this tab', desc: 'Current tab, with your writing', intent: 'pdf-tab' },
+                                    { Icon: Layers, label: 'PDF — all tabs', desc: 'Every tab, in order', intent: 'pdf-all' },
+                                    { Icon: Archive, label: 'Backup (.zip)', desc: 'Page images + writing data', intent: 'zip' },
+                                  ].map(({ Icon, label, desc, intent }) => (
+                                    <button
+                                      key={intent}
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setExportMenuId(null)
+                                        navigate(`/board/${s.id}?export=${intent}`)
+                                      }}
+                                      className="font-ui hover:bg-surface-2 flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors"
+                                    >
+                                      <Icon size={16} className="text-accent mt-0.5 shrink-0" />
+                                      <span>
+                                        <span className="block text-[12.5px] font-semibold">{label}</span>
+                                        <span className="text-muted block text-[11.5px]">{desc}</span>
+                                      </span>
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => shareSession(s)}
+                              title="Share session link (WhatsApp preview banner)"
+                              className="font-ui border-border hover:border-accent hover:text-accent inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11.5px] font-semibold transition-colors"
+                            >
+                              <Share2 size={12} />
+                              <span className="hidden sm:inline">Share</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => openClass(s)}

@@ -5,7 +5,7 @@
  * tab and viewport (they may browse freely and jump back with "Follow").
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   ArrowLeft,
   Check,
@@ -168,6 +168,8 @@ function LiveBoard({
 }) {
   const teacher = meta.role === 'teacher'
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const exportIntentRef = useRef<string | null>(null)
   const theme = useThemeStore((s) => s.resolvedTheme)
   const dark = theme === 'dark' || theme === 'midnight'
 
@@ -422,6 +424,19 @@ function LiveBoard({
       setExporting(false)
     }
   }
+
+  // Arrived from a session-row Export menu (?export=pdf-tab|pdf-all|zip): run it
+  // once the board data has loaded, then strip the param.
+  useEffect(() => {
+    const intent = searchParams.get('export')
+    if (!teacher || !intent || !model.ready || exportIntentRef.current === intent) return
+    exportIntentRef.current = intent
+    setSearchParams({}, { replace: true })
+    if (intent === 'pdf-tab') void exportPdf('tab')
+    else if (intent === 'pdf-all') void exportPdf('all')
+    else if (intent === 'zip') void exportBackup()
+    else push('Unknown export format.', 'err')
+  })
 
   // Floating export menu: close on any outside press.
   useEffect(() => {
