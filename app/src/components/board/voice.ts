@@ -191,6 +191,18 @@ export class BoardVoice implements BoardMediaClient {
     return room
   }
 
+  micTracks(): MediaStreamTrack[] {
+    const out: MediaStreamTrack[] = []
+    for (const room of [this.main, this.speaker]) {
+      if (!room) continue
+      for (const pub of room.localParticipant.audioTrackPublications.values()) {
+        const t = pub.track?.mediaStreamTrack
+        if (t && t.readyState === 'live') out.push(t)
+      }
+    }
+    return out
+  }
+
   /** Call from a click: resumes audio that the browser blocked. */
   async unlock() {
     const rooms = [this.main, this.speaker, ...this.listeners.values()].filter(Boolean) as Room[]

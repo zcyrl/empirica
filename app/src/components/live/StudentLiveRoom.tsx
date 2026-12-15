@@ -60,12 +60,14 @@ import SecurityWatermark from '../SecurityWatermark'
 import ConnectionBadge from './ConnectionBadge'
 import DeviceIssueBanner from './DeviceIssueBanner'
 import LiveStage from './LiveStage'
+import { redeemInviteFromUrl } from '../../lib/invite'
 
 export default function StudentLiveRoom() {
   const { roomName = '' } = useParams()
   const [gate, setGate] = useState<JoinStatusResponse | null>(null)
   const [gateError, setGateError] = useState<string | null>(null)
   const [requesting, setRequesting] = useState(false)
+  const inviteErrorRef = useRef<string | null>(null)
   const [session, setSession] = useState<LiveTokenResponse | null>(null)
   const [joined, setJoined] = useState(false)
   const [deviceIssue, setDeviceIssue] = useState<DeviceIssue | null>(null)
@@ -82,9 +84,14 @@ export default function StudentLiveRoom() {
     setRequesting(true)
     setGateError(null)
     try {
+      // Opened from an invite link: record the grant first (once). An expired
+      // invite only matters if the person has no other access.
+      inviteErrorRef.current = (await redeemInviteFromUrl({ kind: 'live', room: roomName })) ?? inviteErrorRef.current
       setGate(await requestJoin(roomName))
     } catch (error) {
-      setGateError(error instanceof Error ? error.message : 'Could not ask to join this class.')
+      setGateError(
+        inviteErrorRef.current ?? (error instanceof Error ? error.message : 'Could not ask to join this class.'),
+      )
     } finally {
       setRequesting(false)
     }
@@ -391,6 +398,26 @@ function StudentRoomInner({
   const teacherPresent = remoteParticipants.some(
     (participant) => participant.identity === session.teacherIdentity,
   )
+  // The teacher may record the class on their device; students are always told.
+  const readRecording = () => {
+    try {
+      return (JSON.parse(room.metadata || '{}') as { recording?: boolean }).recording === true
+    } catch {
+      return false
+    }
+  }
+  const [recording, setRecording] = useState(readRecording)
+  useEffect(() => {
+    const sync = () => setRecording(readRecording())
+    sync()
+    room.on(RoomEvent.RoomMetadataChanged, sync)
+    room.on(RoomEvent.Connected, sync)
+    return () => {
+      room.off(RoomEvent.RoomMetadataChanged, sync)
+      room.off(RoomEvent.Connected, sync)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room])
   const { canPlayAudio, startAudio } = useAudioPlayback()
   const tracks = useTracks([Track.Source.ScreenShare, Track.Source.Camera], {
     room,
@@ -490,6 +517,7 @@ function StudentRoomInner({
         type?: string
         allowed?: boolean
       }
+      if (payload.type === 'recording') setRecording((payload as { on?: boolean }).on === true)
       if (payload.type === 'mic-permission') {
         setInvited(payload.allowed === true)
         if (!payload.allowed) {
@@ -578,6 +606,15 @@ function StudentRoomInner({
         </div>
         <div className="mx-1 hidden h-5 w-px bg-white/10 sm:block" />
         <span className="font-mono hidden text-[12px] tabular-nums text-white/55 sm:inline">{elapsed}</span>
+        {recording && (
+          <span
+            role="status"
+            title="Your teacher is recording this class on their device"
+            className="font-ui inline-flex items-center gap-1.5 rounded-full bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white"
+          >
+            <span className="h-2 w-2 animate-pulse rounded-full bg-white" /> Recording
+          </span>
+        )}
         <div className="ml-auto flex items-center gap-1.5">
           <ConnectionBadge state={connectionState} />
           <button

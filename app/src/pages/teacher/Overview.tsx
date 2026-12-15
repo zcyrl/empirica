@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../../lib/api'
 import { useAuthStore } from '../../store/authStore'
@@ -7,6 +7,8 @@ import type { EnrollmentCourse, HomeworkItem } from '../../lib/types'
 import StatCard from '../../components/StatCard'
 import { InstapayBanner, type InstapayState } from '../../components/InstapaySetup'
 import Splash from '../../components/Splash'
+import CourseCover from '../../components/CourseCover'
+import CourseManageActions from '../../components/CourseManageActions'
 
 interface TeacherData {
   courses: EnrollmentCourse[]
@@ -22,14 +24,18 @@ export default function Overview() {
   const [data, setData] = useState<TeacherData | null>(null)
   const [instapay, setInstapay] = useState<InstapayState | null>(null)
 
-  useEffect(() => {
+  const loadOverview = useCallback(() => {
     api<TeacherData>('/api/teacher/overview')
       .then(setData)
       .catch((e) => push(e instanceof Error ? e.message : 'Failed to load', 'err'))
+  }, [push])
+
+  useEffect(() => {
+    loadOverview()
     api<InstapayState>('/api/teacher/instapay')
       .then(setInstapay)
       .catch(() => setInstapay(null))
-  }, [push])
+  }, [push, loadOverview])
 
   if (!data) return <Splash />
   const name = user?.firstName || user?.displayName || user?.email.split('@')[0]
@@ -65,21 +71,21 @@ export default function Overview() {
       <h2 className="mt-9 mb-3 text-[22px] font-semibold">My courses</h2>
       {data.courses.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-border bg-surface/50 p-10 text-center">
-          <p className="text-[15px] font-semibold text-foreground">No courses assigned to you yet</p>
+          <p className="text-[15px] font-semibold text-foreground">No courses yet</p>
           <p className="font-ui mt-1 text-[13px] text-muted">
-            Ask the admin to assign your courses — then upload lessons here.
+            Create your first course in{' '}
+            <Link to="/teacher/room" className="text-accent font-semibold underline underline-offset-2">
+              My Room → New course
+            </Link>
+            , then add lessons.
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {data.courses.map((c) => (
-            <div key={c.id} className="rounded-card overflow-hidden border border-border bg-surface/80">
-              {c.bannerUrl && (
-                <div className="aspect-[16/9] max-h-40 w-full overflow-hidden border-b border-border/50 bg-bg">
-                  <img src={c.bannerUrl} alt={`${c.name} banner`} className="h-full w-full object-cover" />
-                </div>
-              )}
-              <div className="p-5">
+            <div key={c.id} className="group rounded-card overflow-hidden border border-border bg-surface/80">
+              <CourseCover bannerUrl={c.bannerUrl} teacherAvatarUrl={c.teacherAvatarUrl} teacherName={c.teacherName} />
+              <div className="p-5 pt-7">
                 <p className="font-ui text-[11.5px] font-bold tracking-[0.1em] text-muted uppercase">
                   {c.subject}
                   {c.subjectCode ? ` (${c.subjectCode})` : ''} · {c.level}
@@ -89,6 +95,13 @@ export default function Overview() {
                   {c.lessonCount} lesson{c.lessonCount === 1 ? '' : 's'} ·{' '}
                   {c.price ? `EGP ${c.price.toLocaleString('en-EG')}` : 'Free'}
                 </p>
+                <div className="mt-3">
+                  <CourseManageActions
+                    course={{ ...c, subjectCode: c.subjectCode ?? null, board: c.board ?? null, bannerUrl: c.bannerUrl ?? null }}
+                    endpointBase="/api/teacher/courses"
+                    onChanged={loadOverview}
+                  />
+                </div>
               </div>
             </div>
           ))}

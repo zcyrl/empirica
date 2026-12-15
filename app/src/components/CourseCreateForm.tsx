@@ -23,11 +23,33 @@ export interface CourseTeacherOption {
   email?: string | null
 }
 
+/** A course as returned by the API, for edit mode. */
+export interface EditableCourse {
+  id: number
+  name: string
+  subject: string
+  subjectCode: string | null
+  board: string | null
+  level: string
+  examSession: string | null
+  price: number | null
+  installments: number
+  installmentIntervalDays: number
+  installmentAmountsMinor: number[]
+  description: string | null
+  bannerUrl: string | null
+}
+
 interface Props {
   /** When provided, the form runs in admin mode and requires an owner teacher. */
   teacherOptions?: CourseTeacherOption[]
   successMessage?: string
   onCreated?: () => void
+  /** Edit an existing course instead of creating one. */
+  editCourse?: EditableCourse
+  /** PUT endpoint for edit mode, e.g. /api/teacher/courses/12 or /api/admin/courses/12 */
+  editEndpoint?: string
+  onCancel?: () => void
 }
 
 const SESSION_MONTHS = ['Jan', 'May/Jun', 'Oct/Nov'] as const
@@ -58,17 +80,46 @@ export default function CourseCreateForm({
   teacherOptions,
   successMessage = 'Course created inside your room.',
   onCreated,
+  editCourse,
+  editEndpoint,
+  onCancel,
 }: Props) {
   const push = useToastStore((s) => s.push)
-  const adminMode = Boolean(teacherOptions)
+  const editing = Boolean(editCourse && editEndpoint)
+  const adminMode = Boolean(teacherOptions) && !editing
   const [busy, setBusy] = useState(false)
   const [uploadingBanner, setUploadingBanner] = useState(false)
-  const [bannerUrl, setBannerUrl] = useState<string | null>(null)
+  const [bannerUrl, setBannerUrl] = useState<string | null>(editCourse?.bannerUrl ?? null)
+  /** Only send the cover when it changed (it can be a large data URL). */
+  const [bannerChanged, setBannerChanged] = useState(false)
   const [teacherId, setTeacherId] = useState('')
-  const [splitMode, setSplitMode] = useState<'equal' | 'custom'>('equal')
-  const [customAmounts, setCustomAmounts] = useState<string[]>(['', '', ''])
+  const editAmounts = editCourse?.installmentAmountsMinor ?? []
+  const editCustom = editAmounts.length > 1 && editAmounts.some((a) => a !== editAmounts[0])
+  const [splitMode, setSplitMode] = useState<'equal' | 'custom'>(editCustom ? 'custom' : 'equal')
+  const [customAmounts, setCustomAmounts] = useState<string[]>(
+    editCustom ? [0, 1, 2].map((i) => (editAmounts[i] ? String(editAmounts[i] / 100) : '')) : ['', '', ''],
+  )
   const bannerInput = useRef<HTMLInputElement>(null)
   const [form, setForm] = useState(() => {
+    if (editCourse) {
+      const board = (CATALOGUE_BOARDS as string[]).includes(editCourse.board ?? '')
+        ? (editCourse.board as Board)
+        : CATALOGUE_BOARDS[0]
+      const level = (levelsForBoard(board) as string[]).includes(editCourse.level)
+        ? (editCourse.level as LevelTag)
+        : firstLevel(board)
+      return {
+        name: editCourse.name,
+        board,
+        level,
+        subjectCode: editCourse.subjectCode ?? '',
+        examSession: editCourse.examSession ?? defaultExamSession(),
+        price: editCourse.price ? String(editCourse.price) : '',
+        installments: Math.min(3, Math.max(1, editCourse.installments || 1)),
+        installmentIntervalDays: editCourse.installmentIntervalDays || 30,
+        description: editCourse.description ?? '',
+      }
+    }
     const board = CATALOGUE_BOARDS[0]
     const level = firstLevel(board)
     return {
@@ -85,7 +136,13 @@ export default function CourseCreateForm({
   })
 
   const levels = levelsForBoard(form.board)
-  const subjects = subjectsFor(form.board, form.level as LevelTag)
+  const catalogueSubjects = subjectsFor(form.board, form.level as LevelTag)
+  // Editing a course whose subject is not in the catalogue: keep it as an option
+  // so saving never silently swaps it for another subject.
+  const subjects =
+    editCourse && !catalogueSubjects.some((x) => x.code === form.subjectCode) && form.subjectCode === (editCourse.subjectCode ?? '')
+      ? [{ ...(catalogueSubjects[0] ?? {}), code: form.subjectCode, name: editCourse.subject } as (typeof catalogueSubjects)[number], ...catalogueSubjects]
+      : catalogueSubjects
   const selectedSubject = subjects.find((s) => s.code === form.subjectCode) ?? subjects[0] ?? null
 
   let equalSchedule: number[] = []
@@ -143,6 +200,7 @@ export default function CourseCreateForm({
     try {
       const processed = await processCourseBannerImage(file)
       setBannerUrl(processed.dataUrl)
+      setBannerChanged(true)
     } catch (err) {
       push(err instanceof Error ? err.message : 'Could not process the banner image', 'err')
     } finally {
@@ -167,8 +225,8 @@ export default function CourseCreateForm({
     }
     setBusy(true)
     try {
-      await api(adminMode ? '/api/admin/courses' : '/api/teacher/courses', {
-        method: 'POST',
+      await api(editing ? editEndpoint! : adminMode ? '/api/admin/courses' : '/api/teacher/courses', {
+        method: editing ? 'PUT' : 'POST',
         body: JSON.stringify({
           ...(adminMode ? { teacherId: Number(teacherId) } : {}),
           name: form.name,
@@ -184,13 +242,13 @@ export default function CourseCreateForm({
             ? { installmentAmounts: customSchedule.map((minor) => minor / 100) }
             : {}),
           description: form.description,
-          bannerUrl,
+          ...(editing ? (bannerChanged ? { bannerUrl } : {}) : { bannerUrl }),
         }),
       })
-      push(successMessage)
+      push(editing ? 'Course updated.' : successMessage)
       onCreated?.()
     } catch (err) {
-      push(err instanceof Error ? err.message : 'Could not create course', 'err')
+      push(err instanceof Error ? err.message : editing ? 'Could not save the course' : 'Could not create course', 'err')
     } finally {
       setBusy(false)
     }
@@ -266,7 +324,10 @@ export default function CourseCreateForm({
         {bannerUrl && (
           <button
             type="button"
-            onClick={() => setBannerUrl(null)}
+            onClick={() => {
+              setBannerUrl(null)
+              setBannerChanged(true)
+            }}
             className="font-ui text-muted mt-1 inline-flex items-center gap-1 text-[11px] font-semibold hover:text-red-500"
           >
             <Trash2 size={11} /> Remove banner
@@ -516,8 +577,17 @@ export default function CourseCreateForm({
         disabled={busy || uploadingBanner || !selectedSubject || (adminMode && !teacherId) || Boolean(scheduleError)}
         className="bg-accent hover:bg-accent-hover font-ui w-full rounded-lg py-2 text-[12.5px] font-semibold text-white disabled:opacity-60 dark:text-bg"
       >
-        {busy ? 'Creating…' : 'Create course'}
+        {busy ? (editing ? 'Saving…' : 'Creating…') : editing ? 'Save changes' : 'Create course'}
       </button>
+      {onCancel && (
+        <button
+          type="button"
+          onClick={onCancel}
+          className="font-ui text-muted hover:text-text w-full rounded-lg py-1.5 text-[12px] font-semibold cursor-pointer"
+        >
+          Cancel
+        </button>
+      )}
     </form>
   )
 }

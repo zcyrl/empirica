@@ -36,6 +36,7 @@
  *     remove {u}                     remove an admitted student
  *     mute {u, m} | {all, m}         mute (m=true) / unmute a student
  *     lower {u} | {all}              lower a raised hand
+ *     rec {on}                       teacher started/stopped recording on their device
  *   student → server
  *     hand {up}                      raise / lower own hand
  *   any → server
@@ -51,6 +52,7 @@
  *     wait {}                        waiting for the teacher to admit you
  *     teacher {on}                   teacher connected? (students)
  *     end {}                         session ended
+ *     rec {on}                       the teacher is recording (shown to everyone)
  *     media {}                       re-sync voice/camera (Cloudflare Realtime)
  *     … plus every teacher board message above, relayed verbatim.
  */
@@ -107,6 +109,7 @@ type Person = {
   status: Status
   muted: number
   hand: number
+  guest: number
 }
 
 const MAX_MSG_BYTES = 512 * 1024
@@ -191,6 +194,8 @@ export class BoardRoom extends DurableObject<Env> {
   private nudgeQueued = { teacher: false, students: false }
   /** Board (teacher_sessions) id, learnt from the `x-board-id` header. */
   private boardId: string | null = null
+  /** The teacher is recording this session on their own device. */
+  private recording = false
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -219,6 +224,7 @@ export class BoardRoom extends DurableObject<Env> {
       } else if (row.k === 'active') this.active = row.v
       else if (row.k === 'ended') this.ended = row.v === '1'
       else if (row.k === 'boardId') this.boardId = row.v
+      else if (row.k === 'recording') this.recording = row.v === '1'
     }
     const top = this.sql.exec<{ s: number | null }>(`SELECT MAX(seq) AS s FROM strokes`).one()
     this.seq = top.s ?? 0
@@ -239,6 +245,12 @@ export class BoardRoom extends DurableObject<Env> {
       `CREATE TABLE IF NOT EXISTS people (uid TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT NOT NULL, status TEXT NOT NULL, muted INTEGER NOT NULL DEFAULT 1, hand INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL)`,
     )
     for (const q of MEDIA_SCHEMA) this.sql.exec(q)
+    // v2: invited guests (not enrolled) are labelled for the teacher.
+    try {
+      this.sql.exec(`ALTER TABLE people ADD COLUMN guest INTEGER NOT NULL DEFAULT 0`)
+    } catch {
+      /* column already exists */
+    }
   }
 
   /**
@@ -313,13 +325,16 @@ export class BoardRoom extends DurableObject<Env> {
             void this.ctx.storage.setAlarm(leftAt + HOST_ABSENT_AUTO_END_MS)
           }
         }
-        const person = this.upsertPerson(uid, name, code)
+        const person = this.upsertPerson(uid, name, code, request.headers.get('x-board-guest') === '1')
         const ok = person.status === 'approved'
         this.setAtt(server, { role, uid, name, code, ok })
         server.send(JSON.stringify({ t: 'teacher', on: this.teacherOnline() }))
         this.sendMe(server, person)
         if (ok) this.sendInit(server, role)
-        else server.send('{"t":"wait"}')
+        else {
+          server.send('{"t":"wait"}')
+          if (this.recording) server.send('{"t":"rec","on":true}')
+        }
         this.sendRoster()
       }
       this.sendPresence()
@@ -517,6 +532,8 @@ export class BoardRoom extends DurableObject<Env> {
         this.live.clear()
         this.broadcast({ t: 'teacher', on: false }, 'viewer')
         this.broadcast({ t: 'ptr', tab: null }, 'viewer')
+        // The recording lives on the teacher's device; if they left, it stopped.
+        if (this.recording) this.setRecording(false)
         if (!this.ended) {
           const leftAt = Date.now()
           this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('hostLeftAt', ?)`, String(leftAt))
@@ -652,36 +669,38 @@ export class BoardRoom extends DurableObject<Env> {
   }
 
   private person(uid: string): Person | null {
-    const rows = this.sql.exec<Person>(`SELECT uid, name, code, status, muted, hand FROM people WHERE uid = ?`, uid).toArray()
+    const rows = this.sql.exec<Person>(`SELECT uid, name, code, status, muted, hand, guest FROM people WHERE uid = ?`, uid).toArray()
     return rows[0] ?? null
   }
 
   private people(): Person[] {
     return this.sql
-      .exec<Person>(`SELECT uid, name, code, status, muted, hand FROM people ORDER BY updated DESC LIMIT 500`)
+      .exec<Person>(`SELECT uid, name, code, status, muted, hand, guest FROM people ORDER BY updated DESC LIMIT 500`)
       .toArray()
   }
 
   /** Record a student's arrival; a declined/removed student asks again. */
-  private upsertPerson(uid: string, name: string, code: string): Person {
+  private upsertPerson(uid: string, name: string, code: string, guest: boolean): Person {
     const now = Date.now()
     const existing = this.person(uid)
     if (!existing) {
       this.sql.exec(
-        `INSERT INTO people (uid, name, code, status, muted, hand, updated) VALUES (?, ?, ?, 'pending', 1, 0, ?)`,
+        `INSERT INTO people (uid, name, code, status, muted, hand, updated, guest) VALUES (?, ?, ?, 'pending', 1, 0, ?, ?)`,
         uid,
         name,
         code,
         now,
+        guest ? 1 : 0,
       )
     } else {
       const status = existing.status === 'approved' ? 'approved' : 'pending'
       this.sql.exec(
-        `UPDATE people SET name = ?, code = ?, status = ?, updated = ? WHERE uid = ?`,
+        `UPDATE people SET name = ?, code = ?, status = ?, updated = ?, guest = ? WHERE uid = ?`,
         name,
         code,
         status,
         now,
+        guest ? 1 : 0,
         uid,
       )
     }
@@ -716,7 +735,7 @@ export class BoardRoom extends DurableObject<Env> {
     }
     const p = this.people()
       .filter((x) => x.status === 'approved' || (x.status === 'pending' && online.has(x.uid)))
-      .map((x) => ({ u: x.uid, n: x.name, c: x.code, s: x.status, on: online.has(x.uid), m: x.muted === 1, h: x.hand }))
+      .map((x) => ({ u: x.uid, n: x.name, c: x.code, s: x.status, on: online.has(x.uid), m: x.muted === 1, h: x.hand, g: x.guest === 1 }))
     const data = JSON.stringify({ t: 'roster', p })
     for (const ws of to ? [to] : this.ctx.getWebSockets('teacher')) {
       try {
@@ -737,6 +756,12 @@ export class BoardRoom extends DurableObject<Env> {
       case 'mute':
       case 'lower':
         return this.handlePeople(m)
+      case 'rec': {
+        const on = m.on === true
+        if (on === this.recording) return
+        this.setRecording(on)
+        return
+      }
       case 's0': {
         const s = cleanStroke({ ...m, p: [] }, this.tabs)
         if (!s) return
@@ -902,6 +927,13 @@ export class BoardRoom extends DurableObject<Env> {
     else this.sql.exec(`DELETE FROM meta WHERE k = 'active'`)
   }
 
+  private setRecording(on: boolean) {
+    this.recording = on
+    this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('recording', ?)`, on ? '1' : '0')
+    this.log('room.recording', { on })
+    this.broadcast({ t: 'rec', on })
+  }
+
   private setEnded(v: boolean) {
     this.ended = v
     this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('ended', ?)`, v ? '1' : '0')
@@ -926,6 +958,7 @@ export class BoardRoom extends DurableObject<Env> {
     void this.ctx.storage.deleteAlarm()
     this.live.clear()
     this.sql.exec(`UPDATE people SET hand = 0, muted = 1`)
+    if (this.recording) this.setRecording(false)
     this.broadcast({ t: 'end', reason })
     const closeMsg =
       reason === 'host_absent'
@@ -954,6 +987,7 @@ export class BoardRoom extends DurableObject<Env> {
         view: this.view,
         live: [...this.live.values()],
         teacher: this.teacherOnline(),
+        rec: this.recording,
       }),
     )
     // Stream persisted strokes in bounded chunks so one frame never gets huge.
@@ -991,7 +1025,8 @@ export class BoardRoom extends DurableObject<Env> {
   private broadcast(msg: unknown, tag?: Role) {
     const data = JSON.stringify(msg)
     const t = (msg as { t?: string }).t
-    const toPending = t === 'teacher' || t === 'end'
+    // Waiting students also learn the teacher is online, the session ended, or it is being recorded.
+    const toPending = t === 'teacher' || t === 'end' || t === 'rec'
     for (const ws of this.ctx.getWebSockets(tag)) {
       if (!toPending && !this.att(ws)?.ok) continue
       try {

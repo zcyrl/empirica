@@ -15,6 +15,20 @@ import { checkRate, clientIp } from './_rate-limit.js'
 import { studentCodeForId } from './_student-id.js'
 import { verifyTurnstile } from './_turnstile.js'
 import { boardStub, handleBoardRoute, isBoardAssetUpload, isBoardMediaCall } from './_board'
+import {
+  BOARD_INVITE_TTL_MS,
+  LIVE_GRANT_TTL_MS,
+  LIVE_INVITE_TTL_MS,
+  dropInvite,
+  grantInvite,
+  hasInviteGrant,
+  inviteNonce,
+  inviteSecret,
+  resetInvite,
+  shareSig,
+  signInvite,
+  verifyInvite,
+} from './_invites.js'
 import { handleAdminMoney, ledgerPlanPayment, ledgerTherapyPayment } from './_money'
 import { recordLedger, setLedgerStatus, type LedgerStatus } from './_ledger'
 import { accessibleCourseIds, accessToTeacher, courseAccess } from './_access'
@@ -139,7 +153,7 @@ const PBKDF2_DEFAULT_ITERATIONS = 50_000
 const PBKDF2_MIN_ITERATIONS = 50_000
 const PBKDF2_MAX_ITERATIONS = 600_000
 /** Version of /terms/ that is accepted by continuing to use the service. */
-const TERMS_VERSION = '2026-12-14'
+const TERMS_VERSION = '2026-12-15'
 const BAN_RETENTION_DAYS = 90
 const BAN_RETENTION_MS = BAN_RETENTION_DAYS * 24 * 60 * 60 * 1000
 const ANONYMOUS_RETENTION_DAYS = 7
@@ -1072,6 +1086,10 @@ async function userFromRequest(env: Env, request: Request): Promise<UserRow | nu
   return row
 }
 
+/** Who may show a profile banner: teachers, therapists and admins (not students). */
+const canHaveBanner = (u: { role?: string | null; is_admin?: number | null }) =>
+  u.is_admin === 1 || u.role === 'teacher' || u.role === 'therapist'
+
 const publicUser = (u: UserRow) => ({
   id: u.id,
   email: u.email,
@@ -1082,7 +1100,7 @@ const publicUser = (u: UserRow) => ({
   /** Stable public ID used for support lookup and the video watermark. */
   studentCode: u.student_code ?? null,
   avatarUrl: u.avatar_url,
-  bannerUrl: u.banner_url,
+  bannerUrl: canHaveBanner(u) ? u.banner_url : null,
   newsletterOptIn: u.newsletter_opt_in === 1,
   role: u.role,
   isAdmin: u.is_admin === 1,
@@ -1246,6 +1264,7 @@ async function deleteUserPermanently(env: Env, user: { id: string; email: string
     env.DB.prepare('DELETE FROM rate_limits WHERE key = ?1').bind(`login:em:${user.email.toLowerCase()}`),
     env.DB.prepare('DELETE FROM users WHERE id = ?1').bind(user.id),
   ])
+  await env.DB.prepare('DELETE FROM session_invite_grants WHERE user_id = ?1').bind(user.id).run().catch(() => {})
 }
 
 /** Lazy cleanup: called when the admin user list loads. */
@@ -2737,7 +2756,9 @@ async function studentRoomAccess(env: Env, userId: string, roomName: string): Pr
     }>()
   if (!teacher || !teacher.user_id || teacher.room_status !== 'active') return null
 
-  if (!(await accessToTeacher(env, userId, teacher.id))) return null
+  // Enrolled with this teacher, or holding a live invite for this room.
+  const guest = !(await accessToTeacher(env, userId, teacher.id))
+  if (guest && !(await hasInviteGrant(env, `live:${teacher.id}`, userId))) return null
 
   const unlimited = teacher.override_unlimited === 1
   const quote = calculatePlanQuote(
@@ -3103,6 +3124,144 @@ const COURSE_COLS = `
   COALESCE(u.avatar_url, t.avatar_url, CASE t.id WHEN 1 THEN '/img/t1.svg' WHEN 2 THEN '/img/t2.svg' ELSE '/img/t3.svg' END) AS teacher_avatar_url,
   (SELECT COUNT(*) FROM lessons l WHERE l.course_id = c.id) AS lesson_count`
 const COURSE_SELECT = `SELECT ${COURSE_COLS} FROM courses c JOIN teachers t ON t.id = c.teacher_id LEFT JOIN users u ON u.id = t.user_id`
+
+/* ───────────── course edit / delete (Teacher Portal and Admin Center) ───────────── */
+
+interface CourseEditBody {
+  name?: string
+  subject?: string
+  subjectCode?: string
+  board?: string
+  level?: string
+  examSession?: string
+  price?: number
+  installments?: number
+  installmentIntervalDays?: number
+  installmentAmounts?: unknown
+  description?: string
+  /** undefined = keep, null = remove, data URL = replace */
+  bannerUrl?: string | null
+}
+
+/**
+ * Apply an edit to an existing course with the same validation as creation.
+ * Price/installment changes apply to new enrolments only: existing payment
+ * plans keep the amounts they were created with.
+ */
+async function saveCourseEdits(
+  env: Env,
+  courseId: number,
+  body: CourseEditBody,
+  teacher: { name: string; hasInstapay: boolean },
+): Promise<{ ok: true } | { ok: false; status: number; error: string; instapayRequired?: boolean }> {
+  const name = clean(body.name, 120)
+  const subject = clean(body.subject, 60)
+  const level = clean(body.level, 60)
+  if (!name || !subject || !level) return { ok: false, status: 400, error: 'Name, subject and level are required.' }
+  const terms = parseCoursePaymentTerms(body.price, body.installments, body.installmentIntervalDays, body.installmentAmounts)
+  if (terms.error) return { ok: false, status: 400, error: terms.error }
+  if (terms.price && !teacher.hasInstapay)
+    return {
+      ok: false,
+      status: 409,
+      error: `${teacher.name} has not saved an InstaPay payment link yet, so the course cannot be paid.`,
+      instapayRequired: true,
+    }
+  let bannerSql = ''
+  const params: unknown[] = [
+    name,
+    subject,
+    clean(body.subjectCode, 30) || null,
+    clean(body.board, 40) || null,
+    level,
+    clean(body.examSession, 40) || null,
+    terms.price,
+    terms.installments,
+    terms.intervalDays,
+    terms.installments > 1 ? JSON.stringify(terms.amountsMinor) : null,
+    clean(body.description, 1000) || null,
+  ]
+  if (body.bannerUrl === null) {
+    bannerSql = ', banner_url = NULL'
+  } else if (typeof body.bannerUrl === 'string') {
+    const b = body.bannerUrl.trim()
+    if (b.length > 1_500_000 || !SAFE_DATA_IMAGE_RE.test(b))
+      return { ok: false, status: 400, error: 'The cover photo must be a PNG, JPEG or WebP image under 1.5 MB.' }
+    bannerSql = `, banner_url = ?${params.length + 1}`
+    params.push(b)
+  }
+  params.push(courseId)
+  await env.DB.prepare(
+    `UPDATE courses SET name = ?1, subject = ?2, subject_code = ?3, board = ?4, level = ?5, exam_session = ?6,
+       price = ?7, installments = ?8, installment_interval_days = ?9, installment_amounts_minor = ?10,
+       description = ?11${bannerSql} WHERE id = ?${params.length}`,
+  )
+    .bind(...params)
+    .run()
+  return { ok: true }
+}
+
+/**
+ * Delete a course and its content. Refused while anyone is enrolled or any
+ * payment exists, so student access and money records are never lost.
+ */
+async function deleteCourseSafely(
+  env: Env,
+  courseId: number,
+): Promise<{ ok: true; name: string } | { ok: false; status: number; error: string }> {
+  const course = await env.DB.prepare('SELECT id, name FROM courses WHERE id = ?1')
+    .bind(courseId)
+    .first<{ id: number; name: string }>()
+  if (!course) return { ok: false, status: 404, error: 'Course not found.' }
+  const enrolled = await env.DB.prepare('SELECT COUNT(*) AS n FROM enrollments WHERE course_id = ?1')
+    .bind(courseId)
+    .first<{ n: number }>()
+  if ((enrolled?.n ?? 0) > 0)
+    return {
+      ok: false,
+      status: 409,
+      error: `${enrolled!.n} student(s) are enrolled. Remove their enrolments first, or keep the course.`,
+    }
+  const paid = await env.DB.prepare(
+    'SELECT (SELECT COUNT(*) FROM course_payment_plans WHERE course_id = ?1) + (SELECT COUNT(*) FROM course_payments WHERE course_id = ?1) AS n',
+  )
+    .bind(courseId)
+    .first<{ n: number }>()
+    .catch(() => ({ n: 0 }))
+  if ((paid?.n ?? 0) > 0)
+    return { ok: false, status: 409, error: 'This course has payment records, which must be kept. It cannot be deleted.' }
+  const lessons = await env.DB.prepare('SELECT storage_path FROM lessons WHERE course_id = ?1 AND storage_path IS NOT NULL')
+    .bind(courseId)
+    .all<{ storage_path: string }>()
+  // Created lazily by the homework feature, so it may not exist yet.
+  await env.DB.prepare('DELETE FROM homework_completions WHERE homework_id IN (SELECT id FROM homework WHERE course_id = ?1)')
+    .bind(courseId)
+    .run()
+    .catch(() => {})
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM homework WHERE course_id = ?1').bind(courseId),
+    env.DB.prepare('DELETE FROM lesson_progress WHERE lesson_id IN (SELECT id FROM lessons WHERE course_id = ?1)').bind(courseId),
+    env.DB.prepare('DELETE FROM watch_positions WHERE lesson_id IN (SELECT id FROM lessons WHERE course_id = ?1)').bind(courseId),
+    env.DB.prepare('DELETE FROM lessons WHERE course_id = ?1').bind(courseId),
+    env.DB.prepare('DELETE FROM courses WHERE id = ?1').bind(courseId),
+  ])
+  // Hosted videos (R2), if that feature is enabled. Best effort.
+  if (env.VIDEO) {
+    for (const l of lessons.results || []) {
+      try {
+        let cursor: string | undefined
+        do {
+          const page = await env.VIDEO.list({ prefix: `${l.storage_path.replace(/\/+$/, '')}/`, cursor })
+          if (page.objects.length) await env.VIDEO.delete(page.objects.map((o) => o.key))
+          cursor = page.truncated ? page.cursor : undefined
+        } while (cursor)
+      } catch {
+        /* storage cleanup is not critical */
+      }
+    }
+  }
+  return { ok: true, name: course.name }
+}
 
 async function isEnrolled(env: Env, userId: string, courseId: number, isAdmin = false): Promise<boolean> {
   if (isAdmin) return true
@@ -3601,8 +3760,10 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       if (avatarCheck.error) return json({ error: `Avatar: ${avatarCheck.error}` }, 400)
       avatarUrl = avatarCheck.value
     }
-    let bannerUrl = user.banner_url
-    if (body.bannerUrl !== undefined) {
+    // Profile banners are for teachers, therapists and admins only.
+    const mayBanner = canHaveBanner(user)
+    let bannerUrl = mayBanner ? user.banner_url : null
+    if (body.bannerUrl !== undefined && mayBanner) {
       const bannerCheck = sanitizeImageUrl(body.bannerUrl, 1_800_000, true)
       if (bannerCheck.error) return json({ error: `Banner: ${bannerCheck.error}` }, 400)
       bannerUrl = bannerCheck.value
@@ -4052,27 +4213,18 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
 
     // All courses with their current teacher — used by the admin assignment UI.
     if (path === '/api/admin/courses' && method === 'GET') {
-      const { results } = await env.DB.prepare(
-        `SELECT c.id, c.name, c.subject, c.level, c.exam_session, c.price, c.created_at,
-                t.id AS teacher_id, t.name AS teacher_name,
-                (SELECT COUNT(*) FROM lessons l WHERE l.course_id = c.id) AS lesson_count,
-                (SELECT COUNT(*) FROM enrollments e WHERE e.course_id = c.id) AS student_count
-         FROM courses c JOIN teachers t ON t.id = c.teacher_id
-         ORDER BY c.created_at DESC, c.id DESC`,
-      ).all<Record<string, unknown>>()
+      const { results } = await env.DB.prepare(`${COURSE_SELECT} ORDER BY c.created_at DESC, c.id DESC`).all<CourseRow>()
+      const { results: counts } = await env.DB.prepare(
+        'SELECT course_id, COUNT(*) AS n FROM enrollments GROUP BY course_id',
+      ).all<{ course_id: number; n: number }>()
+      const students = new Map((counts || []).map((r) => [r.course_id, r.n]))
+      const { results: created } = await env.DB.prepare('SELECT id, created_at FROM courses').all<{ id: number; created_at: number }>()
+      const createdAt = new Map((created || []).map((r) => [r.id, r.created_at]))
       return json(
         (results || []).map((r) => ({
-          id: r.id,
-          name: r.name,
-          subject: r.subject,
-          level: r.level,
-          examSession: r.exam_session,
-          price: r.price,
-          teacherId: r.teacher_id,
-          teacherName: r.teacher_name,
-          lessonCount: r.lesson_count,
-          studentCount: r.student_count,
-          createdAt: r.created_at,
+          ...mapCourse(r),
+          studentCount: students.get(r.id) ?? 0,
+          createdAt: createdAt.get(r.id) ?? null,
         })),
       )
     }
@@ -4161,6 +4313,30 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
 
     // Assign one or many courses to a teacher. Courses keep their lessons and
     // enrollments; only the owning teacher room changes.
+    const adminCourse = path.match(/^\/api\/admin\/courses\/(\d+)$/)
+    if (adminCourse && (method === 'PUT' || method === 'DELETE')) {
+      const courseId = Number(adminCourse[1])
+      const row = await env.DB.prepare(
+        'SELECT c.id, t.name AS teacher_name, t.instapay_link_enc FROM courses c JOIN teachers t ON t.id = c.teacher_id WHERE c.id = ?1',
+      )
+        .bind(courseId)
+        .first<{ id: number; teacher_name: string; instapay_link_enc: string | null }>()
+      if (!row) return json({ error: 'Course not found.' }, 404)
+      if (method === 'PUT') {
+        const res = await saveCourseEdits(env, courseId, await readJson<CourseEditBody>(request), {
+          name: row.teacher_name,
+          hasInstapay: !!row.instapay_link_enc,
+        })
+        if ('error' in res) return json({ error: res.error, instapayRequired: res.instapayRequired }, res.status)
+        await auditAdmin(env, user.id, 'course.update', String(courseId))
+        return json({ ok: true })
+      }
+      const res = await deleteCourseSafely(env, courseId)
+      if ('error' in res) return json({ error: res.error }, res.status)
+      await auditAdmin(env, user.id, 'course.delete', String(courseId), 'name' in res ? res.name : null)
+      return json({ ok: true })
+    }
+
     if (path === '/api/admin/courses/assign' && method === 'POST') {
       const body = await readJson<{ courseIds?: unknown; teacherId?: unknown }>(request)
       const teacherId = Number(body.teacherId)
@@ -4653,6 +4829,65 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   }
   const teacher = user.role === 'teacher' || user.is_admin === 1
 
+  /* ---------- invite links (any signed-in account may ask to join one session) ---------- */
+  if (path === '/api/invites/redeem' && method === 'POST') {
+    const secret = inviteSecret(env)
+    if (!secret) return json({ error: 'Invite links are not available on this server.' }, 503)
+    const body = await readJson<{ kind?: string; id?: unknown; room?: string; token?: string }>(request, 4_000)
+    let scope: string | null = null
+    let path_: string | null = null
+    if (body.kind === 'board') {
+      const id = Number(body.id)
+      if (!Number.isSafeInteger(id) || id <= 0) return json({ error: 'This invite link is not valid.' }, 400)
+      const b = await env.DB.prepare(
+        `SELECT ts.id, t.user_id AS teacher_user_id, t.room_status FROM teacher_sessions ts
+         JOIN teachers t ON t.id = ts.teacher_id WHERE ts.id = ?1 AND ts.kind = 'board'`,
+      )
+        .bind(id)
+        .first<{ id: number; teacher_user_id: string | null; room_status: string }>()
+      if (!b || b.room_status !== 'active') return json({ error: 'This session is no longer available.' }, 404)
+      path_ = `/board/${id}`
+      if (b.teacher_user_id === user.id) return json({ ok: true, path: path_ })
+      scope = `board:${id}`
+    } else if (body.kind === 'live') {
+      const teacherId = Number(body.id) || liveTeacherRoomId(typeof body.room === 'string' ? body.room : '') || 0
+      const t = await env.DB.prepare('SELECT id, user_id, room_status FROM teachers WHERE id = ?1')
+        .bind(teacherId)
+        .first<{ id: number; user_id: string | null; room_status: string }>()
+      if (!t || t.room_status !== 'active') return json({ error: 'This class is no longer available.' }, 404)
+      path_ = `/live/student/${liveRoomName(t.id)}`
+      if (t.user_id === user.id) return json({ ok: true, path: '/live/teacher' })
+      scope = `live:${t.id}`
+    } else return json({ error: 'This invite link is not valid.' }, 400)
+
+    const current = await env.DB.prepare('SELECT nonce FROM session_invites WHERE scope = ?1')
+      .bind(scope)
+      .first<{ nonce: string }>()
+      .catch(() => null)
+    const check = current
+      ? await verifyInvite(secret, scope, current.nonce, String(body.token || ''))
+      : ({ ok: false, reason: 'invalid' } as const)
+    if (!('expMs' in check)) {
+      const reason = 'reason' in check ? check.reason : 'invalid'
+      // Failed attempts are limited per account (tokens are 256-bit; this just stops noise).
+      if (!(await checkRate(env, `invite-fail:user:${user.id}`, 20, 60 * 60 * 1000)))
+        return json({ error: 'Too many invalid invite links. Try again later.' }, 429)
+      return json(
+        {
+          error:
+            reason === 'expired'
+              ? 'This invite link has expired. Ask your teacher for a new one.'
+              : 'This invite link is not valid any more. Ask your teacher for a new one.',
+          code: `invite_${reason}`,
+        },
+        403,
+      )
+    }
+    await grantInvite(env, scope, user.id, current!.nonce, body.kind === 'live' ? Date.now() + LIVE_GRANT_TTL_MS : null)
+    await auditAdmin(env, user.id, 'invite.redeem', scope)
+    return json({ ok: true, path: path_ })
+  }
+
   /* ---------- board sessions (realtime teacher writing board) ---------- */
   if (path.startsWith('/api/boards/')) {
     const lk = liveKitConfig(env)
@@ -4730,7 +4965,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
    *  issued here; the student polls /join-status until the teacher accepts. */
   if (path === '/api/livekit/join-request' && method === 'POST') {
     if (teacher) return json({ error: 'Teachers do not need to request access.' }, 403)
-    if (user.role !== 'student') return json({ error: 'Forbidden — students only.' }, 403)
+    if (user.role !== 'student' && user.role !== 'therapist') return json({ error: 'Forbidden — students only.' }, 403)
     if (!(await checkRate(env, `livekit-join:${user.id}`, 30, 60_000)))
       return json({ error: 'Too many join requests. Wait a moment.' }, 429)
 
@@ -4807,7 +5042,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   /** Student: poll the waiting room. Approved + teacher present returns a token. */
   if (path === '/api/livekit/join-status' && method === 'GET') {
     if (teacher) return json({ error: 'Forbidden — students only.' }, 403)
-    if (user.role !== 'student') return json({ error: 'Forbidden — students only.' }, 403)
+    if (user.role !== 'student' && user.role !== 'therapist') return json({ error: 'Forbidden — students only.' }, 403)
 
     const roomName = clean(url.searchParams.get('roomName'), 80)
     const access = await studentRoomAccess(env, user.id, roomName)
@@ -5127,12 +5362,14 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       try {
         const rows = await env.DB.prepare(
           `SELECT r.identity, r.user_id, r.requested_at,
-                  u.display_name, u.first_name, u.last_name
+                  u.display_name, u.first_name, u.last_name,
+                  NOT EXISTS (SELECT 1 FROM enrollments e JOIN courses c ON c.id = e.course_id
+                              WHERE e.user_id = r.user_id AND c.teacher_id = ?3) AS guest
            FROM live_join_requests r JOIN users u ON u.id = r.user_id
            WHERE r.room_name = ?1 AND r.status = 'pending' AND r.expires_at > ?2
            ORDER BY r.requested_at ASC`,
         )
-          .bind(roomName, now)
+          .bind(roomName, now, room.id)
           .all<{
             identity: string
             user_id: string
@@ -5140,13 +5377,15 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
             display_name: string | null
             first_name: string | null
             last_name: string | null
+            guest: number
           }>()
         waiting = (rows.results || []).map((row) => ({
           identity: row.identity,
+          // Invited guests are not enrolled with this teacher; say so before they are accepted.
           name:
-            row.display_name ||
-            [row.first_name, row.last_name].filter(Boolean).join(' ') ||
-            aliasFor(row.user_id),
+            (row.display_name ||
+              [row.first_name, row.last_name].filter(Boolean).join(' ') ||
+              aliasFor(row.user_id)) + (row.guest ? ' · Guest' : ''),
           alias: aliasFor(row.user_id),
           requestedAt: row.requested_at,
         }))
@@ -5403,7 +5642,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       })
     }
 
-    if (user.role !== 'student') return json({ error: 'Forbidden — students only.' }, 403)
+    if (user.role !== 'student' && user.role !== 'therapist') return json({ error: 'Forbidden — students only.' }, 403)
     const access = await studentRoomAccess(env, user.id, roomName)
     if (!access) return json({ error: 'You are not enrolled in this class.' }, 403)
 
@@ -5561,6 +5800,26 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   }
 
   /** Teacher: end the class for everyone. */
+  // The teacher records the class on their own device; students must be told.
+  if (path === '/api/livekit/recording' && method === 'POST') {
+    if (!teacher) return json({ error: 'Forbidden — teachers only.' }, 403)
+    const room = await liveTeacherRow(env, user.id)
+    if (!room) return json({ error: 'No teacher room linked to this account.' }, 403)
+    if (!liveKitConfig(env)) return json({ error: 'Live classes are not configured.' }, 503)
+    const body = await readJson<{ on?: boolean }>(request, 1_000)
+    const on = body.on === true
+    const roomName = liveRoomName(room.id)
+    try {
+      // Metadata: students who join later still see it. Data: everyone now.
+      await livekitRoomApi(env, 'UpdateRoomMetadata', { room: roomName, metadata: JSON.stringify({ recording: on }) }, { room: roomName, roomAdmin: true })
+      await sendLiveControl(env, roomName, { type: 'recording', on }, [])
+    } catch {
+      return json({ error: 'Could not tell students about the recording. Try again.' }, 502)
+    }
+    await auditAdmin(env, user.id, on ? 'live.recording_start' : 'live.recording_stop', roomName)
+    return json({ ok: true })
+  }
+
   if (path === '/api/livekit/room/end' && method === 'POST') {
     if (!teacher) return json({ error: 'Forbidden — teachers only.' }, 403)
     const room = await liveTeacherRow(env, user.id)
@@ -7077,13 +7336,30 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       const name =
         user.display_name || [user.first_name, user.last_name].filter(Boolean).join(' ') || user.email.split('@')[0]
       await env.DB.prepare(
-        "INSERT INTO teachers (user_id, name, title, plan, plan_started_at) VALUES (?1, ?2, 'Platform admin', 'yearly', ?3)",
+        "INSERT INTO teachers (user_id, name, title, plan, plan_started_at, override_unlimited) VALUES (?1, ?2, 'Platform admin', 'yearly', ?3, 1)",
       )
         .bind(user.id, name, Date.now())
         .run()
       room = await myTeacherRow(env, user.id)
     }
     if (!room) return json({ error: 'No teacher room linked to this account yet.' }, 403)
+    // The platform owner's own room never hits plan caps or expiry.
+    if (user.is_admin === 1) {
+      const exp = effectivePlanExpiresAt(room.plan, room.plan_started_at, room.plan_expires_at)
+      const needsPlan = !room.plan || room.plan === 'free' || (exp !== null && exp <= Date.now() + 7 * 86_400_000)
+      if (room.override_unlimited !== 1 || needsPlan || room.room_status !== 'active') {
+        await env.DB.prepare(
+          `UPDATE teachers SET override_unlimited = 1, room_status = 'active',
+             plan = CASE WHEN ?2 = 1 THEN 'yearly' ELSE plan END,
+             plan_started_at = CASE WHEN ?2 = 1 THEN ?3 ELSE plan_started_at END,
+             plan_expires_at = CASE WHEN ?2 = 1 THEN NULL ELSE plan_expires_at END
+           WHERE id = ?1`,
+        )
+          .bind(room.id, needsPlan ? 1 : 0, Date.now())
+          .run()
+        room = (await myTeacherRow(env, user.id))!
+      }
+    }
     if (room.room_status === 'suspended' && user.is_admin !== 1)
       return json({ error: 'Your room is suspended. Contact the admin.' }, 403)
     const state = await roomState(env, room)
@@ -7135,6 +7411,22 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     }
 
     if (path === '/api/teacher/room' && method === 'GET') return json(state)
+
+    // Live video class invite + share links for this teacher's room.
+    if ((path === '/api/teacher/invites/live' && method === 'GET') || (path === '/api/teacher/invites/live/reset' && method === 'POST')) {
+      const secret = inviteSecret(env)
+      if (!secret) return json({ error: 'Invite links are not available on this server.' }, 503)
+      const scope = `live:${room.id}`
+      const nonce = method === 'POST' ? await resetInvite(env, scope, user.id) : await inviteNonce(env, scope, user.id)
+      if (method === 'POST') await auditAdmin(env, user.id, 'invite.reset', scope)
+      const origin = new URL(request.url).origin
+      const token = await signInvite(secret, scope, nonce, Date.now() + LIVE_INVITE_TTL_MS)
+      return json({
+        inviteUrl: `${origin}/share/live/${room.id}?invite=${encodeURIComponent(token)}`,
+        shareUrl: `${origin}/share/live/${room.id}?k=${await shareSig(secret, 'live', room.id)}`,
+        expiresAt: Date.now() + LIVE_INVITE_TTL_MS,
+      })
+    }
 
     if (path === '/api/teacher/instapay' && method === 'GET') {
       const row = await env.DB.prepare(
@@ -7302,6 +7594,28 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         )
         .run()
       return json({ ok: true, id: res.meta.last_row_id })
+    }
+
+    const teacherCourse = path.match(/^\/api\/teacher\/courses\/(\d+)$/)
+    if (teacherCourse && (method === 'PUT' || method === 'DELETE')) {
+      const courseId = Number(teacherCourse[1])
+      const own = await env.DB.prepare('SELECT id FROM courses WHERE id = ?1 AND teacher_id = ?2')
+        .bind(courseId, room.id)
+        .first()
+      if (!own) return json({ error: 'Course not found in your room.' }, 404)
+      if (method === 'PUT') {
+        const res = await saveCourseEdits(env, courseId, await readJson<CourseEditBody>(request), {
+          name: 'Your room',
+          hasInstapay: room.instapay_configured === 1,
+        })
+        if ('error' in res) return json({ error: res.error, instapayRequired: res.instapayRequired }, res.status)
+        await auditAdmin(env, user.id, 'course.update', String(courseId))
+        return json({ ok: true })
+      }
+      const res = await deleteCourseSafely(env, courseId)
+      if ('error' in res) return json({ error: res.error }, res.status)
+      await auditAdmin(env, user.id, 'course.delete', String(courseId), 'name' in res ? res.name : null)
+      return json({ ok: true })
     }
 
     if (path === '/api/teacher/overview' && method === 'GET') {
@@ -7550,9 +7864,13 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           meet_url_enc: string | null
         }>()
       const out = []
+      const shareSecret = inviteSecret(env)
       for (const r of results || []) {
         const meetUrl = r.meet_url_enc ? await decryptAtRest(env, r.meet_url_enc) : null
+        const shareKind = r.kind === 'board' ? 'board' : r.provider === 'google_meet' || r.provider === 'zoom' ? 'external' : null
         out.push({
+          // Signed share-preview key (lets the preview show the session details).
+          shareKey: shareSecret && shareKind ? await shareSig(shareSecret, shareKind, r.id) : null,
           id: r.id,
           title: r.title,
           startsAt: r.starts_at,
@@ -7745,6 +8063,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       if (row?.kind === 'board' && env.BOARD) {
         await boardStub(env, sessionId).fetch('https://board/wipe', { method: 'POST' })
       }
+      if (row?.kind === 'board') await dropInvite(env, `board:${sessionId}`).catch(() => {})
       return json({ ok: true })
     }
 

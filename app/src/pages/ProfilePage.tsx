@@ -21,7 +21,7 @@ import {
   Bell,
   Loader2,
 } from 'lucide-react'
-import { useAuthStore } from '../store/authStore'
+import { useAuthStore, isTeacher, isTherapist } from '../store/authStore'
 import { useHideEmail } from '../store/emailPrivacyStore'
 import { useToastStore } from '../store/toastStore'
 import { processAvatarImage, processBannerImage } from '../lib/imageUtils'
@@ -32,6 +32,7 @@ import type { Overview } from '../lib/types'
 
 export default function ProfilePage() {
   const { user, updateProfile, changePassword, deleteAccount } = useAuthStore()
+  const canBanner = isTeacher(user) || isTherapist(user)
   const push = useToastStore((s) => s.push)
 
   const [overview, setOverview] = useState<Overview | null>(null)
@@ -331,7 +332,7 @@ export default function ProfilePage() {
         <p className="font-ui text-[13.5px] text-muted">Manage your account information and preferences</p>
       </header>
 
-      {/* Hero Profile Banner Card (Matching Image 2) */}
+      {/* Hero profile card. Custom banners: teachers, therapists and admins. */}
       <section className="relative overflow-hidden rounded-2xl border border-border bg-surface shadow-xs">
         {/* Banner Graphic Header */}
         <div className="relative h-36 sm:h-52 w-full overflow-hidden bg-gradient-to-r from-amber-600/90 via-amber-700 to-amber-900 group">
@@ -345,7 +346,8 @@ export default function ProfilePage() {
             <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,_var(--tw-gradient-stops))] from-white/15 to-transparent" />
           )}
 
-          {/* Banner Controls (Top Right Overlay) */}
+          {/* Banner Controls (Top Right Overlay) — teachers, therapists and admins only */}
+          {canBanner && (
           <div className="absolute top-3 right-3 flex items-center gap-2 z-10">
             <button
               type="button"
@@ -368,6 +370,7 @@ export default function ProfilePage() {
               </button>
             )}
           </div>
+          )}
 
           {/* Hidden Banner File Input */}
           <input

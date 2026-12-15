@@ -223,11 +223,49 @@ When LiveKit serves the board it reuses the live-class LiveKit project
 - Muting disconnects the teacher's listener at once and removes the student from
   their room; LiveKit identities and room names are hashes.
 
+### Invite and share links
+
+| Button | Who it is for | What it grants |
+| --- | --- | --- |
+| **Invite** | Anyone with an Empirica account, enrolled or not | Lets them *ask* to join this one session. They still wait until you admit them, and show as **Guest** in your list. |
+| **Share** | Your own students | Nothing extra: a preview link (WhatsApp banner) to a session they can already open. |
+
+How invites are protected:
+
+- **The link is signed.** The token is an HMAC of the session, a random per-session value and an expiry, using a key derived from `TOKEN_ENC_KEY`. Only the random value is stored (`session_invites`).
+  - A link for one board does not work for another board or a live class.
+  - Editing the expiry breaks the signature.
+- **Links expire on their own:** board links after 7 days, live-class links after 48 hours.
+- **Using a link records a grant** (`session_invite_grants`) for that signed-in account only.
+  - A board grant covers that board session only.
+  - A live-class grant lasts 12 hours.
+- **Reset invite link** (in the student list, or next to Invite in a live class) replaces the random value. Every old link and every grant stop working at once.
+- **The rest still applies:**
+  - guests must sign in;
+  - banned accounts are blocked;
+  - guests are read-only and blind like students;
+  - plan student caps count them;
+  - failed invite attempts are rate-limited;
+  - every use is written to the audit log.
+- **Public previews stay quiet.** `/share/...` shows the session title, teacher and time only for a signed Share link or a valid invite, so nobody can list sessions by guessing ids.
+
+### Recording
+
+A teacher can press **Record** (board header, live-class toolbar) to record the session to **their own device**. Nothing is uploaded, so there are no costs.
+
+- The browser asks what to capture; this tab is offered first. The tab's sound (students allowed to speak) is mixed with the teacher's microphone.
+- Every student sees a red **Recording** notice while it runs, waiting students included. If the notice cannot be delivered, recording stops at once.
+- The file is written to the browser's private storage as it records and saved to Downloads when recording stops. This happens on Stop, on the browser's Stop sharing, on End, or on leaving the page. If the tab crashes, the next visit offers **Save interrupted recording**.
+- Format: MP4 on recent Chrome/Edge, WebM otherwise. Recording needs a computer; iPad and phones cannot capture the screen.
+- The Terms allow this for teachers only and still forbid students and guests from recording.
+
 ### Access rules
 
 - Teacher: owns the session's teacher room → read/write. Opening the board starts it.
 - Student: `student` role, enrolled in a course of that teacher, room active,
   session started and not ended → read only.
+- Guest: any signed-in account holding a current invite grant for this board → read only,
+  same rules as a student, labelled Guest.
 - WebSocket upgrades require a same-origin `Origin` header.
 - Page uploads: teacher only, PNG/JPEG/WebP ≤ 2 MB each, 600 per 10 minutes.
 - **End** disconnects students (close code 4000) and keeps the board; reopening

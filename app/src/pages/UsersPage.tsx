@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../lib/api'
 import { useToastStore } from '../store/toastStore'
 import type { UserRow, Announcement, AdminCourse, AdminTeacher } from '../lib/types'
+import CourseManageActions from '../components/CourseManageActions'
 import Splash from '../components/Splash'
 import TeacherDrawer from '../components/TeacherDrawer'
 import CourseCreateForm from '../components/CourseCreateForm'
@@ -905,6 +906,14 @@ export default function UsersPage() {
                           {course.studentCount === 1 ? '' : 's'}
                           {course.price ? ` · EGP ${course.price}` : ' · Free'}
                         </p>
+                        <div className="mt-2.5">
+                          <CourseManageActions
+                            compact
+                            course={{ ...course, subjectCode: course.subjectCode ?? null, board: course.board ?? null, bannerUrl: course.bannerUrl ?? null }}
+                            endpointBase="/api/admin/courses"
+                            onChanged={() => void loadCourseData()}
+                          />
+                        </div>
                       </div>
 
                       <div className="w-full sm:w-[300px]">

@@ -376,6 +376,11 @@ export class BoardRealtime implements BoardMediaClient {
     this.resync()
   }
 
+  micTracks(): MediaStreamTrack[] {
+    const t = this.send.mic?.track
+    return t && t.readyState === 'live' ? [t] : []
+  }
+
   setAudienceSize(n: number) {
     this.audienceSize = Math.max(0, Math.floor(n) || 0)
   }

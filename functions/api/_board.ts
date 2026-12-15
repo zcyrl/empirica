@@ -35,6 +35,7 @@ import type { Env } from './[[route]]'
 import { accessToTeacher } from './_access'
 import { PLAN_ORDER, calculatePlanQuote, normalizeConferenceMode, normalizeStudentTier } from './_room-plans.js'
 import { pickMediaProvider } from './_board-media.js'
+import { BOARD_INVITE_TTL_MS, hasInviteGrant, inviteNonce, inviteSecret, resetInvite, shareSig, signInvite } from './_invites.js'
 
 type Json = (data: unknown, status?: number, headers?: Record<string, string>) => Response
 type CheckRate = (env: Env, key: string, limit: number, windowMs: number) => Promise<boolean>
@@ -174,7 +175,7 @@ const displayName = (u: BoardCtx['user']) =>
 export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
   const { request, env, path, method, user, json, livekit } = ctx
   const m = path.match(
-    /^\/api\/boards\/(\d+)(\/ws|\/assets(?:\/([a-f0-9]{64}))?|\/voice(?:\/(speak|listen|drop))?|\/media\/(session|push|unpush|pull|answer))?$/,
+    /^\/api\/boards\/(\d+)(\/ws|\/assets(?:\/([a-f0-9]{64}))?|\/voice(?:\/(speak|listen|drop))?|\/media\/(session|push|unpush|pull|answer)|\/invite(\/reset)?)?$/,
   )
   if (!m) return json({ error: 'Not found' }, 404)
   const id = Number(m[1])
@@ -183,6 +184,7 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
   const hash = m[3]
   const voiceAction = m[4] || ''
   const mediaOp = m[5] || ''
+  const inviteReset = !!m[6]
 
   let board = await loadBoard(env, id)
   if (!board) return json({ error: 'Board session not found.' }, 404)
@@ -233,15 +235,33 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
     }
   }
 
+  // Teacher: owns the room. Viewer: an enrolled student of that teacher, or any
+  // signed-in account holding a current invite grant for *this* board (guest).
   let role: 'teacher' | 'viewer' | null = null
+  let guest = false
   if (board.teacher_user_id === user.id) role = 'teacher'
-  else if (
-    board.room_status === 'active' &&
-    user.role === 'student' &&
-    (await accessToTeacher(env, user.id, board.teacher_id))
-  )
-    role = 'viewer'
+  else if (board.room_status === 'active') {
+    if (user.role === 'student' && (await accessToTeacher(env, user.id, board.teacher_id))) role = 'viewer'
+    else if (await hasInviteGrant(env, `board:${id}`, user.id)) {
+      role = 'viewer'
+      guest = true
+    }
+  }
   if (!role) return json({ error: 'You do not have access to this board.' }, 403)
+
+  /** Invite (any account may ask to join) and share (preview for people with access). */
+  const boardLinks = async (reset = false) => {
+    const secret = inviteSecret(env)
+    if (!secret) return null
+    const scope = `board:${id}`
+    const nonce = reset ? await resetInvite(env, scope, user.id) : await inviteNonce(env, scope, user.id)
+    const origin = new URL(request.url).origin
+    const token = await signInvite(secret, scope, nonce, Date.now() + BOARD_INVITE_TTL_MS)
+    return {
+      inviteUrl: `${origin}/share/board/${id}?invite=${encodeURIComponent(token)}`,
+      shareUrl: `${origin}/share/board/${id}?k=${await shareSig(secret, 'board', id)}`,
+    }
+  }
 
   const status = statusOf(board)
   const unlimited = board.override_unlimited === 1
@@ -285,6 +305,8 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
       teacherId: board.teacher_id,
       teacherName: board.teacher_name,
       role,
+      guest,
+      links: role === 'teacher' ? await boardLinks().catch(() => null) : null,
       status,
       configured: !!env.BOARD,
       voice: !!provider,
@@ -293,6 +315,15 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
       maxStudents,
       maxSessionMinutes,
     })
+  }
+
+  /* ---- invite links (teacher) ---- */
+  if (sub.startsWith('/invite')) {
+    if (role !== 'teacher') return json({ error: 'Only the teacher can manage invite links.' }, 403)
+    if (inviteReset ? method !== 'POST' : method !== 'GET') return json({ error: 'Method not allowed.' }, 405)
+    const links = await boardLinks(inviteReset)
+    if (!links) return json({ error: 'Invite links are not available on this server.' }, 503)
+    return json(links, 200, { 'cache-control': 'no-store' })
   }
 
   if (!env.BOARD) return json({ error: 'The board service is not configured on this deployment.' }, 503)
@@ -318,6 +349,7 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
     headers.set('x-board-name', encodeURIComponent(displayName(user).slice(0, 80)))
     headers.set('x-board-code', encodeURIComponent(user.student_code || ''))
     headers.set('x-board-max-students', String(maxStudents ?? 0))
+    headers.set('x-board-guest', guest ? '1' : '0')
     return boardStub(env, id).fetch('https://board/ws', { headers })
   }
 

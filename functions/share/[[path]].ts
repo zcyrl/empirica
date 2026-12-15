@@ -1,3 +1,5 @@
+import { inviteSecret, verifyInvite, verifyShareSig } from '../api/_invites.js'
+
 function escHtml(s: string): string {
   return String(s || '')
     .replace(/&/g, '&amp;')
@@ -36,12 +38,38 @@ export const onRequestGet: PagesFunction<Env> = async (ctx) => {
   let imagePath = '/img/og-live-v2.png'
   let eyebrow = 'Live class'
 
+  // Session details (title, teacher, time) are shown only for a signed share
+  // link (`k`) or a valid invite, so ids cannot be enumerated to learn them.
+  const env = ctx.env as unknown as { DB: D1Database; TOKEN_ENC_KEY?: string }
+  const secret = inviteSecret(env)
+  const inviteToken = url.searchParams.get('invite') || ''
+  // An invite is passed on to the app even if expired, so the person sees why.
+  const inviteQuery = /^[0-9a-z]{1,12}\.[A-Za-z0-9_-]{43}$/.test(inviteToken)
+    ? `?invite=${encodeURIComponent(inviteToken)}`
+    : ''
+  let authorized = false
+  if (secret && Number.isFinite(numId) && numId > 0) {
+    try {
+      if ((kind === 'board' || kind === 'live' || kind === 'external') && (await verifyShareSig(secret, kind, numId, url.searchParams.get('k'))))
+        authorized = true
+      else if (inviteQuery && (kind === 'board' || kind === 'live')) {
+        const scope = `${kind}:${numId}`
+        const row = await env.DB.prepare('SELECT nonce FROM session_invites WHERE scope = ?1')
+          .bind(scope)
+          .first<{ nonce: string }>()
+        if (row && 'expMs' in (await verifyInvite(secret, scope, row.nonce, inviteToken))) authorized = true
+      }
+    } catch {
+      authorized = false
+    }
+  }
+
   try {
     if (kind === 'board' && Number.isFinite(numId) && numId > 0) {
       imagePath = '/img/og-board-v2.png'
       eyebrow = 'Board class'
-      targetPath = `/app/board/${numId}`
-      const row = await ctx.env.DB.prepare(
+      targetPath = `/app/board/${numId}${inviteQuery}`
+      const row = !authorized ? null : await ctx.env.DB.prepare(
         `SELECT ts.title, ts.starts_at, t.name AS teacher_name
          FROM teacher_sessions ts
          LEFT JOIN teachers t ON t.id = ts.teacher_id
@@ -58,7 +86,7 @@ export const onRequestGet: PagesFunction<Env> = async (ctx) => {
       imagePath = '/img/og-live-v2.png'
       eyebrow = 'Live class'
       targetPath = `/app/live/external/${numId}`
-      const row = await ctx.env.DB.prepare(
+      const row = !authorized ? null : await ctx.env.DB.prepare(
         `SELECT ts.title, ts.starts_at, ts.provider, t.name AS teacher_name
          FROM teacher_sessions ts
          LEFT JOIN teachers t ON t.id = ts.teacher_id
@@ -77,13 +105,14 @@ export const onRequestGet: PagesFunction<Env> = async (ctx) => {
     } else if (kind === 'live' && Number.isFinite(numId) && numId > 0) {
       imagePath = '/img/og-live-v2.png'
       eyebrow = 'Live class'
-      targetPath = `/app/live/student/room_t${numId}`
-      const teacherRow = await ctx.env.DB.prepare('SELECT name FROM teachers WHERE id = ?1 LIMIT 1')
+      // Must match the server's room naming (liveRoomName): empirica-teacher-<id>.
+      targetPath = `/app/live/student/empirica-teacher-${numId}${inviteQuery}`
+      const teacherRow = !authorized ? null : await ctx.env.DB.prepare('SELECT name FROM teachers WHERE id = ?1 LIMIT 1')
         .bind(numId)
         .first<{ name: string | null }>()
         .catch(() => null)
       let sessionRow: { id: number; title: string | null; starts_at: number | null; provider: string | null } | null = null
-      if (Number.isFinite(sessionParam) && sessionParam > 0) {
+      if (authorized && Number.isFinite(sessionParam) && sessionParam > 0) {
         sessionRow = await ctx.env.DB.prepare(
           'SELECT id, title, starts_at, provider FROM teacher_sessions WHERE id = ?1 AND teacher_id = ?2 LIMIT 1',
         )

@@ -46,6 +46,8 @@ import BoardToolbar, {
 import StudentsPanel from '../components/board/StudentsPanel'
 import { BoardVoice } from '../components/board/voice'
 import { BoardRealtime } from '../components/board/voice-cf'
+import { redeemInviteFromUrl } from '../lib/invite'
+import RecordButton from '../components/RecordButton'
 import type { BoardMediaClient } from '../components/board/media'
 import { chime } from '../components/board/chime'
 import BoardTabs from '../components/board/BoardTabs'
@@ -71,6 +73,10 @@ interface BoardMeta {
   voice: boolean
   /** Which provider serves voice: Cloudflare Realtime (default) or LiveKit. */
   media?: 'cloudflare' | 'livekit' | null
+  /** Viewer joined through an invite link. */
+  guest?: boolean
+  /** Teacher only: signed invite and share links. */
+  links?: { inviteUrl: string; shareUrl: string } | null
   allowCamera?: boolean
   maxStudents?: number | null
   maxSessionMinutes?: number
@@ -93,6 +99,9 @@ export default function BoardRoom() {
 
   const load = useCallback(async () => {
     try {
+      // Opened from an invite link: record the grant first (once), then load.
+      const inviteError = await redeemInviteFromUrl({ kind: 'board', id })
+      if (inviteError) push(inviteError, 'err')
       let m = await api<BoardMeta>(`/api/boards/${id}`)
       // Opening your own board starts (or resumes) it.
       if (m.role === 'teacher' && m.status !== 'live') {
@@ -103,7 +112,7 @@ export default function BoardRoom() {
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not open this board.')
     }
-  }, [id])
+  }, [id, push])
 
   useEffect(() => {
     if (!Number.isInteger(id) || id <= 0) setError('Board not found.')
@@ -173,6 +182,7 @@ function LiveBoard({
   const { model, socket, ops, voice } = conn
 
   const canvasRef = useRef<BoardCanvasHandle>(null)
+  const recordingRef = useRef(false)
   const [, setTick] = useState(0)
   const rerender = useCallback(() => setTick((n) => n + 1), [])
   const [link, setLink] = useState<{ status: LinkStatus; rtt: number | null }>({ status: 'connecting', rtt: null })
@@ -208,12 +218,18 @@ function LiveBoard({
       }),
       // The server changed what this client may receive (mute, camera, reload…).
       model.on('media', () => voice?.resync?.()),
+      model.on('rec', () => {
+        if (!teacher && model.recording) push('Your teacher is recording this session.')
+        rerender()
+      }),
       model.on('teacher', rerender),
       model.on('ready', () => {
         // A brand-new board starts with one clean whiteboard.
         if (teacher && model.tabs.length === 0) addBlank('whiteboard')
         // After a socket reconnect, catch up on anything missed.
         voice?.resync?.()
+        // The board forgets the recording flag when the teacher disconnects; say it again.
+        if (teacher && recordingRef.current) socket.send({ t: 'rec', on: true })
         rerender()
       }),
       model.on('end', () => {
@@ -577,20 +593,38 @@ function LiveBoard({
     else void document.documentElement.requestFullscreen?.().catch(() => {})
   }
 
+  // Invite: any signed-in account can ask to join (still admitted by you).
+  // Share: a preview link for your own students. Both are signed by the server.
+  const [links, setLinks] = useState(meta.links ?? null)
   const copyInvite = async () => {
-    const url = `${location.origin}/app/board/${meta.id}`
+    const url = links?.inviteUrl
+    if (!url) {
+      push('Invite links are not available right now.', 'err')
+      return
+    }
     try {
       await navigator.clipboard.writeText(url)
       setCopied(true)
       setTimeout(() => setCopied(false), 1600)
+      push('Invite link copied. Anyone signed in can ask to join; you admit them.')
     } catch {
       push(url)
     }
   }
 
+  const resetInvite = async () => {
+    if (!window.confirm('Reset the invite link? Every invite link you shared stops working, and guests who have not been admitted lose access.')) return
+    try {
+      setLinks(await api<{ inviteUrl: string; shareUrl: string }>(`/api/boards/${meta.id}/invite/reset`, { method: 'POST' }))
+      push('Invite link reset. Copy the new one with Invite.')
+    } catch (e) {
+      push(e instanceof Error ? e.message : 'Could not reset the invite link.', 'err')
+    }
+  }
+
   const shareBoard = () => {
     void shareSessionLink({
-      path: `/share/board/${meta.id}`,
+      path: links?.shareUrl ?? `/share/board/${meta.id}`,
       title: `${meta.title} — Live Board · Empirica`,
       text: `Join ${meta.teacherName}'s live interactive board session on Empirica:`,
     })
@@ -711,6 +745,16 @@ function LiveBoard({
                 </span>
               </button>
             </>
+          )}
+          {teacher && (
+            <RecordButton
+              title={meta.title}
+              micTracks={() => voice?.micTracks?.() ?? []}
+              onRecordingChange={(on) => {
+                recordingRef.current = on
+                socket.send({ t: 'rec', on })
+              }}
+            />
           )}
           {teacher && (
             <button
@@ -877,6 +921,15 @@ function LiveBoard({
           </div>
         )}
 
+        {!teacher && model.recording && (
+          <div
+            role="status"
+            className="font-ui absolute top-3 right-3 z-20 flex items-center gap-1.5 rounded-full bg-red-600 px-2.5 py-1 text-[11.5px] font-semibold text-white shadow-lg"
+            title="Your teacher is recording this session on their device"
+          >
+            <span className="h-2 w-2 animate-pulse rounded-full bg-white" /> Recording
+          </div>
+        )}
         {!teacher && model.ready && !model.teacherOnline && (
           <div className="font-ui border-border bg-surface/90 absolute top-3 left-1/2 z-20 -translate-x-1/2 rounded-full border px-3 py-1.5 text-[12px] font-medium backdrop-blur">
             {meta.teacherName} is away — the board will update when they return.
@@ -1056,6 +1109,7 @@ function LiveBoard({
               onRemove={(u) => ops!.op({ t: 'remove', u }, { local: false })}
               onMute={(u, m) => ops!.op(u ? { t: 'mute', u, m } : { t: 'mute', all: true, m }, { local: false })}
               onLower={(u) => ops!.op(u ? { t: 'lower', u } : { t: 'lower', all: true }, { local: false })}
+              onResetInvite={links ? () => void resetInvite() : undefined}
             />
             <input
               ref={fileRef}

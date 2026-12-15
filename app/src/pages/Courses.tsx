@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { GraduationCap, Search, Check, Wallet, X } from 'lucide-react'
+import { Search, Check, Wallet, X } from 'lucide-react'
 import { api } from '../lib/api'
 import { cn } from '../lib/cn'
 import { useToastStore } from '../store/toastStore'
@@ -8,6 +8,7 @@ import type { Course } from '../lib/types'
 import { formatEgp, formatEgpMinor } from '../lib/payments'
 import InstaPayLogo from '../components/InstaPayLogo'
 import Splash from '../components/Splash'
+import CourseCover from '../components/CourseCover'
 
 const SUBJECTS = ['All', 'Biology', 'Chemistry', 'Physics', 'Maths'] as const
 
@@ -148,31 +149,16 @@ export default function Courses() {
             <div
               key={c.id}
               className={cn(
-                'group relative flex flex-col justify-between overflow-hidden rounded-xl border p-4 text-left transition-all',
+                'group relative flex flex-col overflow-hidden rounded-xl border text-left transition-all',
                 c.enrolled
                   ? 'border-emerald-500/40 bg-emerald-500/5 shadow-xs'
                   : 'border-border bg-surface hover:border-accent hover:shadow-md hover:translate-y-[-1px]',
               )}
             >
-              {c.bannerUrl && (
-                <div className="-mx-4 -mt-4 mb-3 aspect-[16/9] overflow-hidden border-b border-border/50 bg-bg">
-                  <img
-                    src={c.bannerUrl}
-                    alt={`${c.name} banner`}
-                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
-                  />
-                </div>
-              )}
-              <div>
+              <CourseCover bannerUrl={c.bannerUrl} teacherAvatarUrl={c.teacherAvatarUrl} teacherName={c.teacherName} />
+              <div className="mb-4 px-4 pt-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-border bg-accent/10 overflow-hidden shadow-xs">
-                      {c.teacherAvatarUrl ? (
-                        <img src={c.teacherAvatarUrl} alt={c.teacherName} className="h-full w-full object-cover" />
-                      ) : (
-                        <GraduationCap size={16} className="text-accent" />
-                      )}
-                    </div>
+                  <div className="flex items-center gap-2.5 min-w-0 pl-[52px]">
                     <div className="min-w-0">
                       <p className="font-ui text-[12px] font-semibold text-text leading-tight truncate">
                         {c.teacherName}
@@ -215,7 +201,7 @@ export default function Courses() {
                 </div>
               </div>
 
-              <div className="mt-4 flex items-start justify-between gap-2 border-t border-border/50 pt-2">
+              <div className="mx-4 mt-auto mb-4 flex items-start justify-between gap-2 border-t border-border/50 pt-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-1">
                   {c.examSession && (
                     <span className="border-border bg-bg/80 font-mono rounded-md border px-1.5 py-0.5 text-[10.5px] font-bold text-foreground">
@@ -258,7 +244,7 @@ export default function Courses() {
                   type="button"
                   disabled={busyId === c.id || (c.price !== null && c.price > 0 && c.paymentsReady === false)}
                   onClick={() => startEnroll(c)}
-                  className="bg-accent hover:bg-accent-hover disabled:opacity-60 font-ui mt-3 w-full rounded-lg py-2 text-[12.5px] font-semibold text-white transition-colors dark:text-bg"
+                  className="bg-accent hover:bg-accent-hover disabled:opacity-60 font-ui mx-4 -mt-1 mb-4 w-[calc(100%-2rem)] rounded-lg py-2 text-[12.5px] font-semibold text-white transition-colors dark:text-bg"
                 >
                   {busyId === c.id
                     ? 'Opening checkout…'

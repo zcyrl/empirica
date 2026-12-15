@@ -60,6 +60,8 @@ export interface RosterEntry {
   u: string
   n: string
   c: string
+  /** Joined through an invite link (not enrolled with this teacher). */
+  g?: boolean
   s: 'pending' | 'approved'
   on: boolean
   m: boolean
@@ -122,6 +124,8 @@ export type BoardEvent =
   | 'hand'
   /** Voice/camera changed on the server: re-sync what this client receives. */
   | 'media'
+  /** The teacher started or stopped recording the session on their device. */
+  | 'rec'
 
 export const uid = (n = 10) => {
   const a = crypto.getRandomValues(new Uint8Array(n))
@@ -234,6 +238,8 @@ export class BoardModel {
   /** Most recent hand event (teacher): who raised/lowered. */
   lastHand: { u: string; n: string; up: boolean } | null = null
   ready = false
+  /** The teacher is recording this session (students are always told). */
+  recording = false
   /** hash → local object URL for pages the teacher rendered on this device. */
   localAssets = new Map<string, string>()
 
@@ -288,6 +294,8 @@ export class BoardModel {
         this.active = (m.active as string) || this.tabs[0]?.id || null
         this.teacherView = (m.view as ViewMsg) || null
         this.teacherOnline = !!m.teacher
+        this.recording = m.rec === true
+        this.emit('rec')
         this.strokes.clear()
         this.geom.clear()
         this.live.clear()
@@ -456,6 +464,11 @@ export class BoardModel {
       }
       case 'media': {
         this.emit('media')
+        return
+      }
+      case 'rec': {
+        this.recording = m.on === true
+        this.emit('rec')
         return
       }
     }

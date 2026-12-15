@@ -21,6 +21,8 @@ interface Props {
   onRemove: (u: string) => void
   onMute: (u: string | null, muted: boolean) => void
   onLower: (u: string | null) => void
+  /** Kill every invite link for this board (optional). */
+  onResetInvite?: () => void
 }
 
 const initials = (n: string) =>
@@ -126,7 +128,14 @@ export default function StudentsPanel(p: Props) {
                 >
                   <Avatar name={r.n} online />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13px] font-semibold">{r.n}</p>
+                    <p className="flex items-center gap-1.5 truncate text-[13px] font-semibold">
+                      <span className="truncate">{r.n}</span>
+                      {r.g && (
+                        <span title="Joined with an invite link — not enrolled in your courses" className="font-ui shrink-0 rounded-md border border-amber-500/40 bg-amber-500/12 px-1.5 py-px text-[9.5px] font-bold tracking-wide text-amber-700 uppercase dark:text-amber-300">
+                          Guest
+                        </span>
+                      )}
+                    </p>
                     {r.c && <p className="font-ui text-muted truncate text-[10.5px]">{r.c}</p>}
                   </div>
                   <button
@@ -175,6 +184,11 @@ export default function StudentsPanel(p: Props) {
                   <div className="min-w-0 flex-1">
                     <p className="flex items-center gap-1.5 truncate text-[13px] font-semibold">
                       <span className="truncate">{r.n}</span>
+                      {r.g && (
+                        <span title="Joined with an invite link — not enrolled in your courses" className="font-ui shrink-0 rounded-md border border-amber-500/40 bg-amber-500/12 px-1.5 py-px text-[9.5px] font-bold tracking-wide text-amber-700 uppercase dark:text-amber-300">
+                          Guest
+                        </span>
+                      )}
                       {r.h > 0 && (
                         <span role="img" aria-label="Hand raised" className="text-[15px] leading-none" data-testid="hand-emoji">
                           ✋
@@ -274,6 +288,16 @@ export default function StudentsPanel(p: Props) {
               <Hand size={14} /> Lower all hands
             </button>
           </div>
+          {p.onResetInvite && (
+            <button
+              type="button"
+              onClick={p.onResetInvite}
+              title="Every invite link you shared stops working"
+              className="font-ui text-muted hover:text-text w-full rounded-lg py-1.5 text-[11.5px] font-semibold"
+            >
+              Reset invite link
+            </button>
+          )}
           {!p.voice && (
             <p className="font-ui text-muted px-1 text-[10.5px]">
               Voice isn't available on this server, so mute only changes the student's status.

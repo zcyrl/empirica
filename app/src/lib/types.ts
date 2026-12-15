@@ -190,18 +190,9 @@ export interface FeedbackItem {
   authorAvatar?: string | null
 }
 
-export interface AdminCourse {
-  id: number
-  name: string
-  subject: string
-  level: string
-  examSession: string | null
-  price: number | null
-  teacherId: number
-  teacherName: string
-  lessonCount: number
+export interface AdminCourse extends Course {
   studentCount: number
-  createdAt: number
+  createdAt: number | null
 }
 
 export interface AdminTeacher {

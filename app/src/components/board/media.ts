@@ -34,6 +34,8 @@ export interface BoardMediaClient {
   resync?(): void
   /** Teacher: admitted students online, for usage accounting. */
   setAudienceSize?(n: number): void
+  /** This device's live microphone track(s), for mixing into a local recording. */
+  micTracks?(): MediaStreamTrack[]
   stop(): void
 }
 

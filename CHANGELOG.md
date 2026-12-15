@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased — 2026-12-15
+
+### Courses, invites, recording
+
+- **Course management.** Teachers and admins can now edit a course (details, price, installments, cover photo) and delete it.
+  - Deletion is refused while students are enrolled or payments exist.
+  - Price changes apply to new enrolments only.
+  - Teachers do this from **Teacher → Overview**; admins edit any course from Admin Center → Courses.
+- **The platform owner's room never hits plan caps or expiry.** It is set to unlimited and kept active automatically.
+- **Profile banners are for teachers, therapists and admins only.** The server ignores student banners and the Profile page hides the control.
+- **New course card.** The top quarter shows the course cover photo, or a quiet graph-paper band when there is none, with the teacher's picture overlapping it.
+- **Secure invite links** for board sessions and live classes. Any signed-in account can ask to join one session; the teacher still admits them, and they show as **Guest**.
+  - Links are signed and expire (board 7 days, live 48 h).
+  - Grants are per account and per session (live: 12 h).
+  - **Reset invite link** revokes everything at once.
+  - New migration `2026-12-15-session-invites.sql`.
+- **Share previews leak nothing.** They show session details only for signed links. The live share link had pointed to a room name the server did not recognise; that is fixed.
+- **Teacher-side recording** for boards and live classes. It is saved to the teacher's device with no upload, and students always see a Recording notice. Terms and Privacy updated (`TERMS_VERSION` 2026-12-15).
+
 ## Unreleased — 2026-12-14
 
 ### Appearance picker, link previews, diagnostics, automatic deploys

@@ -24,6 +24,8 @@ interface SessionRow {
   kind: SessionKind
   provider?: SessionProvider
   meetUrl?: string | null
+  /** Signed key so the share preview may show this session's details. */
+  shareKey?: string | null
 }
 interface RoomInfo {
   room?: { id: number; name: string }
@@ -62,8 +64,13 @@ export default function TeacherLiveSessions() {
   const [startingExternal, setStartingExternal] = useState(false)
   const [extLinkInput, setExtLinkInput] = useState('')
   const [extSaving, setExtSaving] = useState(false)
+  const [liveShareKey, setLiveShareKey] = useState<string | null>(null)
 
   const reload = useCallback(() => {
+    // Signed share key for the live room link (preview shows details only with it).
+    api<{ shareUrl: string }>('/api/teacher/invites/live')
+      .then((res) => setLiveShareKey(new URL(res.shareUrl).searchParams.get('k')))
+      .catch(() => setLiveShareKey(null))
     api<SessionRow[]>('/api/teacher/sessions')
       .then(setRows)
       .catch((e) => {
@@ -229,12 +236,13 @@ export default function TeacherLiveSessions() {
   const shareSession = (s: SessionRow) => {
     const board = s.kind === 'board'
     const ext = !board && (s.provider === 'google_meet' || s.provider === 'zoom' || Boolean(s.meetUrl))
+    const k = s.shareKey ? `?k=${encodeURIComponent(s.shareKey)}` : ''
     const path = board
-      ? `/share/board/${s.id}`
+      ? `/share/board/${s.id}${k}`
       : ext
-        ? `/share/external/${s.id}`
+        ? `/share/external/${s.id}${k}`
         : room.room?.id
-          ? `/share/live/${room.room.id}?s=${s.id}`
+          ? `/share/live/${room.room.id}?s=${s.id}${liveShareKey ? `&k=${encodeURIComponent(liveShareKey)}` : ''}`
           : `/app/live-sessions`
     void shareSessionLink({
       path,
@@ -265,7 +273,7 @@ export default function TeacherLiveSessions() {
                   type="button"
                   onClick={() =>
                     void shareSessionLink({
-                      path: `/share/live/${room.room!.id}`,
+                      path: `/share/live/${room.room!.id}${liveShareKey ? `?k=${encodeURIComponent(liveShareKey)}` : ''}`,
                       title: `${room.room!.name} · Empirica Live`,
                       text: 'Join my live classroom on Empirica:',
                     })

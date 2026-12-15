@@ -62,6 +62,8 @@ import {
 import { canUseNativeScreenShare, isTeacherScreenParticipant } from '../../lib/livekitHelpers'
 import { useSessionTimer } from '../../lib/useSessionTimer'
 import { useToastStore } from '../../store/toastStore'
+import { api } from '../../lib/api'
+import RecordButton from '../RecordButton'
 import { cn } from '../../lib/cn'
 import ConnectionBadge from './ConnectionBadge'
 import DeviceIssueBanner from './DeviceIssueBanner'
@@ -601,13 +603,32 @@ function TeacherRoomInner({
     }
   }
 
+  // Invite link: any signed-in student account can ask to join (you accept
+  // them). Signed by the server, valid 48 h, killed by "Reset invite link".
+  const [inviteUrl, setInviteUrl] = useState<string | null>(null)
+  useEffect(() => {
+    api<{ inviteUrl: string }>('/api/teacher/invites/live')
+      .then((r) => setInviteUrl(r.inviteUrl))
+      .catch(() => setInviteUrl(null))
+  }, [])
   const copyInvite = async () => {
+    const link = inviteUrl ?? studentClassLink(session.roomName)
     try {
-      await navigator.clipboard.writeText(studentClassLink(session.roomName))
+      await navigator.clipboard.writeText(link)
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1800)
     } catch {
-      setNotice('Could not copy the invite link. Copy it from the address bar after opening the student view.')
+      setNotice(`Could not copy automatically. Invite link: ${link}`)
+    }
+  }
+  const resetInvite = async () => {
+    if (!window.confirm('Reset the invite link? Every invite link you shared stops working and guests lose access.')) return
+    try {
+      const r = await api<{ inviteUrl: string }>('/api/teacher/invites/live/reset', { method: 'POST' })
+      setInviteUrl(r.inviteUrl)
+      push('Invite link reset. Copy the new one with Invite.')
+    } catch (error) {
+      push(error instanceof Error ? error.message : 'Could not reset the invite link.', 'err')
     }
   }
 
@@ -664,11 +685,39 @@ function TeacherRoomInner({
             type="button"
             onClick={copyInvite}
             className="font-ui inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-1.5 text-[11.5px] font-medium text-white/70 transition-colors hover:bg-white/5"
-            title="Copy student invite link"
+            title="Copy invite link — any signed-in student can ask to join; you accept them (valid 48 h)"
           >
             {copied ? <Check size={13} className="text-emerald-300" /> : <Copy size={13} />}
             <span className="hidden sm:inline">{copied ? 'Copied' : 'Invite'}</span>
           </button>
+          <RecordButton
+            dark
+            title={session.teacherName ? `${session.teacherName} live class` : 'Live class'}
+            micTracks={() => {
+              const out: MediaStreamTrack[] = []
+              for (const pub of localParticipant.audioTrackPublications.values()) {
+                const t = pub.track?.mediaStreamTrack
+                if (t && t.readyState === 'live') out.push(t)
+              }
+              return out
+            }}
+            onRecordingChange={(on) =>
+              api('/api/livekit/recording', { method: 'POST', body: JSON.stringify({ on }) }).then(
+                () => true,
+                () => false,
+              )
+            }
+          />
+          {inviteUrl && (
+            <button
+              type="button"
+              onClick={() => void resetInvite()}
+              className="font-ui hidden rounded-lg px-2 py-1.5 text-[11px] font-medium text-white/45 transition-colors hover:bg-white/5 hover:text-white/80 md:inline-flex"
+              title="Reset invite link — every invite link you shared stops working"
+            >
+              Reset link
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setEndOpen(true)}
@@ -1223,6 +1272,7 @@ function AttendeesDrawer({
                 Share the invite link. Students appear here as soon as they join, even though they are hidden
                 from one another.
               </p>
+
             </div>
           ) : (
             <ul className="space-y-1">
