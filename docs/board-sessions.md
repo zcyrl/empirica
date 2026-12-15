@@ -116,7 +116,12 @@ LiveKit kept as an instant fallback. The provider is chosen per deployment:
 | `livekit` | yes | no | Cloudflare Realtime (automatic fallback) |
 | any | no | no | No voice: the board works, mic/camera controls are hidden |
 
-Live video classes (`/api/livekit/*`) are unchanged and stay on LiveKit.
+Live video classes have the same choice behind `LIVE_MEDIA_PROVIDER` (Pages var):
+it still defaults to LiveKit in production while the Cloudflare Realtime stage
+(new `LiveRoom` in this worker, `functions/api/_live.ts`) proves itself against
+the decision tests in `docs/live-classroom.md`. The browser transport is shared:
+`app/src/lib/rtc/realtimeClient.ts` carries both board voice/camera and live
+classes, so a change there affects both — run both checklists after touching it.
 
 #### How it works (Cloudflare Realtime)
 
@@ -173,9 +178,12 @@ browser ──POST /api/boards/:id/media/{session,push,pull,answer,unpush}──
   Object, so signalling costs no D1 writes); SDP ≤ 64 KB; one live publication
   per person per device; a reload or second tab replaces the previous session.
 
-Code: `board-worker/src/media.ts` (authority + Realtime API), `board-worker/src/index.ts`
-(mute/remove/end hooks), `functions/api/_board.ts` (`/media/*` routes, provider choice),
-`app/src/components/board/voice-cf.ts` (browser client), `voice.ts` (LiveKit fallback).
+Code: `board-worker/src/media.ts` (authority + Realtime API; the room policy —
+`boardPolicy` here, `livePolicy` for live classes — is the only difference),
+`board-worker/src/index.ts` (mute/remove/end hooks), `functions/api/_board.ts`
+(`/media/*` routes, provider choice), `app/src/lib/rtc/realtimeClient.ts`
+(shared browser transport), `app/src/components/board/voice-cf.ts` (board
+client), `voice.ts` (LiveKit fallback).
 
 #### Secrets (board worker, not the Pages project)
 

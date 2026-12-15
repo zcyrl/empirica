@@ -2,6 +2,12 @@
 
 ## Unreleased — 2026-12-15
 
+### Live classes can run on Cloudflare Realtime (behind a switch)
+
+- **Live video classes now have a second media engine.** The same classroom (waiting room, blind audience, one-speaker rule, hand-raise, recording notice, End class) can run on **Cloudflare Realtime SFU** — the stack board sessions already use — instead of LiveKit. A new `LiveRoom` Durable Object is the authority: students only ever receive the teacher's mic/cam/screen, the teacher pulls only the approved speaker's mic, and revoking a mic cuts the audio on the server within about a second rather than trusting the student's tab. There is no speaker side-room any more, and screen share (including on iPadOS 27 Safari, via the browser's own picker) needs no separate broadcaster app on this path.
+- **Nothing changes for classes today.** The provider switch (`LIVE_MEDIA_PROVIDER`) still defaults to LiveKit in production. Cloudflare Realtime becomes the default only after side-by-side decision tests pass (blind classroom, waiting room, one-second revoke, TURN on restrictive networks, cross-device joins, audio/screen quality) and the owner signs off. Usage on the new path is metered as `live_rt_ping` egress, like board voice.
+
+
 ### User IDs with level segments, admin-set passwords
 
 - **User IDs now carry the account level** — `EMP-ADM-…`, `EMP-STU-…`, `EMP-TEA-…`, `EMP-THE-…` — instead of a bare `EMP-…`, and the label is **User ID** everywhere (profile, teacher lists, payments, exports), not "Student ID", since teachers and therapists have one too. The suffix is unchanged; changing an account's level rewrites only the segment.
