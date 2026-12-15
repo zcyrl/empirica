@@ -110,6 +110,8 @@ const BoardCanvas = forwardRef<BoardCanvasHandle, Props>(function BoardCanvas(pr
     panStart: null as { x: number; y: number; vx: number; vy: number } | null,
     pinch: null as { d: number; cx: number; cy: number; view: View } | null,
     penSeenAt: 0,
+    /** The one pointer feeding the current draw/erase/laser gesture. */
+    activeId: null as number | null,
     erased: [] as Stroke[],
     hover: null as [number, number] | null,
     space: false,
@@ -660,17 +662,33 @@ const BoardCanvas = forwardRef<BoardCanvasHandle, Props>(function BoardCanvas(pr
         /* pointer already gone */
       }
 
+      // Apple Pencil always wins over a resting palm: a palm that landed first
+      // put the board in pan/pinch, which used to swallow the pen stroke.
+      if (e.pointerType === 'pen' && (st.current.mode === 'pan' || st.current.mode === 'pinch')) {
+        st.current.pinch = null
+        st.current.panStart = null
+        st.current.mode = 'idle'
+        wrap.style.cursor = ''
+      }
+      const activeType =
+        st.current.activeId != null ? st.current.pointers.get(st.current.activeId)?.type : undefined
+      // Touches during a pen/mouse gesture are the palm: ignore them completely
+      // (they used to cancel the stroke and start a pinch mid-writing).
+      if (e.pointerType === 'touch' && activeType && activeType !== 'touch') return
       const touches = [...st.current.pointers.values()].filter((x) => x.type === 'touch')
       if (e.pointerType === 'touch' && touches.length >= 2) {
         // Second finger: abandon a just-started touch stroke and pinch instead.
         if (st.current.mode === 'draw') cancelStroke()
         if (st.current.mode === 'erase') st.current.erased = []
+        st.current.activeId = null
         startPinch()
         return
       }
       if (st.current.mode !== 'idle') return
 
-      const palm = e.pointerType === 'touch' && performance.now() - st.current.penSeenAt < 5000
+      // Once a pen has been used, fingers only pan/zoom (like Notes'
+      // "Only Draw with Apple Pencil"), so a resting palm never draws.
+      const palm = e.pointerType === 'touch' && st.current.penSeenAt > 0
       const pan =
         !p.ops ||
         !p.tabId ||
@@ -687,6 +705,7 @@ const BoardCanvas = forwardRef<BoardCanvasHandle, Props>(function BoardCanvas(pr
         return
       }
       const [bx, by] = toBoard(cx, cy)
+      st.current.activeId = e.pointerId
       if (p.tool === 'pen' || p.tool === 'hl') {
         const id = uid()
         st.current.mode = 'draw'
@@ -762,6 +781,8 @@ const BoardCanvas = forwardRef<BoardCanvasHandle, Props>(function BoardCanvas(pr
         return
       }
 
+      // Other fingers/palm moving while the pen writes must not add points.
+      if (e.pointerId !== st.current.activeId) return
       const events = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : []
       const samples = events.length ? events : [e]
 
@@ -810,7 +831,13 @@ const BoardCanvas = forwardRef<BoardCanvasHandle, Props>(function BoardCanvas(pr
         }
         return
       }
-      if (st.current.pointers.size) return
+      const gesture = mode === 'draw' || mode === 'erase' || mode === 'laser'
+      if (gesture) {
+        // Only the pointer that started the stroke ends it; a palm lifting
+        // mid-stroke is ignored, and the pen lifting ends the stroke even while
+        // the palm still rests (it used to stay "drawing" and block the next one).
+        if (e.pointerId !== st.current.activeId) return
+      } else if (st.current.pointers.size) return
       if (mode === 'draw' && st.current.strokeId && p.ops && p.tabId) {
         const id = st.current.strokeId
         const tab = p.tabId
@@ -824,6 +851,7 @@ const BoardCanvas = forwardRef<BoardCanvasHandle, Props>(function BoardCanvas(pr
         p.ops?.op({ t: 'ptr', tab: null }, { volatile: true, local: false })
       }
       st.current.mode = 'idle'
+      st.current.activeId = null
       st.current.strokeId = null
       st.current.panStart = null
       st.current.lastPt = null
@@ -852,6 +880,14 @@ const BoardCanvas = forwardRef<BoardCanvasHandle, Props>(function BoardCanvas(pr
       }
     }
 
+    // iPadOS Scribble turns Pencil writing into text input and steals the
+    // stroke (pointercancel mid-word); touch-action alone does not stop it.
+    // Cancelling the touch events does; pointer events still fire.
+    const blockTouch = (e: TouchEvent) => {
+      if (e.cancelable) e.preventDefault()
+    }
+    wrap.addEventListener('touchstart', blockTouch, { passive: false })
+    wrap.addEventListener('touchmove', blockTouch, { passive: false })
     wrap.addEventListener('wheel', onWheel, { passive: false })
     wrap.addEventListener('pointerdown', onDown)
     wrap.addEventListener('pointermove', onMove)
@@ -861,6 +897,8 @@ const BoardCanvas = forwardRef<BoardCanvasHandle, Props>(function BoardCanvas(pr
     window.addEventListener('keydown', keyDown)
     window.addEventListener('keyup', keyUp)
     return () => {
+      wrap.removeEventListener('touchstart', blockTouch)
+      wrap.removeEventListener('touchmove', blockTouch)
       wrap.removeEventListener('wheel', onWheel)
       wrap.removeEventListener('pointerdown', onDown)
       wrap.removeEventListener('pointermove', onMove)
@@ -886,7 +924,7 @@ const BoardCanvas = forwardRef<BoardCanvasHandle, Props>(function BoardCanvas(pr
     <div
       ref={wrapRef}
       className="absolute inset-0 touch-none select-none overflow-clip"
-      style={{ cursor }}
+      style={{ cursor, WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
       data-testid="board-surface"
     >
       <canvas ref={baseRef} className="absolute inset-0" />
