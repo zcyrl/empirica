@@ -12,7 +12,10 @@
   // Realtime board sessions. The BoardRoom Durable Object lives in the
   // separate `empirica-board` worker (board-worker/); deploy it first.
   "durable_objects": {
-    "bindings": [{ "name": "BOARD", "class_name": "BoardRoom", "script_name": "empirica-board" }]
+    "bindings": [
+      { "name": "BOARD", "class_name": "BoardRoom", "script_name": "empirica-board" },
+      { "name": "LIVE", "class_name": "LiveRoom", "script_name": "empirica-board" }
+    ]
   },
   // Hosted HLS video is optional. Enable R2 in the Cloudflare dashboard,
   // create the `empirica-videos` bucket, then uncomment this binding.
@@ -33,6 +36,11 @@
     // Board voice/camera: "cloudflare" (Realtime SFU, secrets on the
     // empirica-board worker) or "livekit". Falls back to the other one if the
     // chosen provider is not configured. See docs/board-sessions.md.
-    "BOARD_MEDIA_PROVIDER": "cloudflare"
+    "BOARD_MEDIA_PROVIDER": "cloudflare",
+    // Live-class video: "livekit" (default while Cloudflare Realtime is
+    // proven against the decision tests in docs/live-classroom.md) or
+    // "cloudflare". Falls back to the other provider if the chosen one is
+    // not configured. See functions/api/_live.ts.
+    "LIVE_MEDIA_PROVIDER": "livekit"
   }
 }

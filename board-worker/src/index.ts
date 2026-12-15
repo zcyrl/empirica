@@ -59,9 +59,11 @@
 
 import { DurableObject } from 'cloudflare:workers'
 import { BoardMedia, MEDIA_SCHEMA, type MediaEnv, type SqlLike } from './media'
+import { LiveRoomCore, type LiveOpResult, type SocketAtt } from './live'
 
 export interface Env extends MediaEnv {
   BOARD: DurableObjectNamespace<BoardRoom>
+  LIVE: DurableObjectNamespace<LiveRoom>
 }
 
 type Role = 'teacher' | 'viewer'
@@ -1039,6 +1041,203 @@ export class BoardRoom extends DurableObject<Env> {
 
   private sendPresence(closing?: WebSocket) {
     this.broadcast({ t: 'pres', n: this.admittedOnline(closing) }, 'teacher')
+  }
+}
+
+/**
+ * Live video classes — one Durable Object per teacher (`live-teacher-<id>`),
+ * reached only through the Pages API (`/api/live/*`, see functions/api/_live.ts).
+ * The heavy lifting is LiveRoomCore (src/live.ts); this wrapper only adapts
+ * WebSockets and HTTP to it. Like BoardRoom it has no public route, so the
+ * `x-live-*` headers set by the Pages API are trusted.
+ *
+ * Header contract from Pages: x-live-role (teacher|viewer), x-live-user
+ * (the hashed live identity), x-live-name / x-live-alias (URL-encoded,
+ * students; the teacher is named through attendees only), and
+ * x-live-allow-camera (plan fact for the media authority).
+ */
+const LIVE_UID_RE = /^[A-Za-z0-9_-]{1,64}$/
+
+export class LiveRoom extends DurableObject<Env> {
+  private core: LiveRoomCore
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env)
+    const sql = ctx.storage.sql
+    const sqlLike: SqlLike = {
+      exec: <T,>(q: string, ...b: unknown[]) =>
+        sql.exec(q, ...(b as SqlStorageValue[])) as unknown as { toArray(): T[] },
+    }
+    this.core = new LiveRoomCore(sqlLike, env, {
+      allSockets: () => [...this.ctx.getWebSockets()],
+      log: (ev, data) => this.log(ev, data),
+    })
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ka"}', '{"t":"ka"}'))
+  }
+
+  private log(ev: string, data: Record<string, unknown> = {}) {
+    console.log(JSON.stringify({ ev, live: true, ...data, at: Date.now() }))
+  }
+
+  private opResult(r: LiveOpResult): Response {
+    return r.ok ? Response.json(r.body) : Response.json({ error: r.error }, { status: r.status })
+  }
+
+  private async readBody(request: Request, max = 16_384): Promise<Record<string, unknown>> {
+    const text = await request.text()
+    if (text.length > max) throw new Error('too_large')
+    if (!text) return {}
+    const parsed = JSON.parse(text) as unknown
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url)
+    const role = request.headers.get('x-live-role')
+    const uid = request.headers.get('x-live-user') || ''
+    const isTeacher = role === 'teacher'
+    const isViewer = role === 'viewer'
+    const uidOk = LIVE_UID_RE.test(uid)
+
+    /* ── control socket (push-only; state changes go over HTTPS) ── */
+    if (url.pathname === '/ws') {
+      if (request.headers.get('Upgrade') !== 'websocket') return new Response('Expected websocket', { status: 426 })
+      if ((!isTeacher && !isViewer) || !uidOk) return new Response('Forbidden', { status: 403 })
+      const att: SocketAtt = {
+        role: role as 'teacher' | 'viewer',
+        uid,
+        name: safeHeader(request.headers.get('x-live-name'), 80),
+        alias: safeHeader(request.headers.get('x-live-alias'), 32),
+      }
+      const pair = new WebSocketPair()
+      const [client, server] = Object.values(pair) as [WebSocket, WebSocket]
+      this.ctx.acceptWebSocket(server, [att.role])
+      server.serializeAttachment(att)
+      this.core.handleConnect(server, att)
+      this.log('ws.open', { role: att.role, user: uid.slice(0, 8) })
+      return new Response(null, { status: 101, webSocket: client })
+    }
+
+    /* ── media authority (same ops as the board) ── */
+    const mediaMatch = url.pathname.match(/^\/media\/([a-z]{3,10})$/)
+    if (mediaMatch) {
+      const op = mediaMatch[1]
+      if (request.method !== 'POST' && !(request.method === 'GET' && op === 'config'))
+        return Response.json({ error: 'Method not allowed.' }, { status: 405 })
+      if (op !== 'config' && ((!isTeacher && !isViewer) || !uidOk))
+        return Response.json({ error: 'Forbidden.' }, { status: 403 })
+      let body: Record<string, unknown> = {}
+      if (request.method === 'POST') {
+        try {
+          body = await this.readBody(request, 160_000)
+        } catch (e) {
+          return Response.json({ error: e instanceof Error && e.message === 'too_large' ? 'Request too large.' : 'Invalid request.' }, { status: e instanceof Error && e.message === 'too_large' ? 413 : 400 })
+        }
+      }
+      const started = Date.now()
+      const result = await this.core.mediaHandle(
+        op,
+        { uid, role: role as 'teacher' | 'viewer', allowCamera: request.headers.get('x-live-allow-camera') === '1' },
+        body,
+      )
+      if (op !== 'config')
+        this.log(`media.${op}`, {
+          role,
+          user: uid.slice(0, 8),
+          purpose: typeof body.purpose === 'string' ? body.purpose : undefined,
+          status: result.ok ? (result.status ?? 200) : result.status,
+          code: result.ok ? undefined : result.code,
+          ms: Date.now() - started,
+        })
+      return result.ok
+        ? Response.json(result.body, { status: result.status ?? 200 })
+        : Response.json({ error: result.error, code: result.code }, { status: result.status })
+    }
+
+    /* ── teacher operations ── */
+    const teacherOps = new Set(['/admit', '/remove', '/mic', '/recording', '/quality', '/end'])
+    if (teacherOps.has(url.pathname) && request.method === 'POST') {
+      if (!isTeacher || !uidOk) return Response.json({ error: 'Forbidden.' }, { status: 403 })
+      let body: Record<string, unknown>
+      try {
+        body = await this.readBody(request)
+      } catch {
+        return Response.json({ error: 'Invalid request.' }, { status: 400 })
+      }
+      const target = typeof body.uid === 'string' && LIVE_UID_RE.test(body.uid) ? body.uid : null
+      switch (url.pathname) {
+        case '/admit':
+          if (!target) return Response.json({ error: 'Choose a student.' }, { status: 400 })
+          return this.opResult(
+            this.core.admit(
+              target,
+              typeof body.name === 'string' ? body.name.slice(0, 80) : '',
+              typeof body.alias === 'string' ? body.alias.slice(0, 32) : '',
+            ),
+          )
+        case '/remove':
+          if (!target) return Response.json({ error: 'Choose a student.' }, { status: 400 })
+          return this.opResult(await this.core.remove(target))
+        case '/mic':
+          if (!target) return Response.json({ error: 'Choose a student.' }, { status: 400 })
+          return this.opResult(await this.core.mic(target, body.allowed === true))
+        case '/recording':
+          return this.opResult(this.core.setRecording(body.on === true))
+        case '/quality':
+          return this.opResult(this.core.setQuality(typeof body.quality === 'string' ? body.quality : ''))
+        case '/end':
+          return this.opResult(await this.core.end())
+      }
+    }
+
+    /* ── student hand-raise (own uid from the header, never the body) ── */
+    if (url.pathname === '/hand' && request.method === 'POST') {
+      if (!isViewer || !uidOk) return Response.json({ error: 'Forbidden.' }, { status: 403 })
+      let body: Record<string, unknown>
+      try {
+        body = await this.readBody(request)
+      } catch {
+        return Response.json({ error: 'Invalid request.' }, { status: 400 })
+      }
+      return this.opResult(this.core.hand(uid, body.up === true))
+    }
+
+    if (url.pathname === '/attendees' && request.method === 'GET') {
+      if (!isTeacher) return Response.json({ error: 'Forbidden.' }, { status: 403 })
+      return Response.json({ attendees: this.core.attendees() })
+    }
+    if (url.pathname === '/person' && request.method === 'GET') {
+      const who = url.searchParams.get('u') || ''
+      return Response.json(LIVE_UID_RE.test(who) ? this.core.personStatus(who) : { status: 'none', muted: true })
+    }
+    if (url.pathname === '/info' && request.method === 'GET') {
+      return Response.json(this.core.info())
+    }
+    return new Response('Not found', { status: 404 })
+  }
+
+  async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
+    if (typeof raw !== 'string' || raw.length > 4096) return
+    let msg: Record<string, unknown>
+    try {
+      msg = JSON.parse(raw) as Record<string, unknown>
+    } catch {
+      return
+    }
+    if (msg && typeof msg === 'object') this.core.handleMessage(ws, msg)
+  }
+
+  async webSocketClose(ws: WebSocket, code: number) {
+    try {
+      ws.close(code === 1005 || code === 1006 ? 1000 : code, 'closing')
+    } catch {
+      /* already closed */
+    }
+    this.core.handleDisconnect(ws)
+  }
+
+  async webSocketError(ws: WebSocket) {
+    this.core.handleDisconnect(ws)
   }
 }
 

@@ -349,8 +349,8 @@ export class BoardMedia {
   /* ─────────────── sessions ─────────────── */
 
   private async createSession(caller: Caller, body: Record<string, unknown>): Promise<MediaResult> {
-    const purpose = body.purpose
-    if (!ALL_PURPOSES.includes(purpose as Purpose)) return fail(400, 'Unknown connection type.')
+    const purpose = body.purpose as Purpose
+    if (!ALL_PURPOSES.includes(purpose)) return fail(400, 'Unknown connection type.')
     const denied = this.publishDenied(caller, purpose)
     if (denied) return denied
 
