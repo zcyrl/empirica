@@ -15,6 +15,12 @@ const MEDIA_RE = /^\/api\/boards\/\d+\/media\/[a-z]+$/
  */
 export const isBoardMediaCall = (path, method) => method === 'POST' && MEDIA_RE.test(path)
 
+const LIVE_MEDIA_RE = /^\/api\/live\/media\/[a-z]+$/
+
+/** Live-class media signalling on Cloudflare Realtime (rate-limited in the
+ *  LiveRoom DO), so it skips the D1 write limiter like board media. */
+export const isLiveMediaCall = (path, method) => method === 'POST' && LIVE_MEDIA_RE.test(path)
+
 /**
  * Which voice provider a board uses. BOARD_MEDIA_PROVIDER picks the preferred
  * one ("cloudflare" unless it says "livekit"); if that one is not configured

@@ -14,7 +14,8 @@ import { HttpError, MAX_JSON_BYTES, readJson as readJsonBody, textField } from '
 import { checkRate, clientIp } from './_rate-limit.js'
 import { levelSegment, retitleStudentCode, studentCodeForId } from './_student-id.js'
 import { verifyTurnstile } from './_turnstile.js'
-import { boardStub, handleBoardRoute, isBoardAssetUpload, isBoardMediaCall } from './_board'
+import { boardStub, handleBoardRoute, isBoardAssetUpload, isBoardMediaCall, isLiveMediaCall } from './_board'
+import { handleLiveRoute, liveStub } from './_live'
 import {
   BOARD_INVITE_TTL_MS,
   LIVE_GRANT_TTL_MS,
@@ -101,6 +102,11 @@ export interface Env {
   /* Board voice/camera: "cloudflare" (Realtime SFU, default) or "livekit".
      The Realtime secrets live on the board worker, not here. */
   BOARD_MEDIA_PROVIDER?: string
+  /* LiveRoom Durable Object (same worker as BOARD; live classes). */
+  LIVE?: DurableObjectNamespace
+  /* Live-class video: "livekit" (default until the Realtime decision tests
+     pass) or "cloudflare". Falls back to the other if unconfigured. */
+  LIVE_MEDIA_PROVIDER?: string
   /** Base URL used in payment emails. Defaults to https://empirica.pages.dev. */
   PAYMENTS_APP_URL?: string
 }
@@ -2076,7 +2082,29 @@ async function reapAbandonedSessions(env: Env, teacherId?: number): Promise<void
         }
       } else if (s.kind !== 'board' && s.provider !== 'google_meet' && s.provider !== 'zoom') {
         const roomName = liveRoomName(s.teacher_id)
-        if (s.teacher_user_id && (await isTeacherInRoom(env, roomName, s.teacher_user_id))) {
+        // Cloudflare Realtime rooms: presence/end live in the LiveRoom DO.
+        let liveDoHandled = false
+        if (env.LIVE) {
+          try {
+            const infoRes = await liveStub(env, s.teacher_id).fetch('https://live/info')
+            if (infoRes.ok) {
+              const info = (await infoRes.json()) as { teacher?: boolean }
+              liveDoHandled = true
+              if (info.teacher) {
+                await env.DB.prepare(
+                  'UPDATE teacher_sessions SET host_last_seen_at = ?1, host_left_at = NULL WHERE id = ?2',
+                )
+                  .bind(now, s.id)
+                  .run()
+                continue
+              }
+              await liveStub(env, s.teacher_id).fetch('https://live/end', { method: 'POST' }).catch(() => {})
+            }
+          } catch {
+            /* DO unavailable: fall through to the LiveKit checks */
+          }
+        }
+        if (!liveDoHandled && s.teacher_user_id && (await isTeacherInRoom(env, roomName, s.teacher_user_id))) {
           await env.DB.prepare(
             'UPDATE teacher_sessions SET host_last_seen_at = ?1, host_left_at = NULL WHERE id = ?2',
           )
@@ -2084,7 +2112,7 @@ async function reapAbandonedSessions(env: Env, teacherId?: number): Promise<void
             .run()
           continue
         }
-        if (liveKitConfig(env)) {
+        if (!liveDoHandled && liveKitConfig(env)) {
           await livekitRoomApi(env, 'DeleteRoom', { room: roomName }, { room: roomName, roomAdmin: true }).catch(() => {})
           const speakerRoom = liveSpeakerRoomName(s.teacher_id)
           await livekitRoomApi(env, 'DeleteRoom', { room: speakerRoom }, { room: speakerRoom, roomAdmin: true }).catch(() => {})
@@ -4845,6 +4873,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     mutating &&
     !isBoardAssetUpload(path, method) &&
     !isBoardMediaCall(path, method) &&
+    !isLiveMediaCall(path, method) &&
     !(await checkRate(env, `write:user:${user.id}`, 90, 60 * 1000))
   ) {
     return json({ error: 'You are sending requests too quickly. Please slow down.' }, 429)
@@ -4927,6 +4956,35 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         sign: (identity, grant, opts) => signLiveKitJwt(env, identity, grant, opts),
         roomApi: (m, body, grant) => livekitRoomApi(env, m, body, grant),
       },
+    })
+  }
+
+  /* ---------- live classroom (provider-neutral; Cloudflare Realtime) ---------- */
+  if (path.startsWith('/api/live/')) {
+    return handleLiveRoute({
+      request,
+      env,
+      path,
+      method,
+      url,
+      user,
+      teacher,
+      json,
+      checkRate,
+      sameOrigin,
+      clean,
+      readJson,
+      aliasFor,
+      liveTeacherRow: (userId) => liveTeacherRow(env, userId),
+      studentRoomAccess: (userId, roomName) => studentRoomAccess(env, userId, roomName),
+      liveIdentity,
+      liveRoomName,
+      isTeacherInRoom: (roomName, teacherUserId) => isTeacherInRoom(env, roomName, teacherUserId),
+      logRoomUsage: (entry) => logRoomUsage(env, entry),
+      auditAdmin: (actorId, action, target) => auditAdmin(env, actorId, action, target),
+      reapAbandonedSessions: (teacherId) => reapAbandonedSessions(env, teacherId),
+      effectivePlanExpiresAt,
+      livekitReady: !!liveKitConfig(env),
     })
   }
 
@@ -5977,10 +6035,16 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       quality?: string
       note?: string
     }>(request)
-    // board_rt_ping: board voice on Cloudflare Realtime (egress-billed);
+    // board_rt_ping / live_rt_ping: Cloudflare Realtime (egress-billed);
     // board_ping: board voice on the LiveKit fallback.
     const kind =
-      body.kind === 'downscale_live' ? 'downscale_live' : body.kind === 'board_rt_ping' ? 'board_rt_ping' : 'board_ping'
+      body.kind === 'downscale_live'
+        ? 'downscale_live'
+        : body.kind === 'board_rt_ping'
+          ? 'board_rt_ping'
+          : body.kind === 'live_rt_ping'
+            ? 'live_rt_ping'
+            : 'board_ping'
     if (body.sessionId) {
       await env.DB.prepare(
         'UPDATE teacher_sessions SET host_last_seen_at = ?1, host_left_at = NULL WHERE id = ?2 AND teacher_id = ?3 AND ended_at IS NULL',

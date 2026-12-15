@@ -94,7 +94,7 @@ interface BoardRow {
 const ASSET_UPLOAD_RE = /^\/api\/boards\/\d+\/assets$/
 
 export const isBoardAssetUpload = (path: string, method: string) => method === 'POST' && ASSET_UPLOAD_RE.test(path)
-export { isBoardMediaCall, pickMediaProvider } from './_board-media.js'
+export { isBoardMediaCall, isLiveMediaCall, pickMediaProvider } from './_board-media.js'
 
 /** Is Cloudflare Realtime configured on the board worker? Cached briefly per isolate. */
 let cfReadyCache: { at: number; ready: boolean } | null = null
