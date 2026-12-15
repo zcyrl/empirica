@@ -27,6 +27,12 @@ export interface Course {
   teacherAvatarUrl?: string | null
   paymentsReady?: boolean
   enrolled?: boolean
+  /** Admin verification state (new teacher courses start pending). */
+  status?: 'approved' | 'pending' | 'rejected' | string
+  approvalNote?: string | null
+  submittedAt?: number | null
+  reviewedAt?: number | null
+  teacherEmail?: string | null
 }
 
 export interface CoursePaymentAccess {
@@ -100,7 +106,7 @@ export interface HomeworkItem {
   id: number
   courseId: number
   courseName: string
-  teacherName: string
+  teacherName?: string
   title: string
   description: string | null
   dueAt: number | null

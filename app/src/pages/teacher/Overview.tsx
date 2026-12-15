@@ -9,6 +9,7 @@ import { InstapayBanner, type InstapayState } from '../../components/InstapaySet
 import Splash from '../../components/Splash'
 import CourseCover from '../../components/CourseCover'
 import CourseManageActions from '../../components/CourseManageActions'
+import { CourseStatusBadge } from '../../components/CourseFilterSelect'
 
 interface TeacherData {
   courses: EnrollmentCourse[]
@@ -91,6 +92,17 @@ export default function Overview() {
                   {c.subjectCode ? ` (${c.subjectCode})` : ''} · {c.level}
                 </p>
                 <h3 className="mt-1.5 text-[17px] font-semibold">{c.name}</h3>
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <CourseStatusBadge status={c.status} note={c.approvalNote} />
+                  {c.status === 'pending' && (
+                    <span className="font-ui text-[11px] text-muted">Waiting for admin verification</span>
+                  )}
+                </div>
+                {c.status === 'rejected' && c.approvalNote && (
+                  <p className="font-ui mt-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[11.5px] text-red-700 dark:text-red-300">
+                    Admin note: {c.approvalNote} — edit the course to resubmit it.
+                  </p>
+                )}
                 <p className="font-ui mt-1 text-[12.5px] text-muted">
                   {c.lessonCount} lesson{c.lessonCount === 1 ? '' : 's'} ·{' '}
                   {c.price ? `EGP ${c.price.toLocaleString('en-EG')}` : 'Free'}

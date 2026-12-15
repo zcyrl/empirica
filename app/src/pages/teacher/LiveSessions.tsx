@@ -6,6 +6,8 @@ import { useNow, useTabRefresh } from '../../lib/useNow'
 import { cn } from '../../lib/cn'
 import Splash from '../../components/Splash'
 import SessionTimeBadge, { formatTimeLeft } from '../../components/SessionTimeBadge'
+import CourseFilterSelect from '../../components/CourseFilterSelect'
+import type { Course } from '../../lib/types'
 import { Archive, CalendarPlus, Download, FileText, Layers, Video, Trash2, Lock, PlayCircle, PenLine, Share2, Link2, Zap } from 'lucide-react'
 import { shareSessionLink } from '../../lib/share'
 
@@ -28,6 +30,8 @@ interface SessionRow {
   shareKey?: string | null
   /** Board sessions: bytes stored in the board's Durable Object (page images + strokes). */
   boardBytes?: number | null
+  courseId?: number | null
+  courseName?: string | null
 }
 interface RoomInfo {
   room?: { id: number; name: string }
@@ -101,6 +105,9 @@ export default function TeacherLiveSessions() {
   const navigate = useNavigate()
   const now = useNow()
   const [rows, setRows] = useState<SessionRow[] | null>(null)
+  const [courses, setCourses] = useState<Course[]>([])
+  const [courseId, setCourseId] = useState<number | null>(null)
+  const [filterCourseId, setFilterCourseId] = useState<number | null>(null)
   const [room, setRoom] = useState<RoomInfo | null>(null)
   const [busy, setBusy] = useState(false)
   const [startingId, setStartingId] = useState<number | null>(null)
@@ -127,6 +134,14 @@ export default function TeacherLiveSessions() {
         push(e instanceof Error ? e.message : 'Failed to load sessions', 'err')
         setRows([])
       })
+    api<Course[]>('/api/teacher/my-courses')
+      .then((cs) => {
+        setCourses(cs)
+        // Default new sessions to the teacher's first course so classes are
+        // separated by course without having to pick it every time.
+        setCourseId((prev) => prev ?? cs[0]?.id ?? null)
+      })
+      .catch(() => setCourses([]))
     api<RoomInfo>('/api/teacher/room')
       .then((res) => {
         setRoom(res)
@@ -196,6 +211,7 @@ export default function TeacherLiveSessions() {
           now: true,
           title: form.title.trim() || 'Live class',
           meetUrl: url,
+          courseId: courseId ?? undefined,
         }),
       })
       navigate(`/live/external/${res.id}`)
@@ -211,7 +227,7 @@ export default function TeacherLiveSessions() {
     try {
       const res = await api<{ id: number }>('/api/teacher/sessions', {
         method: 'POST',
-        body: JSON.stringify({ kind: 'board', now: true, title: 'Board session' }),
+        body: JSON.stringify({ kind: 'board', now: true, title: 'Board session', courseId: courseId ?? undefined }),
       })
       navigate(`/board/${res.id}`)
     } catch (err) {
@@ -232,7 +248,7 @@ export default function TeacherLiveSessions() {
       try {
         const res = await api<{ id: number }>('/api/teacher/sessions', {
           method: 'POST',
-          body: JSON.stringify({ kind: 'board', now: true, title: form.title.trim() || 'Board session' }),
+          body: JSON.stringify({ kind: 'board', now: true, title: form.title.trim() || 'Board session', courseId: courseId ?? undefined }),
         })
         navigate(`/board/${res.id}`)
       } catch (err) {
@@ -268,6 +284,7 @@ export default function TeacherLiveSessions() {
           now: true,
           title: form.title.trim() || 'Live class',
           meetUrl: url,
+          courseId: courseId ?? undefined,
         }),
       })
       navigate(`/live/external/${res.id}`)
@@ -322,6 +339,7 @@ export default function TeacherLiveSessions() {
           endsAt,
           kind,
           meetUrl: kind === 'live' && meetUrl ? meetUrl : undefined,
+          courseId: courseId ?? undefined,
         }),
       })
       push(kind === 'board' ? 'Board session scheduled.' : 'Live session scheduled.')
@@ -359,6 +377,7 @@ export default function TeacherLiveSessions() {
   const atBoardLimit = !room.unlimited && maxBoard !== null && usedBoard >= maxBoard
   const atCurrentKindLimit = kind === 'board' ? atBoardLimit : atLiveLimit
   const boardStorageUsed = rows.reduce((n, s) => n + (s.kind === 'board' ? s.boardBytes || 0 : 0), 0)
+  const visibleRows = filterCourseId ? rows.filter((s) => s.courseId === filterCourseId) : rows
   const boardStoragePct = Math.min(100, Math.round((boardStorageUsed / BOARD_STORAGE_LIMIT_BYTES) * 100))
 
   const shareSession = (s: SessionRow) => {
@@ -524,6 +543,14 @@ export default function TeacherLiveSessions() {
                 ? 'Opens a launch page for your Google Meet or Zoom classroom (the meeting itself opens in a new tab/app). Auto-ends if host leaves for >15 min.'
                 : 'A live video class inside Empirica with camera, mic & screen share. Auto-ends if host leaves for >15 min.'}
           </p>
+          <CourseFilterSelect
+            courses={courses}
+            value={courseId}
+            onChange={setCourseId}
+            label="Course"
+            allLabel="No course — general session"
+            className="mt-3"
+          />
           <label className="font-ui mt-3 block text-[12px] font-semibold text-muted">
             Title
             <input
@@ -608,7 +635,16 @@ export default function TeacherLiveSessions() {
         </form>
 
         <div className="rounded-card border-border bg-surface/80 border p-6">
-          <h2 className="text-[18px] font-semibold">Your sessions</h2>
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <h2 className="text-[18px] font-semibold">Your sessions</h2>
+            <CourseFilterSelect
+              courses={courses}
+              value={filterCourseId}
+              onChange={setFilterCourseId}
+              label="Filter by course"
+              className="w-full sm:w-[200px]"
+            />
+          </div>
           <p className="font-ui text-muted mt-1.5 text-[12px]">
             Board storage: <span className="font-semibold">{fmtMb(boardStorageUsed)}</span> of 100 MB used
           </p>
@@ -623,10 +659,12 @@ export default function TeacherLiveSessions() {
             oldest ended boards are removed automatically to make room — export a board first if you want to keep it.
           </p>
           <div className="divide-border/60 mt-3 divide-y">
-            {rows.length === 0 ? (
-              <p className="font-ui p-3 text-[13px] text-muted">No live sessions yet.</p>
+            {visibleRows.length === 0 ? (
+              <p className="font-ui p-3 text-[13px] text-muted">
+                {filterCourseId ? 'No sessions for this course yet.' : 'No live sessions yet.'}
+              </p>
             ) : (
-              rows.map((s) => {
+              visibleRows.map((s) => {
                 const live = s.startedAt !== null && s.endedAt === null
                 const board = s.kind === 'board'
                 // A board keeps its writing, so an ended board can be reopened until its slot ends.
@@ -666,6 +704,14 @@ export default function TeacherLiveSessions() {
                         >
                           {s.title}
                         </button>
+                        {s.courseName && (
+                          <span
+                            title={`Course: ${s.courseName}`}
+                            className="font-ui shrink-0 max-w-[160px] truncate whitespace-nowrap rounded-md bg-accent/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-accent"
+                          >
+                            {s.courseName}
+                          </span>
+                        )}
                         {board ? (
                           <span className="font-ui shrink-0 whitespace-nowrap rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300">
                             Board

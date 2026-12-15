@@ -3,6 +3,7 @@ import { api } from '../../lib/api'
 import { useToastStore } from '../../store/toastStore'
 import type { Course, LessonRow } from '../../lib/types'
 import Splash from '../../components/Splash'
+import { CourseStatusBadge } from '../../components/CourseFilterSelect'
 
 async function probeDirectVideoHeight(url: string): Promise<number | null> {
   if (!/\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(url.trim())) return null
@@ -92,7 +93,9 @@ export default function Lessons() {
     return (
       <div className="rounded-2xl border border-dashed border-border bg-surface/50 p-12 text-center">
         <p className="text-[16px] font-semibold text-foreground">No courses assigned to you yet</p>
-        <p className="font-ui mt-1 text-[13px] text-muted">Ask the admin to assign your courses first.</p>
+        <p className="font-ui mt-1 text-[13px] text-muted">
+          Create a course in <a href="/app/teacher/room" className="text-accent underline">My Room</a> first.
+        </p>
       </div>
     )
   }
@@ -118,10 +121,25 @@ export default function Lessons() {
               {courses.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
+                  {c.status && c.status !== 'approved' ? ` — ${c.status === 'pending' ? 'Pending verification' : 'Rejected'}` : ''}
                 </option>
               ))}
             </select>
           </label>
+          {(() => {
+            const selected = courses.find((c) => c.id === courseId)
+            if (!selected) return null
+            return (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <CourseStatusBadge status={selected.status} note={selected.approvalNote} />
+                {selected.status === 'pending' && (
+                  <span className="font-ui text-[11px] text-muted">
+                    Lessons can be prepared now; students see the course once the admin approves it.
+                  </span>
+                )}
+              </div>
+            )
+          })()}
           <label className="font-ui mt-4 block text-[12.5px] font-semibold text-muted">
             Lesson title
             <input

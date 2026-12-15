@@ -3,6 +3,7 @@ import { api } from '../lib/api'
 import { useToastStore } from '../store/toastStore'
 import type { UserRow, Announcement, AdminCourse, AdminTeacher } from '../lib/types'
 import CourseManageActions from '../components/CourseManageActions'
+import { CourseStatusBadge } from '../components/CourseFilterSelect'
 import Splash from '../components/Splash'
 import TeacherDrawer from '../components/TeacherDrawer'
 import CourseCreateForm from '../components/CourseCreateForm'
@@ -900,6 +901,9 @@ export default function UsersPage() {
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <h3 className="text-[16px] font-semibold">{course.name}</h3>
+                          {course.status && course.status !== 'approved' && (
+                            <CourseStatusBadge status={course.status} note={course.approvalNote} />
+                          )}
                           <span className="font-ui rounded-md border border-border bg-surface-2 px-1.5 py-0.5 text-[10.5px] font-bold text-muted">
                             {course.level}
                           </span>

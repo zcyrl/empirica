@@ -38,6 +38,16 @@ test('only exact shipped banner paths are allowed', () => {
   }
 })
 
+test('every syllabus seed has a default banner (including Edexcel modular units)', () => {
+  const seeds = fs.readFileSync(path.join(root, 'app/src/data/syllabusSeeds.ts'), 'utf8')
+  const codes = [...seeds.matchAll(/"code": "([^"]+)"/g)].map((m) => m[1])
+  assert.equal(codes.length, 125)
+  for (const code of codes) assert.ok(defaultBannerForCode(code), `missing default banner for ${code}`)
+  for (const code of ['WAC11', 'WAC14', 'WBS14', 'WEC14', 'WBI16', 'WCH16', 'WPH16', 'WMA14']) {
+    assert.equal(defaultBannerForCode(code)?.banner, `/img/banners/${code.toLowerCase()}.webp`)
+  }
+})
+
 test('every catalogue code has its banner, thumbnail and avatar on disk', () => {
   const app = fs.readFileSync(path.join(root, 'app/src/data/defaultBanners.ts'), 'utf8')
   const codes = [...app.matchAll(/"code": "([^"]+)"/g)].map((m) => m[1])

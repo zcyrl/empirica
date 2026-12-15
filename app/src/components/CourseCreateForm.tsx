@@ -1,10 +1,12 @@
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { api } from '../lib/api'
 import { useToastStore } from '../store/toastStore'
 import { useAuthStore } from '../store/authStore'
-import { defaultBannerFor } from '../data/defaultBanners'
+import { defaultBannerFor, isDefaultBannerUrl } from '../data/defaultBanners'
 import DefaultBannerPicker from './DefaultBannerPicker'
 import { processCourseBannerImage } from '../lib/imageUtils'
+import { cn } from '../lib/cn'
 import {
   formatEgp,
   formatEgpMinor,
@@ -13,12 +15,13 @@ import {
 } from '../lib/payments'
 import {
   CATALOGUE_BOARDS,
+  SYLLABUS_SEEDS,
   levelsForBoard,
   subjectsFor,
   type Board,
   type LevelTag,
 } from '../data/syllabusSeeds'
-import { ImagePlus, LayoutTemplate, Loader2, Trash2 } from 'lucide-react'
+import { ImagePlus, LayoutTemplate, Loader2, Trash2, X, ZoomIn } from 'lucide-react'
 
 export interface CourseTeacherOption {
   id: number
@@ -96,10 +99,18 @@ export default function CourseCreateForm({
   /** Only send the cover when it changed (it can be a large data URL). */
   const [bannerChanged, setBannerChanged] = useState(false)
   /**
-   * New courses follow their subject's default banner until the teacher picks,
-   * uploads or removes one. Editing never swaps an existing cover by itself.
+   * 'auto' follows the selected subject's default banner; 'custom' is an
+   * uploaded photo (never overwritten by subject changes); 'none' is removed.
    */
-  const [bannerAuto, setBannerAuto] = useState(!editCourse)
+  const [bannerMode, setBannerMode] = useState<'auto' | 'custom' | 'none'>(() => {
+    if (!editCourse) return 'auto'
+    if (!editCourse.bannerUrl) return 'none'
+    if (isDefaultBannerUrl(editCourse.bannerUrl)) return 'auto'
+    return 'custom'
+  })
+  const bannerModeRef = useRef(bannerMode)
+  bannerModeRef.current = bannerMode
+  const [bannerZoomOpen, setBannerZoomOpen] = useState(false)
   const [pickingBanner, setPickingBanner] = useState(false)
   const [teacherId, setTeacherId] = useState('')
   const editAmounts = editCourse?.installmentAmountsMinor ?? []
@@ -154,13 +165,46 @@ export default function CourseCreateForm({
       : catalogueSubjects
   const selectedSubject = subjects.find((s) => s.code === form.subjectCode) ?? subjects[0] ?? null
   const subjectBanner = defaultBannerFor(selectedSubject?.code)
+  const defaultCourseName = selectedSubject ? `${selectedSubject.name} - ${selectedSubject.code}` : ''
+  const prevSubjectCodeRef = useRef<string | null>(selectedSubject?.code ?? null)
+  const initializedBannerRef = useRef(false)
+
+  // Keep the banner in sync with the subject menu: picking 0620 shows the
+  // 0620 banner. Custom uploads are kept; removing lets a later subject change
+  // sync the new subject's banner again.
+  useEffect(() => {
+    const code = selectedSubject?.code ?? ''
+    const previous = prevSubjectCodeRef.current
+    const next = subjectBanner?.url ?? null
+    const first = !initializedBannerRef.current
+    initializedBannerRef.current = true
+    prevSubjectCodeRef.current = code
+    if (!code) return
+    if (first) {
+      if (!editCourse && bannerModeRef.current === 'auto') {
+        setBannerUrl((current) => (current === next ? current : next))
+        setBannerChanged(true)
+      }
+      return
+    }
+    if (previous !== code && bannerModeRef.current !== 'custom') {
+      setBannerUrl(next)
+      setBannerMode(next ? 'auto' : 'none')
+      setBannerChanged(true)
+    }
+  }, [selectedSubject?.code, subjectBanner?.url, editCourse])
 
   useEffect(() => {
-    if (!bannerAuto) return
-    const next = subjectBanner?.url ?? null
-    setBannerUrl((current) => (current === next ? current : next))
-    setBannerChanged(true)
-  }, [bannerAuto, subjectBanner?.url])
+    if (!bannerZoomOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setBannerZoomOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [bannerZoomOpen])
 
   let equalSchedule: number[] = []
   let equalError = ''
@@ -201,13 +245,26 @@ export default function CourseCreateForm({
     setSplitMode('custom')
   }
 
-  const changeBoard = (board: Board) => {
-    const level = firstLevel(board)
-    setForm((f) => ({ ...f, board, level, subjectCode: firstSubjectCode(board, level) }))
+  const changeBoard = (nextBoard: Board) => {
+    setForm((f) => {
+      const nextLevels = levelsForBoard(nextBoard)
+      const level = (nextLevels as string[]).includes(f.level) ? f.level : firstLevel(nextBoard)
+      const nextSubjects = subjectsFor(nextBoard, level as LevelTag)
+      const subjectCode = nextSubjects.some((s) => s.code === f.subjectCode)
+        ? f.subjectCode
+        : firstSubjectCode(nextBoard, level as LevelTag)
+      return { ...f, board: nextBoard, level, subjectCode }
+    })
   }
 
   const changeLevel = (level: LevelTag) => {
-    setForm((f) => ({ ...f, level, subjectCode: firstSubjectCode(f.board, level) }))
+    setForm((f) => {
+      const nextSubjects = subjectsFor(f.board, level)
+      const subjectCode = nextSubjects.some((s) => s.code === f.subjectCode)
+        ? f.subjectCode
+        : firstSubjectCode(f.board, level)
+      return { ...f, level, subjectCode }
+    })
   }
 
   const handleBanner = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -216,7 +273,7 @@ export default function CourseCreateForm({
     setUploadingBanner(true)
     try {
       const processed = await processCourseBannerImage(file)
-      setBannerAuto(false)
+      setBannerMode('custom')
       setBannerUrl(processed.dataUrl)
       setBannerChanged(true)
     } catch (err) {
@@ -233,6 +290,11 @@ export default function CourseCreateForm({
       push('Choose a board, level and subject first.', 'err')
       return
     }
+    const courseName = form.name.trim() || defaultCourseName
+    if (!courseName) {
+      push('Enter a course name.', 'err')
+      return
+    }
     if (adminMode && !teacherId) {
       push('Choose the teacher who owns this course.', 'err')
       return
@@ -243,11 +305,16 @@ export default function CourseCreateForm({
     }
     setBusy(true)
     try {
-      const res = await api<{ profile?: { bannerUrl?: string; avatarUrl?: string } }>(editing ? editEndpoint! : adminMode ? '/api/admin/courses' : '/api/teacher/courses', {
+      const res = await api<{
+        profile?: { bannerUrl?: string; avatarUrl?: string }
+        status?: string
+        pending?: boolean
+        message?: string | null
+      }>(editing ? editEndpoint! : adminMode ? '/api/admin/courses' : '/api/teacher/courses', {
         method: editing ? 'PUT' : 'POST',
         body: JSON.stringify({
           ...(adminMode ? { teacherId: Number(teacherId) } : {}),
-          name: form.name,
+          name: courseName,
           subject: selectedSubject.name,
           subjectCode: selectedSubject.code,
           board: form.board,
@@ -268,7 +335,13 @@ export default function CourseCreateForm({
       if (filled && (filled.bannerUrl || filled.avatarUrl)) {
         useAuthStore.setState((state) => (state.user ? { user: { ...state.user, ...filled } } : state))
       }
-      push(editing ? 'Course updated.' : successMessage)
+      if (res?.pending) {
+        push(res.message || 'Course submitted for admin verification.')
+      } else if (editing) {
+        push(res?.status === 'pending' ? 'Course resubmitted for admin verification.' : 'Course updated.')
+      } else {
+        push(successMessage)
+      }
       onCreated?.()
     } catch (err) {
       push(err instanceof Error ? err.message : editing ? 'Could not save the course' : 'Could not create course', 'err')
@@ -306,36 +379,56 @@ export default function CourseCreateForm({
       {/* Course cover */}
       <div>
         <span className={label}>Course banner</span>
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={() => bannerInput.current?.click()}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault()
-              bannerInput.current?.click()
-            }
-          }}
-          className="group border-border bg-bg relative mt-1 block h-24 w-full cursor-pointer overflow-hidden rounded-lg border border-dashed transition-colors hover:border-accent"
-        >
-          {bannerUrl ? (
-            <img src={bannerUrl} alt="Course banner preview" className="h-full w-full object-cover" />
-          ) : (
-            <span className="font-ui text-muted flex h-full flex-col items-center justify-center gap-1 text-[11.5px]">
-              <ImagePlus size={20} className="text-accent" />
-              {uploadingBanner ? 'Processing…' : 'Upload a cover photo'}
-            </span>
-          )}
-          {uploadingBanner && (
-            <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-white">
-              <Loader2 size={20} className="animate-spin" />
-            </span>
-          )}
-          {bannerUrl && !uploadingBanner && (
-            <span className="font-ui absolute right-1.5 bottom-1.5 rounded-md bg-black/55 px-2 py-0.5 text-[10.5px] font-semibold text-white opacity-0 transition-opacity group-hover:opacity-100">
-              Upload a photo
-            </span>
-          )}
+        <div className="mt-1 grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+          <button
+            type="button"
+            onClick={() => {
+              if (bannerUrl) setBannerZoomOpen(true)
+            }}
+            aria-label={bannerUrl ? 'Zoom course banner preview' : 'No course banner selected'}
+            className={cn(
+              'group border-border bg-bg relative block h-24 w-full overflow-hidden rounded-lg border border-dashed transition-colors',
+              bannerUrl ? 'cursor-zoom-in hover:border-accent' : 'cursor-default',
+            )}
+          >
+            {bannerUrl ? (
+              <>
+                <img src={bannerUrl} alt="Course banner preview" className="h-full w-full object-cover" />
+                {!uploadingBanner && (
+                  <span className="font-ui absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded-md bg-black/60 px-2 py-0.5 text-[10.5px] font-semibold text-white opacity-0 transition-opacity group-hover:opacity-100">
+                    <ZoomIn size={11} /> Zoom
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className="font-ui text-muted flex h-full flex-col items-center justify-center gap-1 text-[11.5px]">
+                <ImagePlus size={20} className="text-accent" />
+                No banner chosen
+              </span>
+            )}
+            {uploadingBanner && (
+              <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-white">
+                <Loader2 size={20} className="animate-spin" />
+              </span>
+            )}
+          </button>
+          <div className="flex flex-wrap gap-1.5 sm:max-w-[170px] sm:flex-col">
+            <button
+              type="button"
+              onClick={() => bannerInput.current?.click()}
+              disabled={uploadingBanner}
+              className="font-ui border-border bg-bg text-text hover:border-accent hover:text-accent inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+            >
+              <ImagePlus size={12} /> {uploadingBanner ? 'Processing…' : bannerUrl ? 'Upload photo' : 'Upload a cover photo'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPickingBanner(true)}
+              className="font-ui border-border bg-bg text-text hover:border-accent hover:text-accent inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-semibold transition-colors cursor-pointer"
+            >
+              <LayoutTemplate size={12} /> Choose default banner
+            </button>
+          </div>
         </div>
         <input
           ref={bannerInput}
@@ -344,21 +437,16 @@ export default function CourseCreateForm({
           className="hidden"
           onChange={handleBanner}
         />
-        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <button
-            type="button"
-            onClick={() => setPickingBanner(true)}
-            className="font-ui text-accent inline-flex items-center gap-1 text-[11px] font-semibold hover:underline cursor-pointer"
-          >
-            <LayoutTemplate size={11} /> Choose a default banner
-          </button>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
           {subjectBanner && bannerUrl !== subjectBanner.url && (
             <button
               type="button"
               onClick={() => {
-                setBannerAuto(true)
+                setBannerMode('auto')
+                setBannerUrl(subjectBanner.url)
+                setBannerChanged(true)
               }}
-              className="font-ui text-muted hover:text-text text-[11px] font-semibold cursor-pointer"
+              className="font-ui text-accent text-[11px] font-semibold hover:underline cursor-pointer"
             >
               Use the {subjectBanner.code} banner
             </button>
@@ -367,7 +455,7 @@ export default function CourseCreateForm({
             <button
               type="button"
               onClick={() => {
-                setBannerAuto(false)
+                setBannerMode('none')
                 setBannerUrl(null)
                 setBannerChanged(true)
               }}
@@ -377,18 +465,54 @@ export default function CourseCreateForm({
             </button>
           )}
         </div>
-        {!editing && bannerAuto && subjectBanner && (
+        {!editing && bannerMode === 'auto' && subjectBanner && (
           <p className="font-ui text-muted mt-1 text-[11px]">
             Follows the subject you choose. If {adminMode ? "the teacher's" : 'your'} profile has no banner or photo yet, it
             gets this subject's too.
           </p>
+        )}
+        {bannerZoomOpen && bannerUrl && createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Course banner preview"
+            className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+            onClick={() => setBannerZoomOpen(false)}
+          >
+            <button
+              type="button"
+              aria-label="Close banner preview"
+              onClick={() => setBannerZoomOpen(false)}
+              className="fixed top-4 right-4 flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white transition-colors hover:bg-black/80 cursor-pointer"
+            >
+              <X size={18} />
+            </button>
+            <img
+              src={bannerUrl}
+              alt="Course banner enlarged"
+              className="max-h-[86dvh] max-w-[94vw] rounded-2xl border border-white/15 object-contain shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            />
+          </div>,
+          document.body,
         )}
         {pickingBanner && (
           <DefaultBannerPicker
             selectedUrl={bannerUrl}
             preferredCodes={selectedSubject ? [selectedSubject.code] : []}
             onPick={(b) => {
-              setBannerAuto(false)
+              // Choosing a default banner also selects its subject/board/level
+              // so the two menus never disagree (e.g. 0620 -> Chemistry 0620).
+              const match = SYLLABUS_SEEDS.find((s) => s.code === b.code && s.board === b.board)
+              if (match && (CATALOGUE_BOARDS as string[]).includes(match.board)) {
+                setForm((f) => ({
+                  ...f,
+                  board: match.board,
+                  level: match.levelTag,
+                  subjectCode: match.code,
+                }))
+              }
+              setBannerMode('auto')
               setBannerUrl(b.url)
               setBannerChanged(true)
               setPickingBanner(false)
@@ -401,11 +525,16 @@ export default function CourseCreateForm({
       <label className={label}>
         Course name
         <input
-          required
           value={form.name}
           onChange={(e) => setForm({ ...form, name: e.target.value })}
+          placeholder={defaultCourseName || 'e.g. Biology - 0610'}
           className={input}
         />
+        {!form.name.trim() && defaultCourseName && (
+          <span className="font-ui text-muted mt-1 block text-[10.5px] font-normal">
+            Leave blank to use “{defaultCourseName}”.
+          </span>
+        )}
       </label>
 
       <div className="grid grid-cols-2 gap-2">
@@ -457,6 +586,11 @@ export default function CourseCreateForm({
         {selectedSubject && (
           <span className="font-ui text-muted mt-1 block text-[10.5px] font-normal">
             {selectedSubject.board} · {selectedSubject.levelTag} · {selectedSubject.code}
+          </span>
+        )}
+        {!selectedSubject && subjects.length === 0 && (
+          <span className="font-ui text-muted mt-1 block text-[10.5px] font-normal">
+            No subjects for this board/level.
           </span>
         )}
       </label>

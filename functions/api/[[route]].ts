@@ -564,6 +564,43 @@ async function sendPaymentEmail(
 }
 
 
+/**
+ * Course verification request to the platform admin. Uses the configured Resend
+ * sender when a verified domain is set; otherwise still tries Resend's sandbox
+ * sender (which can reach the Resend account owner's inbox).
+ */
+async function sendAdminCourseRequestEmail(
+  env: Env,
+  subject: string,
+  text: string,
+  html: string,
+): Promise<boolean> {
+  const token = getResendToken(env)
+  if (!token) return false
+  const from = env.EMAIL_FROM?.trim() || 'Empirica <onboarding@resend.dev>'
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        from,
+        to: [COURSE_APPROVAL_ADMIN_EMAIL],
+        subject: String(subject).replace(/[\r\n]+/g, ' ').slice(0, 200),
+        text,
+        html,
+      }),
+    })
+    if (!res.ok) {
+      console.error('Resend course-request email error:', res.status, await res.text().catch(() => ''))
+      return false
+    }
+    return true
+  } catch (err) {
+    console.error('Resend course-request email failed:', err)
+    return false
+  }
+}
+
 async function sendWelcomeEmail(env: Env, to: string, name: string): Promise<void> {
   const token = getResendToken(env)
   const from = env.EMAIL_FROM?.trim() || 'Empirica <onboarding@resend.dev>'
@@ -3154,8 +3191,13 @@ interface CourseRow {
   installments: number
   installment_interval_days: number
   installment_amounts_minor: string | null
+  status: string | null
+  approval_note: string | null
+  submitted_at: number | null
+  reviewed_at: number | null
   teacher_id: number
   teacher_name: string
+  teacher_email: string | null
   teacher_title: string | null
   teacher_avatar_url: string | null
   lesson_count: number
@@ -3165,11 +3207,16 @@ interface CourseRow {
 const COURSE_COLS = `
   c.id, c.name, c.subject, c.subject_code, c.board, c.level, c.exam_session, c.price, c.description,
   c.banner_url, c.installments, c.installment_interval_days, c.installment_amounts_minor,
-  t.id AS teacher_id, t.name AS teacher_name, t.title AS teacher_title,
+  COALESCE(c.status, 'approved') AS status, c.approval_note, c.submitted_at, c.reviewed_at,
+  t.id AS teacher_id, t.name AS teacher_name, u.email AS teacher_email, t.title AS teacher_title,
   (t.instapay_link_enc IS NOT NULL) AS instapay_configured,
   COALESCE(u.avatar_url, t.avatar_url, CASE t.id WHEN 1 THEN '/img/t1.svg' WHEN 2 THEN '/img/t2.svg' ELSE '/img/t3.svg' END) AS teacher_avatar_url,
   (SELECT COUNT(*) FROM lessons l WHERE l.course_id = c.id) AS lesson_count`
 const COURSE_SELECT = `SELECT ${COURSE_COLS} FROM courses c JOIN teachers t ON t.id = c.teacher_id LEFT JOIN users u ON u.id = t.user_id`
+
+/** New teacher courses wait for admin verification unless the account is exempt. */
+const COURSE_AUTO_APPROVE_EMAILS = new Set(['adel@empirica.edu'])
+const COURSE_APPROVAL_ADMIN_EMAIL = 'moafdrawer@gmail.com'
 
 /* ───────────── course edit / delete (Teacher Portal and Admin Center) ───────────── */
 
@@ -3545,8 +3592,13 @@ function mapCourse(r: CourseRow, enrolled?: boolean) {
     installmentAmountsMinor: installmentAmountsFor(r),
     description: r.description,
     bannerUrl: r.banner_url ?? null,
+    status: r.status || 'approved',
+    approvalNote: r.approval_note ?? null,
+    submittedAt: r.submitted_at ?? null,
+    reviewedAt: r.reviewed_at ?? null,
     teacherId: r.teacher_id,
     teacherName: r.teacher_name,
+    teacherEmail: r.teacher_email ?? null,
     teacherTitle: r.teacher_title,
     teacherAvatarUrl: r.teacher_avatar_url || (r.teacher_id === 1 ? '/img/t1.svg' : r.teacher_id === 2 ? '/img/t2.svg' : '/img/t3.svg'),
     lessonCount: r.lesson_count,
@@ -4341,6 +4393,54 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       return json({ error: 'Unknown action.' }, 400)
     }
 
+    // Courses waiting for admin verification (new teacher course requests).
+    if (path === '/api/admin/course-requests' && method === 'GET') {
+      const { results } = await env.DB.prepare(
+        `${COURSE_SELECT} WHERE COALESCE(c.status, 'approved') = 'pending'
+         ORDER BY COALESCE(c.submitted_at, c.created_at) ASC, c.id ASC LIMIT 200`,
+      ).all<CourseRow>()
+      return json((results || []).map((r) => mapCourse(r)))
+    }
+
+    const reviewCourseMatch = path.match(/^\/api\/admin\/courses\/(\d+)\/review$/)
+    if (reviewCourseMatch && method === 'POST') {
+      const courseId = Number(reviewCourseMatch[1])
+      const body = await readJson<{ action?: string; note?: string }>(request)
+      const action = body.action === 'approve' || body.action === 'reject' ? body.action : null
+      if (!action) return json({ error: 'Action must be approve or reject.' }, 400)
+      const row = await env.DB.prepare(
+        `SELECT c.id, c.name, COALESCE(c.status, 'approved') AS status, t.user_id AS teacher_user_id
+         FROM courses c JOIN teachers t ON t.id = c.teacher_id WHERE c.id = ?1`,
+      )
+        .bind(courseId)
+        .first<{ id: number; name: string; status: string; teacher_user_id: string | null }>()
+      if (!row) return json({ error: 'Course not found.' }, 404)
+      if (row.status !== 'pending') return json({ error: 'This course is not waiting for review.' }, 409)
+      const note = clean(body.note, 500) || null
+      const nextStatus = action === 'approve' ? 'approved' : 'rejected'
+      const now = Date.now()
+      await env.DB.prepare(
+        'UPDATE courses SET status = ?1, approval_note = ?2, reviewed_at = ?3, reviewed_by = ?4 WHERE id = ?5',
+      )
+        .bind(nextStatus, note, now, user.id, courseId)
+        .run()
+      await auditAdmin(env, user.id, action === 'approve' ? 'course.approve' : 'course.reject', String(courseId), note)
+      if (row.teacher_user_id) {
+        await createNotification(
+          env,
+          row.teacher_user_id,
+          'course_review',
+          nextStatus === 'approved' ? `Course approved: ${row.name}` : `Course needs changes: ${row.name}`,
+          nextStatus === 'approved'
+            ? 'Your course is now published and visible to students.'
+            : note || 'The admin rejected this course. Edit it in Overview to resubmit.',
+          '/teacher',
+          now,
+        ).catch(() => {})
+      }
+      return json({ ok: true, status: nextStatus })
+    }
+
     // All courses with their current teacher — used by the admin assignment UI.
     if (path === '/api/admin/courses' && method === 'GET') {
       const { results } = await env.DB.prepare(`${COURSE_SELECT} ORDER BY c.created_at DESC, c.id DESC`).all<CourseRow>()
@@ -4412,8 +4512,13 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         )
 
       const bannerUrl = newCourseBanner(body.bannerUrl, subjectCode || null)
+      const now = Date.now()
       const res = await env.DB.prepare(
-        'INSERT INTO courses (teacher_id, name, subject, subject_code, board, level, exam_session, price, installments, installment_interval_days, installment_amounts_minor, description, banner_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)',
+        `INSERT INTO courses
+           (teacher_id, name, subject, subject_code, board, level, exam_session, price, installments,
+            installment_interval_days, installment_amounts_minor, description, banner_url, status,
+            submitted_at, reviewed_at, reviewed_by, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'approved', ?14, ?14, ?15, ?14)`,
       )
         .bind(
           teacherId,
@@ -4429,7 +4534,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           terms.installments > 1 ? JSON.stringify(terms.amountsMinor) : null,
           clean(body.description, 1000) || null,
           bannerUrl,
-          Date.now(),
+          now,
+          user.id,
         )
         .run()
       await auditAdmin(env, user.id, 'course.create', String(res.meta.last_row_id), String(teacherId))
@@ -6025,7 +6131,10 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   /* ---------- courses (browse & enroll) ---------- */
   if (path === '/api/courses' && method === 'GET') {
     try {
-      const { results } = await env.DB.prepare(`${COURSE_SELECT} ORDER BY c.id LIMIT 500`).all<CourseRow>()
+      const where = user.is_admin === 1 ? '' : "WHERE COALESCE(c.status, 'approved') = 'approved'"
+      const { results } = await env.DB.prepare(
+        `${COURSE_SELECT} ${where} ORDER BY c.id LIMIT 500`,
+      ).all<CourseRow>()
       const rows = results || []
       if (user.role === 'student' || !teacher) {
         const enrolled = new Set(
@@ -6151,7 +6260,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     if (!courseId) return json({ error: 'Missing courseId.' }, 400)
     const course = await env.DB.prepare(
       `SELECT c.id, c.price, c.name, c.installments, c.installment_interval_days,
-              c.installment_amounts_minor,
+              c.installment_amounts_minor, COALESCE(c.status, 'approved') AS status,
               t.id AS teacher_id, t.name AS teacher_name, t.user_id AS teacher_user_id,
               t.instapay_link_enc
        FROM courses c JOIN teachers t ON t.id = c.teacher_id
@@ -6165,12 +6274,23 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         installments: number
         installment_interval_days: number
         installment_amounts_minor: string | null
+        status: string
         teacher_id: number
         teacher_name: string
         teacher_user_id: string | null
         instapay_link_enc: string | null
       }>()
     if (!course) return json({ error: 'Course not found.' }, 404)
+    if (course.status !== 'approved' && user.is_admin !== 1)
+      return json(
+        {
+          error:
+            course.status === 'pending'
+              ? 'This course is awaiting admin verification and is not open for enrollment yet.'
+              : 'This course is not currently open for enrollment.',
+        },
+        403,
+      )
 
     const priceEgp = Math.round(Number(course.price ?? 0))
     const free = priceEgp <= 0
@@ -7734,8 +7854,16 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           403,
         )
       const bannerUrl = newCourseBanner(body.bannerUrl, subjectCode || null)
+      const now = Date.now()
+      const requesterEmail = (user.email || '').trim().toLowerCase()
+      const autoApproved = user.is_admin === 1 || COURSE_AUTO_APPROVE_EMAILS.has(requesterEmail)
+      const status = autoApproved ? 'approved' : 'pending'
       const res = await env.DB.prepare(
-        'INSERT INTO courses (teacher_id, name, subject, subject_code, board, level, exam_session, price, installments, installment_interval_days, installment_amounts_minor, description, banner_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)',
+        `INSERT INTO courses
+           (teacher_id, name, subject, subject_code, board, level, exam_session, price, installments,
+            installment_interval_days, installment_amounts_minor, description, banner_url, status,
+            submitted_at, reviewed_at, reviewed_by, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)`,
       )
         .bind(
           room.id,
@@ -7751,7 +7879,11 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           terms.installments > 1 ? JSON.stringify(terms.amountsMinor) : null,
           clean(body.description, 1000) || null,
           bannerUrl,
-          Date.now(),
+          status,
+          now,
+          autoApproved ? now : null,
+          autoApproved ? user.id : null,
+          now,
         )
         .run()
       // Empty profile slots get the subject's banner / avatar (never overwrites).
@@ -7759,7 +7891,44 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         console.error('Default profile banner failed:', err)
         return {}
       })
-      return json({ ok: true, id: res.meta.last_row_id, profile })
+      if (!autoApproved) {
+        const courseId = Number(res.meta.last_row_id)
+        const subjectLine = `${subject}${subjectCode ? ` (${subjectCode})` : ''} · ${level}`
+        const text = [
+          `A new course is waiting for verification.`,
+          ``,
+          `Course: ${name}`,
+          `Teacher: ${room.name} (${requesterEmail || 'unknown email'})`,
+          `Subject: ${subjectLine}`,
+          `Price: ${terms.price ? `${terms.price} EGP` : 'Free'}`,
+          ``,
+          `Review it in the admin panel: https://empirica.pages.dev/requests`,
+        ].join('\n')
+        const html = `<div style="font-family:Inter,sans-serif;max-width:540px;margin:0 auto;padding:24px 20px;color:#2c2119;background:#fdfaf5;border:1px solid #e4d9c9;border-radius:12px;">` +
+          `<h2 style="font-family:Georgia,serif;font-size:20px;margin:0 0 12px;">New course waiting for verification</h2>` +
+          `<p style="font-size:14px;line-height:1.6;"><strong>${escapeHtml(name)}</strong></p>` +
+          `<p style="font-size:13.5px;line-height:1.6;color:#6e5b4e;">Teacher: ${escapeHtml(room.name)} (${escapeHtml(requesterEmail || 'unknown')})<br>Subject: ${escapeHtml(subjectLine)}<br>Price: ${escapeHtml(terms.price ? `${terms.price} EGP` : 'Free')}</p>` +
+          `<p style="font-size:14px;"><a href="https://empirica.pages.dev/requests" style="background:#8a6242;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-weight:600;display:inline-block;">Review course request</a></p>` +
+          `</div>`
+        background(
+          sendAdminCourseRequestEmail(
+            env,
+            `New course request: ${name} — ${room.name}`,
+            text,
+            html,
+          ).then((sent) => {
+            if (!sent) console.warn('Course approval email was not delivered (Resend token/EMAIL_FROM missing).')
+          }),
+        )
+      }
+      return json({
+        ok: true,
+        id: res.meta.last_row_id,
+        profile,
+        status,
+        pending: !autoApproved,
+        message: autoApproved ? null : 'Course submitted for admin verification.',
+      })
     }
 
     const teacherCourse = path.match(/^\/api\/teacher\/courses\/(\d+)$/)
@@ -7775,8 +7944,36 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           hasInstapay: room.instapay_configured === 1,
         })
         if ('error' in res) return json({ error: res.error, instapayRequired: res.instapayRequired }, res.status)
+        // A rejected course edited by its teacher goes back into the review queue.
+        const current = await env.DB.prepare('SELECT name, status FROM courses WHERE id = ?1')
+          .bind(courseId)
+          .first<{ name: string; status: string | null }>()
+        if (current?.status === 'rejected') {
+          const now = Date.now()
+          const requesterEmail = (user.email || '').trim().toLowerCase()
+          const autoApproved = user.is_admin === 1 || COURSE_AUTO_APPROVE_EMAILS.has(requesterEmail)
+          await env.DB.prepare(
+            `UPDATE courses SET status = ?1, approval_note = NULL, submitted_at = ?2,
+               reviewed_at = ?3, reviewed_by = ?4 WHERE id = ?5`,
+          )
+            .bind(autoApproved ? 'approved' : 'pending', now, autoApproved ? now : null, autoApproved ? user.id : null, courseId)
+            .run()
+          if (!autoApproved) {
+            background(
+              sendAdminCourseRequestEmail(
+                env,
+                `Course resubmitted: ${current.name} — ${room.name}`,
+                `Teacher ${room.name} (${requesterEmail || 'unknown'}) edited a rejected course and resubmitted it for verification.\n\nReview: https://empirica.pages.dev/requests`,
+                `<div style="font-family:Inter,sans-serif;max-width:540px;margin:0 auto;padding:24px 20px;color:#2c2119;background:#fdfaf5;border:1px solid #e4d9c9;border-radius:12px;"><h2 style="font-family:Georgia,serif;font-size:20px;margin:0 0 12px;">Course resubmitted for verification</h2><p style="font-size:14px;line-height:1.6;"><strong>${escapeHtml(current.name)}</strong> by ${escapeHtml(room.name)} (${escapeHtml(requesterEmail || 'unknown')}).</p><p style="font-size:14px;"><a href="https://empirica.pages.dev/requests" style="background:#8a6242;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-weight:600;display:inline-block;">Review course request</a></p></div>`,
+              ).catch(() => {}),
+            )
+          }
+        }
         await auditAdmin(env, user.id, 'course.update', String(courseId))
-        return json({ ok: true })
+        const updated = await env.DB.prepare('SELECT COALESCE(status, \'approved\') AS status FROM courses WHERE id = ?1')
+          .bind(courseId)
+          .first<{ status: string }>()
+        return json({ ok: true, status: updated?.status ?? 'approved' })
       }
       const res = await deleteCourseSafely(env, courseId)
       if ('error' in res) return json({ error: res.error }, res.status)
@@ -7802,7 +7999,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         lessonsTotal += c.lessonCount
       }
       const { results: hw } = await env.DB.prepare(
-        `SELECT h.id, h.title, h.description, h.due_at, h.created_at, c.name AS course_name
+        `SELECT h.id, h.title, h.description, h.due_at, h.created_at, h.course_id, c.name AS course_name
          FROM homework h JOIN courses c ON c.id = h.course_id
          WHERE c.teacher_id = ?1 ORDER BY h.created_at DESC LIMIT 50`,
       )
@@ -7820,6 +8017,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           description: r.description,
           dueAt: r.due_at,
           createdAt: r.created_at,
+          courseId: r.course_id,
           courseName: r.course_name,
         })),
       })
@@ -7972,13 +8170,17 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     }
 
     if (path === '/api/teacher/homework' && method === 'GET') {
-      const { results } = await env.DB.prepare(
-        `SELECT h.id, h.title, h.description, h.due_at, h.created_at, c.name AS course_name
+      const courseFilter = Number(url.searchParams.get('courseId'))
+      const filterSql = Number.isSafeInteger(courseFilter) && courseFilter > 0 ? 'AND c.id = ?2' : ''
+      const stmt = env.DB.prepare(
+        `SELECT h.id, h.title, h.description, h.due_at, h.created_at, h.course_id, c.name AS course_name
          FROM homework h JOIN courses c ON c.id = h.course_id
-         WHERE c.teacher_id = ?1 ORDER BY h.created_at DESC LIMIT 100`,
+         WHERE c.teacher_id = ?1 ${filterSql} ORDER BY h.created_at DESC LIMIT 100`,
       )
-        .bind(room.id)
-        .all()
+      const { results } =
+        Number.isSafeInteger(courseFilter) && courseFilter > 0
+          ? await stmt.bind(room.id, courseFilter).all()
+          : await stmt.bind(room.id).all()
       return json(
         (results || []).map((r: Record<string, unknown>) => ({
           id: r.id,
@@ -7986,6 +8188,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           description: r.description,
           dueAt: r.due_at,
           createdAt: r.created_at,
+          courseId: r.course_id,
           courseName: r.course_name,
         })),
       )
@@ -8009,11 +8212,12 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     if (path === '/api/teacher/sessions' && method === 'GET') {
       await reapAbandonedSessions(env, room.id)
       const { results } = await env.DB.prepare(
-        `SELECT id, title, starts_at, ends_at, started_at, ended_at, created_at, kind,
-                COALESCE(provider, 'empirica') AS provider, ended_reason, meet_url_enc, board_bytes
-         FROM teacher_sessions
-         WHERE teacher_id = ?1
-         ORDER BY starts_at DESC LIMIT 100`,
+        `SELECT s.id, s.title, s.starts_at, s.ends_at, s.started_at, s.ended_at, s.created_at, s.kind,
+                COALESCE(s.provider, 'empirica') AS provider, s.ended_reason, s.meet_url_enc, s.board_bytes,
+                s.course_id, (SELECT c.name FROM courses c WHERE c.id = s.course_id) AS course_name
+         FROM teacher_sessions s
+         WHERE s.teacher_id = ?1
+         ORDER BY s.starts_at DESC LIMIT 100`,
       )
         .bind(room.id)
         .all<{
@@ -8029,6 +8233,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           ended_reason: string | null
           meet_url_enc: string | null
           board_bytes: number | null
+          course_id: number | null
+          course_name: string | null
         }>()
       // Board byte accounting, DO-authoritative: refresh every board's figure from
       // its Durable Object (assets SUM(size) + strokes LENGTH) and persist drift, so
@@ -8073,6 +8279,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           provider: r.kind === 'board' ? 'board' : r.provider,
           endedReason: r.ended_reason,
           meetUrl,
+          courseId: r.course_id ?? null,
+          courseName: r.course_name ?? null,
           boardBytes: r.kind === 'board' ? boardBytesById.get(r.id) ?? 0 : 0,
         })
       }
@@ -8093,8 +8301,16 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         meetUrl?: string
         kind?: string
         now?: boolean
+        courseId?: number | string | null
       }>(request)
       const kind = body.kind === 'board' ? 'board' : 'live'
+      const rawCourseId = Number(body.courseId)
+      let courseId: number | null = null
+      if (body.courseId !== undefined && body.courseId !== null && body.courseId !== '') {
+        if (!Number.isSafeInteger(rawCourseId) || rawCourseId <= 0 || !(await ownsCourse(env, room.id, rawCourseId)))
+          return json({ error: 'Course not found in your room.' }, 403)
+        courseId = rawCourseId
+      }
       const isExternalLive = kind === 'live' && state.conferenceMode === 'external'
       const rawMeetInput = clean(body.meetUrl, 500)
       // "Start board now", "Start external live class now", or an instant start from a
@@ -8176,11 +8392,12 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       const provider = kind === 'board' ? 'board' : (parsedExternal?.provider ?? 'empirica')
       const created = await env.DB.prepare(
         `INSERT INTO teacher_sessions
-           (teacher_id, title, starts_at, ends_at, meet_url_enc, created_at, kind, provider, started_at, host_last_seen_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
+           (teacher_id, course_id, title, starts_at, ends_at, meet_url_enc, created_at, kind, provider, started_at, host_last_seen_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
       )
         .bind(
           room.id,
+          courseId,
           title,
           startsAt,
           endsAt,
@@ -8192,7 +8409,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           instant ? startsAt : null,
         )
         .run()
-      return json({ ok: true, id: created.meta.last_row_id, kind, provider })
+      return json({ ok: true, id: created.meta.last_row_id, kind, provider, courseId })
     }
 
     const teacherSessionAction = path.match(/^\/api\/teacher\/sessions\/(\d+)\/(start|end|heartbeat|leave)$/)
@@ -8801,14 +9018,17 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         kind?: 'live' | 'board' | 'homework' | 'lesson'
         provider?: string | null
         endedReason?: string | null
+        courseId?: number | null
+        courseName?: string | null
       }> = []
 
       const { results: sessions } = await env.DB.prepare(
-        `SELECT id, title, starts_at, ends_at, started_at, ended_at, created_at, kind,
-                COALESCE(provider, 'empirica') AS provider, ended_reason
-         FROM teacher_sessions
-         WHERE teacher_id = ?1
-         ORDER BY COALESCE(started_at, starts_at, created_at) DESC
+        `SELECT s.id, s.title, s.starts_at, s.ends_at, s.started_at, s.ended_at, s.created_at, s.kind,
+                COALESCE(s.provider, 'empirica') AS provider, s.ended_reason, s.course_id,
+                (SELECT c.name FROM courses c WHERE c.id = s.course_id) AS course_name
+         FROM teacher_sessions s
+         WHERE s.teacher_id = ?1
+         ORDER BY COALESCE(s.started_at, s.starts_at, s.created_at) DESC
          LIMIT 150`,
       )
         .bind(room.id)
@@ -8823,6 +9043,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           kind: string | null
           provider: string
           ended_reason: string | null
+          course_id: number | null
+          course_name: string | null
         }>()
 
       const sessionWindows: Array<{ start: number; end: number }> = []
@@ -8878,6 +9100,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           kind: isBoard ? 'board' : 'live',
           provider: isBoard ? 'board' : r.provider,
           endedReason: r.ended_reason,
+          courseId: r.course_id ?? null,
+          courseName: r.course_name ?? null,
         })
       }
 
@@ -8934,23 +9158,41 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       }
 
       const { results: hws } = await env.DB.prepare(
-        `SELECT h.id, h.title, h.created_at, c.name AS course_name
+        `SELECT h.id, h.title, h.created_at, c.id AS course_id, c.name AS course_name
          FROM homework h JOIN courses c ON c.id = h.course_id
          WHERE c.teacher_id = ?1 ORDER BY h.created_at DESC LIMIT 100`,
       )
         .bind(room.id)
-        .all<{ id: number; title: string; created_at: number; course_name: string }>()
+        .all<{ id: number; title: string; created_at: number; course_id: number; course_name: string }>()
       for (const r of hws || [])
-        items.push({ id: `homework-${r.id}`, type: 'Homework', title: r.title, detail: r.course_name, date: r.created_at, kind: 'homework' })
+        items.push({
+          id: `homework-${r.id}`,
+          type: 'Homework',
+          title: r.title,
+          detail: r.course_name,
+          date: r.created_at,
+          kind: 'homework',
+          courseId: r.course_id,
+          courseName: r.course_name,
+        })
       const { results: lessons } = await env.DB.prepare(
-        `SELECT l.id, l.title, l.created_at, c.name AS course_name
+        `SELECT l.id, l.title, l.created_at, c.id AS course_id, c.name AS course_name
          FROM lessons l JOIN courses c ON c.id = l.course_id
          WHERE c.teacher_id = ?1 ORDER BY l.created_at DESC LIMIT 100`,
       )
         .bind(room.id)
-        .all<{ id: number; title: string; created_at: number; course_name: string }>()
+        .all<{ id: number; title: string; created_at: number; course_id: number; course_name: string }>()
       for (const r of lessons || [])
-        items.push({ id: `lesson-${r.id}`, type: 'Lesson', title: r.title, detail: r.course_name, date: r.created_at, kind: 'lesson' })
+        items.push({
+          id: `lesson-${r.id}`,
+          type: 'Lesson',
+          title: r.title,
+          detail: r.course_name,
+          date: r.created_at,
+          kind: 'lesson',
+          courseId: r.course_id,
+          courseName: r.course_name,
+        })
       items.sort((a, b) => b.date - a.date)
       return json(items.slice(0, 200))
     }

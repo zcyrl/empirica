@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
 import { useToastStore } from '../../store/toastStore'
+import type { Course } from '../../lib/types'
 import Splash from '../../components/Splash'
+import CourseFilterSelect from '../../components/CourseFilterSelect'
 import { UserMinus } from 'lucide-react'
 
 interface StudentRow {
@@ -19,12 +21,20 @@ interface StudentRow {
 export default function Students() {
   const push = useToastStore((s) => s.push)
   const [rows, setRows] = useState<StudentRow[] | null>(null)
+  const [courses, setCourses] = useState<Course[] | null>(null)
+  const [filterCourseId, setFilterCourseId] = useState<number | null>(null)
   const [busyId, setBusyId] = useState<number | null>(null)
 
   useEffect(() => {
     api<StudentRow[]>('/api/teacher/students')
       .then(setRows)
-      .catch((e) => push(e instanceof Error ? e.message : 'Failed to load students', 'err'))
+      .catch((e) => {
+        push(e instanceof Error ? e.message : 'Failed to load students', 'err')
+        setRows([])
+      })
+    api<Course[]>('/api/teacher/my-courses')
+      .then(setCourses)
+      .catch(() => setCourses([]))
   }, [push])
 
   const revoke = async (row: StudentRow) => {
@@ -42,25 +52,50 @@ export default function Students() {
     }
   }
 
-  if (!rows) return <Splash />
+  if (!rows || !courses) return <Splash />
+
+  const visibleRows = filterCourseId ? rows.filter((r) => r.courseId === filterCourseId) : rows
+  const selectedFilterCourse = courses.find((c) => c.id === filterCourseId)
+  const totalStudents = new Set(rows.map((r) => r.id)).size
 
   return (
     <div>
-      <header className="mb-5">
-        <h1 className="text-[36px] leading-tight font-semibold">My Students</h1>
-        <p className="font-ui mt-1 text-[13.5px] text-muted">
-          Everyone enrolled in your courses. You can revoke access to your own courses at any time.
-        </p>
+      <header className="mb-5 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-[36px] leading-tight font-semibold">My Students</h1>
+          <p className="font-ui mt-1 text-[13.5px] text-muted">
+            {totalStudents} student{totalStudents === 1 ? '' : 's'} across your courses. Filter by course to see one
+            class at a time.
+          </p>
+        </div>
+        <CourseFilterSelect
+          courses={courses}
+          value={filterCourseId}
+          onChange={setFilterCourseId}
+          label="Filter by course"
+          className="w-full sm:w-[240px]"
+        />
       </header>
+
+      {selectedFilterCourse && (
+        <p className="font-ui mb-3 text-[12px] text-muted">
+          Showing {visibleRows.length} enrollment{visibleRows.length === 1 ? '' : 's'} in {selectedFilterCourse.name}.
+        </p>
+      )}
 
       {rows.length === 0 ? (
         <div className="border-border bg-surface/50 rounded-2xl border border-dashed p-12 text-center">
           <p className="text-foreground text-[16px] font-semibold">No students enrolled yet</p>
           <p className="font-ui text-muted mt-1 text-[13px]">Students will appear here as they enroll.</p>
         </div>
+      ) : visibleRows.length === 0 ? (
+        <div className="border-border bg-surface/50 rounded-2xl border border-dashed p-12 text-center">
+          <p className="text-foreground text-[16px] font-semibold">No students enrolled in this course yet</p>
+          <p className="font-ui text-muted mt-1 text-[13px]">Choose another course or All courses.</p>
+        </div>
       ) : (
         <div className="rounded-card border-border bg-surface/80 divide-border/60 divide-y border">
-          {rows.map((s) => (
+          {visibleRows.map((s) => (
             <div key={s.enrollmentId} className="flex flex-wrap items-center gap-3 p-4">
               <div className="bg-accent text-bg flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[13px] font-bold">
                 {(s.displayName || s.email).slice(0, 1).toUpperCase()}

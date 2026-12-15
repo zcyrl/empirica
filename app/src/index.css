@@ -162,23 +162,57 @@ body {
   }
 
   [data-theme='dark'] select,
-  [data-theme='midnight'] select {
+  [data-theme='midnight'] select,
+  [data-theme='ink'] select,
+  html.dark select {
     color-scheme: dark;
   }
 
-  select option {
-    background-color: var(--color-surface);
-    color: var(--color-text);
+  select option,
+  select optgroup {
+    background-color: var(--color-surface) !important;
+    color: var(--color-text) !important;
   }
 
   select option:checked {
-    background-color: var(--color-accent);
-    color: var(--color-surface);
+    background-color: var(--color-accent) !important;
+    color: var(--color-surface) !important;
   }
 
   select option:disabled {
-    color: var(--color-muted);
+    color: var(--color-muted) !important;
   }
+}
+
+/* Native <select> popups on Windows/Linux/Android ignore many inherited
+   colours, showing unreadable white-on-white or dark-on-dark menus. Apply the
+   active theme's tokens directly to the control and its options. */
+select {
+  color: var(--color-text);
+  background-color: var(--color-bg);
+}
+
+html[data-theme='dark'] select,
+html[data-theme='midnight'] select,
+html[data-theme='ink'] select,
+html.dark select {
+  color-scheme: dark;
+}
+
+html[data-theme='light'] select,
+html[data-theme='sage'] select,
+html[data-theme='rose'] select {
+  color-scheme: light;
+}
+
+select option {
+  background-color: var(--color-surface);
+  color: var(--color-text);
+}
+
+select option:checked {
+  background-color: var(--color-accent);
+  color: var(--color-surface);
 }
 
 button,

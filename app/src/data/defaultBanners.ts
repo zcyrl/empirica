@@ -57,12 +57,39 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
   },
   {
     "code": "WAC11",
-    "name": "Accounting",
+    "name": "Accounting – Unit 1",
     "board": "Edexcel",
     "level": "IAL",
     "family": "business",
     "url": "/img/banners/wac11.webp",
     "thumbUrl": "/img/banners/thumb/wac11.webp"
+  },
+  {
+    "code": "WAC12",
+    "name": "Accounting – Unit 2",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "business",
+    "url": "/img/banners/wac12.webp",
+    "thumbUrl": "/img/banners/thumb/wac12.webp"
+  },
+  {
+    "code": "WAC13",
+    "name": "Accounting – Unit 3",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "business",
+    "url": "/img/banners/wac13.webp",
+    "thumbUrl": "/img/banners/thumb/wac13.webp"
+  },
+  {
+    "code": "WAC14",
+    "name": "Accounting – Unit 4",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "business",
+    "url": "/img/banners/wac14.webp",
+    "thumbUrl": "/img/banners/thumb/wac14.webp"
   },
   {
     "code": "0985",
@@ -147,12 +174,57 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
   },
   {
     "code": "WBI11",
-    "name": "Biology",
+    "name": "Biology – Unit 1",
     "board": "Edexcel",
     "level": "IAL",
     "family": "biology",
     "url": "/img/banners/wbi11.webp",
     "thumbUrl": "/img/banners/thumb/wbi11.webp"
+  },
+  {
+    "code": "WBI12",
+    "name": "Biology – Unit 2",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "biology",
+    "url": "/img/banners/wbi12.webp",
+    "thumbUrl": "/img/banners/thumb/wbi12.webp"
+  },
+  {
+    "code": "WBI13",
+    "name": "Biology – Unit 3",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "biology",
+    "url": "/img/banners/wbi13.webp",
+    "thumbUrl": "/img/banners/thumb/wbi13.webp"
+  },
+  {
+    "code": "WBI14",
+    "name": "Biology – Unit 4",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "biology",
+    "url": "/img/banners/wbi14.webp",
+    "thumbUrl": "/img/banners/thumb/wbi14.webp"
+  },
+  {
+    "code": "WBI15",
+    "name": "Biology – Unit 5",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "biology",
+    "url": "/img/banners/wbi15.webp",
+    "thumbUrl": "/img/banners/thumb/wbi15.webp"
+  },
+  {
+    "code": "WBI16",
+    "name": "Biology – Unit 6",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "biology",
+    "url": "/img/banners/wbi16.webp",
+    "thumbUrl": "/img/banners/thumb/wbi16.webp"
   },
   {
     "code": "0970",
@@ -219,12 +291,39 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
   },
   {
     "code": "WBS11",
-    "name": "Business",
+    "name": "Business – Unit 1",
     "board": "Edexcel",
     "level": "IAL",
     "family": "business",
     "url": "/img/banners/wbs11.webp",
     "thumbUrl": "/img/banners/thumb/wbs11.webp"
+  },
+  {
+    "code": "WBS12",
+    "name": "Business – Unit 2",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "business",
+    "url": "/img/banners/wbs12.webp",
+    "thumbUrl": "/img/banners/thumb/wbs12.webp"
+  },
+  {
+    "code": "WBS13",
+    "name": "Business – Unit 3",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "business",
+    "url": "/img/banners/wbs13.webp",
+    "thumbUrl": "/img/banners/thumb/wbs13.webp"
+  },
+  {
+    "code": "WBS14",
+    "name": "Business – Unit 4",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "business",
+    "url": "/img/banners/wbs14.webp",
+    "thumbUrl": "/img/banners/thumb/wbs14.webp"
   },
   {
     "code": "0450",
@@ -300,12 +399,57 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
   },
   {
     "code": "WCH11",
-    "name": "Chemistry",
+    "name": "Chemistry – Unit 1",
     "board": "Edexcel",
     "level": "IAL",
     "family": "chemistry",
     "url": "/img/banners/wch11.webp",
     "thumbUrl": "/img/banners/thumb/wch11.webp"
+  },
+  {
+    "code": "WCH12",
+    "name": "Chemistry – Unit 2",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "chemistry",
+    "url": "/img/banners/wch12.webp",
+    "thumbUrl": "/img/banners/thumb/wch12.webp"
+  },
+  {
+    "code": "WCH13",
+    "name": "Chemistry – Unit 3",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "chemistry",
+    "url": "/img/banners/wch13.webp",
+    "thumbUrl": "/img/banners/thumb/wch13.webp"
+  },
+  {
+    "code": "WCH14",
+    "name": "Chemistry – Unit 4",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "chemistry",
+    "url": "/img/banners/wch14.webp",
+    "thumbUrl": "/img/banners/thumb/wch14.webp"
+  },
+  {
+    "code": "WCH15",
+    "name": "Chemistry – Unit 5",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "chemistry",
+    "url": "/img/banners/wch15.webp",
+    "thumbUrl": "/img/banners/thumb/wch15.webp"
+  },
+  {
+    "code": "WCH16",
+    "name": "Chemistry – Unit 6",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "chemistry",
+    "url": "/img/banners/wch16.webp",
+    "thumbUrl": "/img/banners/thumb/wch16.webp"
   },
   {
     "code": "0971",
@@ -471,12 +615,39 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
   },
   {
     "code": "WEC11",
-    "name": "Economics",
+    "name": "Economics – Unit 1",
     "board": "Edexcel",
     "level": "IAL",
     "family": "business",
     "url": "/img/banners/wec11.webp",
     "thumbUrl": "/img/banners/thumb/wec11.webp"
+  },
+  {
+    "code": "WEC12",
+    "name": "Economics – Unit 2",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "business",
+    "url": "/img/banners/wec12.webp",
+    "thumbUrl": "/img/banners/thumb/wec12.webp"
+  },
+  {
+    "code": "WEC13",
+    "name": "Economics – Unit 3",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "business",
+    "url": "/img/banners/wec13.webp",
+    "thumbUrl": "/img/banners/thumb/wec13.webp"
+  },
+  {
+    "code": "WEC14",
+    "name": "Economics – Unit 4",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "business",
+    "url": "/img/banners/wec14.webp",
+    "thumbUrl": "/img/banners/thumb/wec14.webp"
   },
   {
     "code": "0987",
@@ -686,15 +857,6 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
     "thumbUrl": "/img/banners/thumb/j560.webp"
   },
   {
-    "code": "WMA11",
-    "name": "Mathematics",
-    "board": "Edexcel",
-    "level": "IAL",
-    "family": "maths",
-    "url": "/img/banners/wma11.webp",
-    "thumbUrl": "/img/banners/thumb/wma11.webp"
-  },
-  {
     "code": "0606",
     "name": "Mathematics – Additional",
     "board": "Cambridge",
@@ -702,6 +864,42 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
     "family": "maths",
     "url": "/img/banners/0606.webp",
     "thumbUrl": "/img/banners/thumb/0606.webp"
+  },
+  {
+    "code": "WMA11",
+    "name": "Mathematics – Unit 1",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "maths",
+    "url": "/img/banners/wma11.webp",
+    "thumbUrl": "/img/banners/thumb/wma11.webp"
+  },
+  {
+    "code": "WMA12",
+    "name": "Mathematics – Unit 2",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "maths",
+    "url": "/img/banners/wma12.webp",
+    "thumbUrl": "/img/banners/thumb/wma12.webp"
+  },
+  {
+    "code": "WMA13",
+    "name": "Mathematics – Unit 3",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "maths",
+    "url": "/img/banners/wma13.webp",
+    "thumbUrl": "/img/banners/thumb/wma13.webp"
+  },
+  {
+    "code": "WMA14",
+    "name": "Mathematics – Unit 4",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "maths",
+    "url": "/img/banners/wma14.webp",
+    "thumbUrl": "/img/banners/thumb/wma14.webp"
   },
   {
     "code": "0980",
@@ -822,12 +1020,57 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
   },
   {
     "code": "WPH11",
-    "name": "Physics",
+    "name": "Physics – Unit 1",
     "board": "Edexcel",
     "level": "IAL",
     "family": "physics",
     "url": "/img/banners/wph11.webp",
     "thumbUrl": "/img/banners/thumb/wph11.webp"
+  },
+  {
+    "code": "WPH12",
+    "name": "Physics – Unit 2",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "physics",
+    "url": "/img/banners/wph12.webp",
+    "thumbUrl": "/img/banners/thumb/wph12.webp"
+  },
+  {
+    "code": "WPH13",
+    "name": "Physics – Unit 3",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "physics",
+    "url": "/img/banners/wph13.webp",
+    "thumbUrl": "/img/banners/thumb/wph13.webp"
+  },
+  {
+    "code": "WPH14",
+    "name": "Physics – Unit 4",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "physics",
+    "url": "/img/banners/wph14.webp",
+    "thumbUrl": "/img/banners/thumb/wph14.webp"
+  },
+  {
+    "code": "WPH15",
+    "name": "Physics – Unit 5",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "physics",
+    "url": "/img/banners/wph15.webp",
+    "thumbUrl": "/img/banners/thumb/wph15.webp"
+  },
+  {
+    "code": "WPH16",
+    "name": "Physics – Unit 6",
+    "board": "Edexcel",
+    "level": "IAL",
+    "family": "physics",
+    "url": "/img/banners/wph16.webp",
+    "thumbUrl": "/img/banners/thumb/wph16.webp"
   },
   {
     "code": "0972",

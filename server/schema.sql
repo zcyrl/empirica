@@ -135,8 +135,14 @@ CREATE TABLE IF NOT EXISTS courses (
   installments INTEGER NOT NULL DEFAULT 1,          -- 1, 2 or 3 payments
   installment_interval_days INTEGER NOT NULL DEFAULT 30, -- 14, 30 or 60 days
   installment_amounts_minor TEXT,   -- JSON array of piastres; NULL = equal split
+  status        TEXT NOT NULL DEFAULT 'approved', -- approved | pending | rejected (admin review)
+  approval_note TEXT,
+  submitted_at  INTEGER,
+  reviewed_at   INTEGER,
+  reviewed_by   TEXT,
   created_at   INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_courses_status ON courses(status);
 
 CREATE TABLE IF NOT EXISTS lessons (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -201,9 +207,11 @@ CREATE TABLE IF NOT EXISTS teacher_sessions (
   meet_url_enc      TEXT,
   created_at        INTEGER NOT NULL,
   kind              TEXT NOT NULL DEFAULT 'live',  -- live (LiveKit / External class) | board (writing board)
+  course_id         INTEGER REFERENCES courses(id) ON DELETE SET NULL,
   board_bytes       INTEGER NOT NULL DEFAULT 0  -- bytes in this board's DO (page images + strokes)
 );
 CREATE INDEX IF NOT EXISTS idx_teacher_sessions ON teacher_sessions(teacher_id);
+CREATE INDEX IF NOT EXISTS idx_teacher_sessions_course ON teacher_sessions(course_id);
 
 -- Waiting room for live classes. A student cannot receive a LiveKit token until
 -- the teacher accepts their request for that room.

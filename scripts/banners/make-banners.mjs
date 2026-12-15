@@ -195,6 +195,7 @@ if (!only.length) {
     const png = await page.screenshot({ type: 'png' })
     await sharp(png).resize(256, 256).webp({ quality: 85 }).toFile(path.join(outDir, `avatar-${fam}.webp`))
   }
+}
 
   // ---- manifests -----------------------------------------------------------
   const rows = seeds
@@ -223,6 +224,5 @@ if (!only.length) {
       `/** Our own default banner and subject avatar for a course subject code, or null. */\nexport function defaultBannerForCode(code) {\n  if (typeof code !== 'string') return null\n  return BY_CODE.get(code.trim().toUpperCase()) ?? null\n}\n\n` +
       `/** True only for one of the shipped default banner paths (exact match). */\nexport function isDefaultBannerUrl(url) {\n  return typeof url === 'string' && BANNERS.has(url)\n}\n`,
   )
-}
 await browser.close()
 console.log('\ndone')

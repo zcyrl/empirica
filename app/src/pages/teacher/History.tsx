@@ -4,6 +4,8 @@ import { cn } from '../../lib/cn'
 import { useToastStore } from '../../store/toastStore'
 import { formatCairoDateTime } from '../../lib/payments'
 import Splash from '../../components/Splash'
+import CourseFilterSelect from '../../components/CourseFilterSelect'
+import type { Course } from '../../lib/types'
 import { Clock, PenLine, Radio, Video, BookOpen } from 'lucide-react'
 
 interface ActivityRow {
@@ -19,6 +21,8 @@ interface ActivityRow {
   kind?: 'live' | 'board'
   provider?: 'empirica_live' | 'google_meet' | 'zoom' | 'board'
   endedReason?: string | null
+  courseId?: number | null
+  courseName?: string | null
 }
 
 function fmtDuration(mins: number | null | undefined): string | null {
@@ -96,9 +100,14 @@ function statusPill(r: ActivityRow): { label: string; tone: string } | null {
 export default function TeacherHistory() {
   const push = useToastStore((s) => s.push)
   const [rows, setRows] = useState<ActivityRow[] | null>(null)
+  const [courses, setCourses] = useState<Course[]>([])
+  const [courseFilter, setCourseFilter] = useState<number | null>(null)
   const [filter, setFilter] = useState<'all' | 'sessions' | 'materials'>('all')
 
   useEffect(() => {
+    api<Course[]>('/api/teacher/my-courses')
+      .then(setCourses)
+      .catch(() => setCourses([]))
     api<ActivityRow[]>('/api/teacher/history')
       .then(setRows)
       .catch((e) => {
@@ -110,6 +119,7 @@ export default function TeacherHistory() {
   if (!rows) return <Splash />
 
   const filtered = rows.filter((r) => {
+    if (courseFilter && r.courseId !== courseFilter) return false
     if (filter === 'sessions') return r.type === 'session' || r.type === 'board' || !!r.kind
     if (filter === 'materials') return r.type === 'lesson' || r.type === 'homework'
     return true
@@ -124,7 +134,15 @@ export default function TeacherHistory() {
             Completed live sessions, interactive boards, exact timestamps, duration &amp; course activity.
           </p>
         </div>
-        <div className="border-border bg-bg inline-flex rounded-full border p-1">
+        <div className="flex flex-wrap items-end gap-2">
+          <CourseFilterSelect
+            courses={courses}
+            value={courseFilter}
+            onChange={setCourseFilter}
+            label="Filter by course"
+            className="w-[200px]"
+          />
+          <div className="border-border bg-bg inline-flex rounded-full border p-1">
           {(
             [
               ['all', 'All activity'],
@@ -144,6 +162,7 @@ export default function TeacherHistory() {
               {label}
             </button>
           ))}
+          </div>
         </div>
       </header>
 
@@ -188,6 +207,11 @@ export default function TeacherHistory() {
                       {badge.label}
                     </span>
                     <p className="truncate text-[14.5px] font-semibold">{r.title}</p>
+                    {r.courseName && (
+                      <span className="font-ui max-w-[180px] truncate rounded-md bg-accent/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-accent">
+                        {r.courseName}
+                      </span>
+                    )}
                     {status && (
                       <span
                         className={cn(

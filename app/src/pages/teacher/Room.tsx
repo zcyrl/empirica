@@ -25,6 +25,7 @@ import { formatCairoDate, formatCairoDateTime, statusLabel, statusTone } from '.
 import { cn } from '../../lib/cn'
 import {
   ArrowRight,
+  ChevronDown,
   Clock,
   Compass,
   Info,
@@ -117,6 +118,7 @@ export default function TeacherRoom() {
   const markedWelcomeKeyRef = useRef<string | null>(null)
   const [busyPlan, setBusyPlan] = useState<string | null>(null)
   const [showCourse, setShowCourse] = useState(false)
+  const [showUpgrade, setShowUpgrade] = useState(false)
   const [instapayOpen, setInstapayOpen] = useState(false)
   const [extUrlInput, setExtUrlInput] = useState('')
   const [extSaving, setExtSaving] = useState(false)
@@ -520,153 +522,185 @@ export default function TeacherRoom() {
         </section>
       ) : (
         <>
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-            <div
-              data-tour="room-plan-summary"
-              className="rounded-card border-border bg-surface/80 border p-6 lg:col-span-2"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  {state.plan.key && <PlanIcon tier={state.plan.key} size={40} />}
-                  <div>
-                    <p className="font-ui text-[11.5px] font-bold tracking-[0.1em] text-muted uppercase">
-                      Current plan
-                    </p>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-2">
-                      <h2 className="text-[24px] font-semibold">{state.plan.label}</h2>
-                      <span className="border-border bg-bg font-ui rounded-full border px-2.5 py-0.5 text-[11px] font-semibold text-accent">
-                        {state.conferenceMode === 'external'
-                          ? 'External Conference (Meet / Zoom)'
-                          : 'Empirica Conference'}
-                      </span>
+          <div
+            data-tour="room-plan-summary"
+            className="rounded-card border-border bg-surface/80 border p-6"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                {state.plan.key && <PlanIcon tier={state.plan.key} size={40} />}
+                <div>
+                  <p className="font-ui text-[11.5px] font-bold tracking-[0.1em] text-muted uppercase">
+                    Current plan
+                  </p>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2">
+                    <h2 className="text-[24px] font-semibold">{state.plan.label}</h2>
+                    <span className="border-border bg-bg font-ui rounded-full border px-2.5 py-0.5 text-[11px] font-semibold text-accent">
+                      {state.conferenceMode === 'external'
+                        ? 'External Conference (Meet / Zoom)'
+                        : 'Empirica Conference'}
+                    </span>
+                    <span className="border-border bg-bg font-ui rounded-full border px-2.5 py-0.5 text-[11px] font-semibold text-muted">
+                      {state.plan.maxVideoQuality === '1080p' ? '1080p Full HD' : '720p HD cap'}
+                      {state.conferenceMode === 'external' ? ' (R2)' : ''}
+                    </span>
+                    {state.plan.studentTierLabel && (
                       <span className="border-border bg-bg font-ui rounded-full border px-2.5 py-0.5 text-[11px] font-semibold text-muted">
-                        {state.plan.maxVideoQuality === '1080p' ? '1080p Full HD' : '720p HD cap'}
-                        {state.conferenceMode === 'external' ? ' (R2)' : ''}
+                        {state.plan.studentTierLabel}
                       </span>
-                      {state.plan.studentTierLabel && (
-                        <span className="border-border bg-bg font-ui rounded-full border px-2.5 py-0.5 text-[11px] font-semibold text-muted">
-                          {state.plan.studentTierLabel}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-                <span
-                  className={cn(
-                    'font-ui rounded-full border px-3 py-1 text-[11.5px] font-bold',
-                    state.plan.active
-                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                      : 'border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400',
-                  )}
-                >
-                  {state.plan.active ? 'Active' : 'Expired'}
-                </span>
-              </div>
-              <p className="font-ui mt-2 text-[12.5px] text-muted">
-                Started {state.plan.startedAt ? formatCairoDate(state.plan.startedAt) : '—'} ·{' '}
-                {state.plan.expiresAt
-                  ? `active until ${formatCairoDate(state.plan.expiresAt)}`
-                  : 'no expiry'}
-              </p>
-
-              <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-                {(
-                  [
-                    ['Enrolled students', state.plan.usage.students, state.plan.maxStudents],
-                    ['Courses', state.plan.usage.courses, state.plan.maxCourses],
-                    ['Recorded lessons (R2)', state.plan.usage.lessons, state.plan.maxLessons],
-                    [
-                      state.conferenceMode === 'external'
-                        ? 'External live classes (Meet / Zoom)'
-                        : 'Live classes (LiveKit)',
-                      state.plan.usage.sessions,
-                      state.conferenceMode === 'external' ? null : state.plan.maxOnlineSessions,
-                    ],
-                    [
-                      'Board sessions (Cloudflare DO)',
-                      state.plan.usage.boardSessions ?? 0,
-                      state.plan.maxBoardSessions,
-                    ],
-                  ] as [string, number, number | null][]
-                ).map(([label, used, max]) => (
-                  <div key={label}>
-                    <div className="font-ui flex items-center justify-between text-[12.5px]">
-                      <span className="font-semibold">{label}</span>
-                      <span className="text-muted">
-                        {used}
-                        {max !== null ? ` / ${max}` : ' · unlimited'}
-                      </span>
-                    </div>
-                    {max !== null && (
-                      <div className="border-border bg-bg mt-1.5 h-1.5 overflow-hidden rounded-full border">
-                        <div
-                          className={cn('h-full rounded-full', used >= max ? 'bg-red-500' : 'bg-accent')}
-                          style={{ width: `${Math.min(100, Math.round((used / Math.max(1, max)) * 100))}%` }}
-                        />
-                      </div>
                     )}
                   </div>
-                ))}
+                </div>
               </div>
+              <span
+                className={cn(
+                  'font-ui rounded-full border px-3 py-1 text-[11.5px] font-bold',
+                  state.plan.active
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                    : 'border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400',
+                )}
+              >
+                {state.plan.active ? 'Active' : 'Expired'}
+              </span>
             </div>
+            <p className="font-ui mt-2 text-[12.5px] text-muted">
+              Started {state.plan.startedAt ? formatCairoDate(state.plan.startedAt) : '—'} ·{' '}
+              {state.plan.expiresAt
+                ? `active until ${formatCairoDate(state.plan.expiresAt)}`
+                : 'no expiry'}
+            </p>
 
-            <div className="rounded-card border-border bg-surface/80 border p-6">
-              <h3 className="text-[16px] font-semibold">Add a course</h3>
-              <p className="font-ui mt-1 text-[12.5px] text-muted">
-                Courses live inside your room — no other teacher can see or edit them.
-              </p>
+            <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {(
+                [
+                  ['Enrolled students', state.plan.usage.students, state.plan.maxStudents],
+                  ['Courses', state.plan.usage.courses, state.plan.maxCourses],
+                  ['Recorded lessons (R2)', state.plan.usage.lessons, state.plan.maxLessons],
+                  [
+                    state.conferenceMode === 'external'
+                      ? 'External live classes (Meet / Zoom)'
+                      : 'Live classes (LiveKit)',
+                    state.plan.usage.sessions,
+                    state.conferenceMode === 'external' ? null : state.plan.maxOnlineSessions,
+                  ],
+                  [
+                    'Board sessions (Cloudflare DO)',
+                    state.plan.usage.boardSessions ?? 0,
+                    state.plan.maxBoardSessions,
+                  ],
+                ] as [string, number, number | null][]
+              ).map(([label, used, max]) => (
+                <div key={label}>
+                  <div className="font-ui flex items-center justify-between text-[12.5px]">
+                    <span className="font-semibold">{label}</span>
+                    <span className="text-muted">
+                      {used}
+                      {max !== null ? ` / ${max}` : ' · unlimited'}
+                    </span>
+                  </div>
+                  {max !== null && (
+                    <div className="border-border bg-bg mt-1.5 h-1.5 overflow-hidden rounded-full border">
+                      <div
+                        className={cn('h-full rounded-full', used >= max ? 'bg-red-500' : 'bg-accent')}
+                        style={{ width: `${Math.min(100, Math.round((used / Math.max(1, max)) * 100))}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Full-width course creation base directly under the current subscription */}
+          <div
+            data-tour="room-add-course"
+            className="rounded-card border-border bg-surface/80 border p-6"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-[18px] font-semibold">Add a course</h3>
+                <p className="font-ui mt-1 max-w-2xl text-[12.5px] text-muted">
+                  Courses live inside your room — no other teacher can see or edit them. New courses are sent to the
+                  admin for verification before they appear in the public catalogue.
+                </p>
+              </div>
               <button
                 type="button"
-                data-tour="room-add-course"
                 onClick={() => setShowCourse((v) => !v)}
-                className="bg-accent hover:bg-accent-hover font-ui mt-3 inline-flex w-full items-center justify-center gap-2 rounded-lg py-2.5 text-[13px] font-semibold text-white dark:text-bg"
+                className="bg-accent hover:bg-accent-hover font-ui inline-flex shrink-0 items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-[13px] font-semibold text-white dark:text-bg cursor-pointer"
               >
                 <Plus size={15} /> {showCourse ? 'Close' : 'New course'}
               </button>
-              {showCourse && (
+            </div>
+            {showCourse && (
+              <div className="mt-4">
                 <CourseCreateForm
                   onCreated={() => {
                     setShowCourse(false)
                     reload()
                   }}
                 />
-              )}
-            </div>
+              </div>
+            )}
           </div>
 
-          {/* Upgrade, switch, or renew cards always available side by side */}
-          <section className="space-y-4">
-            <div className="flex flex-wrap items-end justify-between gap-2">
-              <div>
-                <h2 className="font-serif flex items-center gap-2 text-[24px] font-semibold">
+          {/* Upgrade / renew prices stay collapsed until requested */}
+          <section className="space-y-0">
+            <button
+              type="button"
+              onClick={() => setShowUpgrade((v) => !v)}
+              aria-expanded={showUpgrade}
+              aria-controls="room-upgrade-panel"
+              className="rounded-card border-border bg-surface/80 hover:border-accent/50 flex w-full cursor-pointer flex-wrap items-center justify-between gap-3 border p-5 text-left transition-colors"
+            >
+              <div className="min-w-0">
+                <h2 className="font-serif flex items-center gap-2 text-[22px] font-semibold">
                   <RefreshCw size={18} className="text-accent" />
                   Upgrade or Renew Subscription
                 </h2>
-                <p className="font-ui mt-0.5 text-[13px] text-muted">
+                <p className="font-ui mt-0.5 text-[12.5px] text-muted">
                   {state.plan.key === 'free'
-                    ? 'Upgrade before your Free Trial expires — any remaining trial days are added automatically on top of your chosen plan.'
-                    : 'Renew early to extend directly from your current expiry date without losing a single day, or switch to a higher tier.'}
+                    ? 'Upgrade before your Free Trial expires — remaining trial days are added automatically on top of your chosen plan.'
+                    : 'Renew early to extend directly from your current expiry date, or switch to a higher tier.'}
                 </p>
               </div>
+              <span className="border-border bg-bg font-ui text-text inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11.5px] font-semibold">
+                {showUpgrade ? 'Hide plans' : 'View plans'}
+                <ChevronDown
+                  size={15}
+                  className={cn('transition-transform duration-300', showUpgrade && 'rotate-180')}
+                />
+              </span>
+            </button>
+            <div
+              id="room-upgrade-panel"
+              className={cn(
+                'grid transition-[grid-template-rows,opacity] duration-300 ease-out',
+                showUpgrade ? 'grid-rows-[1fr] opacity-100' : 'pointer-events-none grid-rows-[0fr] opacity-0',
+              )}
+            >
+              <div className="overflow-hidden">
+                <div className="space-y-4 pt-4">
+                  {conferenceTabs(true)}
+
+                  <RoomPlanCards
+                    plans={plans}
+                    currentPlanKey={state.plan.key}
+                    currentExpiresAt={state.plan.expiresAt}
+                    currentActive={state.plan.active}
+                    trialUsed={Boolean(state.trialUsed)}
+                    busyPlan={busyPlan}
+                    openPayments={pendingOrSubmitted}
+                    onSelect={choose}
+                    conferenceMode={conferenceMode}
+                    studentTiers={matrixData?.studentTiers}
+                    selectedStudentTier={selectedTier}
+                    onChangeStudentTier={setSelectedTier}
+                    enrolledStudents={state.plan.usage.students}
+                  />
+                </div>
+              </div>
             </div>
-
-            {conferenceTabs(true)}
-
-            <RoomPlanCards
-              plans={plans}
-              currentPlanKey={state.plan.key}
-              currentExpiresAt={state.plan.expiresAt}
-              currentActive={state.plan.active}
-              trialUsed={Boolean(state.trialUsed)}
-              busyPlan={busyPlan}
-              openPayments={pendingOrSubmitted}
-              onSelect={choose}
-              conferenceMode={conferenceMode}
-              studentTiers={matrixData?.studentTiers}
-              selectedStudentTier={selectedTier}
-              onChangeStudentTier={setSelectedTier}
-              enrolledStudents={state.plan.usage.students}
-            />
           </section>
 
           {state.conferenceMode === 'external' && (

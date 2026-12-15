@@ -3,11 +3,13 @@ import { api } from '../../lib/api'
 import { useToastStore } from '../../store/toastStore'
 import type { Course, HomeworkItem } from '../../lib/types'
 import Splash from '../../components/Splash'
+import CourseFilterSelect from '../../components/CourseFilterSelect'
 
 export default function Homework() {
   const push = useToastStore((s) => s.push)
   const [courses, setCourses] = useState<Course[] | null>(null)
   const [courseId, setCourseId] = useState<number | null>(null)
+  const [filterCourseId, setFilterCourseId] = useState<number | null>(null)
   const [items, setItems] = useState<HomeworkItem[]>([])
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
@@ -60,6 +62,8 @@ export default function Homework() {
 
   const fmt = (ts: number | null) =>
     ts ? new Date(ts).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) : '—'
+  const visibleItems = filterCourseId ? items.filter((h) => h.courseId === filterCourseId) : items
+  const selectedFilterCourse = courses.find((c) => c.id === filterCourseId)
 
   return (
     <div>
@@ -82,6 +86,7 @@ export default function Homework() {
               {courses.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
+                  {c.status && c.status !== 'approved' ? ` — ${c.status === 'pending' ? 'Pending verification' : 'Rejected'}` : ''}
                 </option>
               ))}
             </select>
@@ -125,12 +130,28 @@ export default function Homework() {
         </form>
 
         <div className="rounded-card border border-border bg-surface/80 p-6">
-          <h2 className="text-[18px] font-semibold">Assigned homework</h2>
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <h2 className="text-[18px] font-semibold">Assigned homework</h2>
+            <CourseFilterSelect
+              courses={courses}
+              value={filterCourseId}
+              onChange={setFilterCourseId}
+              label="Filter by course"
+              className="w-full sm:w-[220px]"
+            />
+          </div>
+          {selectedFilterCourse && (
+            <p className="font-ui mt-1 text-[11.5px] text-muted">
+              Showing homework for {selectedFilterCourse.name}.
+            </p>
+          )}
           <div className="border-border/60 mt-3 divide-y divide-border/60 border-t">
-            {items.length === 0 ? (
-              <p className="font-ui p-4 text-[13px] text-muted">Nothing assigned yet.</p>
+            {visibleItems.length === 0 ? (
+              <p className="font-ui p-4 text-[13px] text-muted">
+                {filterCourseId ? 'Nothing assigned for this course yet.' : 'Nothing assigned yet.'}
+              </p>
             ) : (
-              items.map((h) => (
+              visibleItems.map((h) => (
                 <div key={h.id} className="p-3.5">
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-[14px] font-semibold">{h.title}</p>

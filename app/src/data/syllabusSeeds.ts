@@ -48,7 +48,7 @@ export interface SyllabusSeed {
 
 export const SYLLABUS_SEEDS: SyllabusSeed[] = [
   {
-    "name": "Accounting",
+    "name": "Accounting – Unit 1",
     "code": "WAC11",
     "board": "Edexcel",
     "level": "IAL",
@@ -246,7 +246,7 @@ export const SYLLABUS_SEEDS: SyllabusSeed[] = [
     ]
   },
   {
-    "name": "Business",
+    "name": "Business – Unit 1",
     "code": "WBS11",
     "board": "Edexcel",
     "level": "IAL",
@@ -375,7 +375,7 @@ export const SYLLABUS_SEEDS: SyllabusSeed[] = [
     ]
   },
   {
-    "name": "Economics",
+    "name": "Economics – Unit 1",
     "code": "WEC11",
     "board": "Edexcel",
     "level": "IAL",
@@ -548,7 +548,7 @@ export const SYLLABUS_SEEDS: SyllabusSeed[] = [
     ]
   },
   {
-    "name": "Biology",
+    "name": "Biology – Unit 1",
     "code": "WBI11",
     "board": "Edexcel",
     "level": "IAL",
@@ -720,7 +720,7 @@ export const SYLLABUS_SEEDS: SyllabusSeed[] = [
     ]
   },
   {
-    "name": "Chemistry",
+    "name": "Chemistry – Unit 1",
     "code": "WCH11",
     "board": "Edexcel",
     "level": "IAL",
@@ -890,7 +890,7 @@ export const SYLLABUS_SEEDS: SyllabusSeed[] = [
     ]
   },
   {
-    "name": "Physics",
+    "name": "Physics – Unit 1",
     "code": "WPH11",
     "board": "Edexcel",
     "level": "IAL",
@@ -1177,7 +1177,7 @@ export const SYLLABUS_SEEDS: SyllabusSeed[] = [
     ]
   },
   {
-    "name": "Mathematics",
+    "name": "Mathematics – Unit 1",
     "code": "WMA11",
     "board": "Edexcel",
     "level": "IAL",
@@ -1769,6 +1769,423 @@ export const SYLLABUS_SEEDS: SyllabusSeed[] = [
       "Movement analysis and biomechanics",
       "Physical training and fitness testing",
       "Sports psychology, engagement and ethics"
+    ]
+  },
+  {
+    "name": "Accounting – Unit 2",
+    "code": "WAC12",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Business",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/accounting-2015.html",
+    "topics": [
+      "The Accounting System and Principles",
+      "Control Procedures and Trial Balance",
+      "Financial Statements of Sole Traders and Partnerships",
+      "Financial Statements of Limited Companies",
+      "Analysis and Interpretation of Financial Statements",
+      "Budgeting and Financial Planning",
+      "Cost Accounting and Marginal Costing",
+      "Standard Costing and Variance Analysis"
+    ]
+  },
+  {
+    "name": "Accounting – Unit 3",
+    "code": "WAC13",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Business",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/accounting-2015.html",
+    "topics": [
+      "The Accounting System and Principles",
+      "Control Procedures and Trial Balance",
+      "Financial Statements of Sole Traders and Partnerships",
+      "Financial Statements of Limited Companies",
+      "Analysis and Interpretation of Financial Statements",
+      "Budgeting and Financial Planning",
+      "Cost Accounting and Marginal Costing",
+      "Standard Costing and Variance Analysis"
+    ]
+  },
+  {
+    "name": "Accounting – Unit 4",
+    "code": "WAC14",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Business",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/accounting-2015.html",
+    "topics": [
+      "The Accounting System and Principles",
+      "Control Procedures and Trial Balance",
+      "Financial Statements of Sole Traders and Partnerships",
+      "Financial Statements of Limited Companies",
+      "Analysis and Interpretation of Financial Statements",
+      "Budgeting and Financial Planning",
+      "Cost Accounting and Marginal Costing",
+      "Standard Costing and Variance Analysis"
+    ]
+  },
+  {
+    "name": "Business – Unit 2",
+    "code": "WBS12",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Business",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/business-2018.html",
+    "topics": [
+      "Marketing and people",
+      "Managing business activities",
+      "Business decisions and strategy",
+      "Global business environment"
+    ]
+  },
+  {
+    "name": "Business – Unit 3",
+    "code": "WBS13",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Business",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/business-2018.html",
+    "topics": [
+      "Marketing and people",
+      "Managing business activities",
+      "Business decisions and strategy",
+      "Global business environment"
+    ]
+  },
+  {
+    "name": "Business – Unit 4",
+    "code": "WBS14",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Business",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/business-2018.html",
+    "topics": [
+      "Marketing and people",
+      "Managing business activities",
+      "Business decisions and strategy",
+      "Global business environment"
+    ]
+  },
+  {
+    "name": "Economics – Unit 2",
+    "code": "WEC12",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Business",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/economics-2018.html",
+    "topics": [
+      "Markets in action and market failure",
+      "Macroeconomic performance and policy",
+      "Business behaviour and labour markets",
+      "A global perspective and development"
+    ]
+  },
+  {
+    "name": "Economics – Unit 3",
+    "code": "WEC13",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Business",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/economics-2018.html",
+    "topics": [
+      "Markets in action and market failure",
+      "Macroeconomic performance and policy",
+      "Business behaviour and labour markets",
+      "A global perspective and development"
+    ]
+  },
+  {
+    "name": "Economics – Unit 4",
+    "code": "WEC14",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Business",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/economics-2018.html",
+    "topics": [
+      "Markets in action and market failure",
+      "Macroeconomic performance and policy",
+      "Business behaviour and labour markets",
+      "A global perspective and development"
+    ]
+  },
+  {
+    "name": "Biology – Unit 2",
+    "code": "WBI12",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/biology-2018.html",
+    "topics": [
+      "Molecules, diet, transport and health",
+      "Cells, development, biodiversity and conservation",
+      "Energy, environment, microbiology and immunity",
+      "Respiration, coordination and gene technology"
+    ]
+  },
+  {
+    "name": "Biology – Unit 3",
+    "code": "WBI13",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/biology-2018.html",
+    "topics": [
+      "Molecules, diet, transport and health",
+      "Cells, development, biodiversity and conservation",
+      "Energy, environment, microbiology and immunity",
+      "Respiration, coordination and gene technology"
+    ]
+  },
+  {
+    "name": "Biology – Unit 4",
+    "code": "WBI14",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/biology-2018.html",
+    "topics": [
+      "Molecules, diet, transport and health",
+      "Cells, development, biodiversity and conservation",
+      "Energy, environment, microbiology and immunity",
+      "Respiration, coordination and gene technology"
+    ]
+  },
+  {
+    "name": "Biology – Unit 5",
+    "code": "WBI15",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/biology-2018.html",
+    "topics": [
+      "Molecules, diet, transport and health",
+      "Cells, development, biodiversity and conservation",
+      "Energy, environment, microbiology and immunity",
+      "Respiration, coordination and gene technology"
+    ]
+  },
+  {
+    "name": "Biology – Unit 6",
+    "code": "WBI16",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/biology-2018.html",
+    "topics": [
+      "Molecules, diet, transport and health",
+      "Cells, development, biodiversity and conservation",
+      "Energy, environment, microbiology and immunity",
+      "Respiration, coordination and gene technology"
+    ]
+  },
+  {
+    "name": "Chemistry – Unit 2",
+    "code": "WCH12",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/chemistry-2018.html",
+    "topics": [
+      "Structure, bonding and introduction to organic chemistry",
+      "Energetics, group chemistry, halogenoalkanes and alcohols",
+      "Kinetics, equilibria and organic chemistry",
+      "Rates, equilibria and further organic chemistry"
+    ]
+  },
+  {
+    "name": "Chemistry – Unit 3",
+    "code": "WCH13",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/chemistry-2018.html",
+    "topics": [
+      "Structure, bonding and introduction to organic chemistry",
+      "Energetics, group chemistry, halogenoalkanes and alcohols",
+      "Kinetics, equilibria and organic chemistry",
+      "Rates, equilibria and further organic chemistry"
+    ]
+  },
+  {
+    "name": "Chemistry – Unit 4",
+    "code": "WCH14",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/chemistry-2018.html",
+    "topics": [
+      "Structure, bonding and introduction to organic chemistry",
+      "Energetics, group chemistry, halogenoalkanes and alcohols",
+      "Kinetics, equilibria and organic chemistry",
+      "Rates, equilibria and further organic chemistry"
+    ]
+  },
+  {
+    "name": "Chemistry – Unit 5",
+    "code": "WCH15",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/chemistry-2018.html",
+    "topics": [
+      "Structure, bonding and introduction to organic chemistry",
+      "Energetics, group chemistry, halogenoalkanes and alcohols",
+      "Kinetics, equilibria and organic chemistry",
+      "Rates, equilibria and further organic chemistry"
+    ]
+  },
+  {
+    "name": "Chemistry – Unit 6",
+    "code": "WCH16",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/chemistry-2018.html",
+    "topics": [
+      "Structure, bonding and introduction to organic chemistry",
+      "Energetics, group chemistry, halogenoalkanes and alcohols",
+      "Kinetics, equilibria and organic chemistry",
+      "Rates, equilibria and further organic chemistry"
+    ]
+  },
+  {
+    "name": "Physics – Unit 2",
+    "code": "WPH12",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/physics-2018.html",
+    "topics": [
+      "Mechanics and materials",
+      "Waves and electricity",
+      "Fields, further mechanics and thermal physics",
+      "Nuclear and particle physics, thermodynamics"
+    ]
+  },
+  {
+    "name": "Physics – Unit 3",
+    "code": "WPH13",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/physics-2018.html",
+    "topics": [
+      "Mechanics and materials",
+      "Waves and electricity",
+      "Fields, further mechanics and thermal physics",
+      "Nuclear and particle physics, thermodynamics"
+    ]
+  },
+  {
+    "name": "Physics – Unit 4",
+    "code": "WPH14",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/physics-2018.html",
+    "topics": [
+      "Mechanics and materials",
+      "Waves and electricity",
+      "Fields, further mechanics and thermal physics",
+      "Nuclear and particle physics, thermodynamics"
+    ]
+  },
+  {
+    "name": "Physics – Unit 5",
+    "code": "WPH15",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/physics-2018.html",
+    "topics": [
+      "Mechanics and materials",
+      "Waves and electricity",
+      "Fields, further mechanics and thermal physics",
+      "Nuclear and particle physics, thermodynamics"
+    ]
+  },
+  {
+    "name": "Physics – Unit 6",
+    "code": "WPH16",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/physics-2018.html",
+    "topics": [
+      "Mechanics and materials",
+      "Waves and electricity",
+      "Fields, further mechanics and thermal physics",
+      "Nuclear and particle physics, thermodynamics"
+    ]
+  },
+  {
+    "name": "Mathematics – Unit 2",
+    "code": "WMA12",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Math",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/mathematics-2018.html",
+    "topics": [
+      "Pure Mathematics P1 & P2: Algebra, calculus, trigonometry",
+      "Pure Mathematics P3 & P4: Advanced functions, vectors, differential equations",
+      "Mechanics M1 & M2: Kinematics, statics, dynamics",
+      "Statistics S1 & S2: Probability, distributions, hypothesis testing"
+    ]
+  },
+  {
+    "name": "Mathematics – Unit 3",
+    "code": "WMA13",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Math",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/mathematics-2018.html",
+    "topics": [
+      "Pure Mathematics P1 & P2: Algebra, calculus, trigonometry",
+      "Pure Mathematics P3 & P4: Advanced functions, vectors, differential equations",
+      "Mechanics M1 & M2: Kinematics, statics, dynamics",
+      "Statistics S1 & S2: Probability, distributions, hypothesis testing"
+    ]
+  },
+  {
+    "name": "Mathematics – Unit 4",
+    "code": "WMA14",
+    "board": "Edexcel",
+    "level": "IAL",
+    "levelTag": "IAL",
+    "category": "Math",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-advanced-levels/mathematics-2018.html",
+    "topics": [
+      "Pure Mathematics P1 & P2: Algebra, calculus, trigonometry",
+      "Pure Mathematics P3 & P4: Advanced functions, vectors, differential equations",
+      "Mechanics M1 & M2: Kinematics, statics, dynamics",
+      "Statistics S1 & S2: Probability, distributions, hypothesis testing"
     ]
   }
 ]
