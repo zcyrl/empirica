@@ -91,6 +91,7 @@ export default function TeacherLiveSessions() {
   const [extSaving, setExtSaving] = useState(false)
   const [liveShareKey, setLiveShareKey] = useState<string | null>(null)
   const [exportMenuId, setExportMenuId] = useState<number | null>(null)
+  const [expandedMetaId, setExpandedMetaId] = useState<number | null>(null)
   const exportMenuRef = useRef<HTMLDivElement>(null)
 
   const reload = useCallback(() => {
@@ -655,12 +656,26 @@ export default function TeacherLiveSessions() {
                           </span>
                         )}
                       </div>
-                      <p
-                        className="font-ui mt-1 truncate text-[11.5px] whitespace-nowrap text-muted"
-                        title={metaLine}
-                      >
-                        {metaLine}
-                      </p>
+                      <div className="mt-1 flex min-w-0 items-baseline gap-1.5">
+                        {expandedMetaId === s.id ? (
+                          <p className="font-ui min-w-0 text-[11.5px] leading-relaxed text-muted">{metaLine}</p>
+                        ) : (
+                          <p
+                            className="font-ui min-w-0 truncate text-[11.5px] whitespace-nowrap text-muted"
+                            title={metaLine}
+                          >
+                            {fmtMeta(actualStart)} → {fmtMeta(actualEnd)}
+                          </p>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setExpandedMetaId(expandedMetaId === s.id ? null : s.id)}
+                          aria-expanded={expandedMetaId === s.id}
+                          className="font-ui shrink-0 text-[11px] text-muted underline decoration-dotted underline-offset-2 transition-colors hover:text-accent"
+                        >
+                          {expandedMetaId === s.id ? 'show less' : 'more info'}
+                        </button>
+                      </div>
                       {live && (
                         <p className="font-ui mt-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
                           {board ? 'Board is live — students can watch now.' : 'Class is live — students can join now.'}
