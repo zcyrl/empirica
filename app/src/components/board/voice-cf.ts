@@ -18,13 +18,18 @@
  */
 import { mediaErrorMessage, type BoardMediaClient } from './media'
 import { reportDiag } from '../../lib/diag'
+import {
+  MediaApiError as MediaError,
+  answerPull,
+  mediaCall,
+  openMediaSession,
+  publishMediaTrack,
+  scaleFor,
+  type MediaCall,
+  type PulledTrack,
+} from '../../lib/rtc/realtimeClient'
 
 type Purpose = 'mic' | 'cam' | 'recv'
-interface PulledTrack {
-  mid: string
-  kind: 'audio' | 'video'
-  owner: string
-}
 
 const AUDIO_MAX_BITRATE = 32_000
 const VIDEO = {
@@ -32,20 +37,9 @@ const VIDEO = {
   viewer: { width: 640, height: 360, fps: 20, bitrate: 300_000 },
 } as const
 const SAFETY_SYNC_MS = 45_000
-const CONNECT_TIMEOUT_MS = 20_000
 const MAX_RETRY_MS = 30_000
 /** Rebuild the receive connection once this many dead transceivers pile up. */
 const MAX_DEAD_TRANSCEIVERS = 40
-
-class MediaError extends Error {
-  status: number
-  code?: string
-  constructor(message: string, status: number, code?: string) {
-    super(message)
-    this.status = status
-    this.code = code
-  }
-}
 
 interface SendLink {
   purpose: 'mic' | 'cam'
@@ -74,6 +68,7 @@ export class BoardRealtime implements BoardMediaClient {
 
   private readonly boardId: number
   private readonly role: 'teacher' | 'viewer'
+  private readonly mediaCall: MediaCall
   private subs = new Set<() => void>()
   private stopped = false
   private send: { mic: SendLink | null; cam: SendLink | null } = { mic: null, cam: null }
@@ -106,6 +101,7 @@ export class BoardRealtime implements BoardMediaClient {
     this.boardId = boardId
     this.role = role
     this.allowCamera = allowCamera
+    this.mediaCall = mediaCall(`/api/boards/${boardId}/media`)
     document.addEventListener('visibilitychange', this.onVisible)
     window.addEventListener('online', this.onOnline)
   }
@@ -144,40 +140,12 @@ export class BoardRealtime implements BoardMediaClient {
 
   /* ───────────── server calls ───────────── */
 
-  private async call<T = Record<string, unknown>>(
+  private call<T = Record<string, unknown>>(
     op: string,
     body: Record<string, unknown>,
     opts: { keepalive?: boolean } = {},
   ): Promise<T> {
-    let res: Response
-    try {
-      res = await fetch(`/api/boards/${this.boardId}/media/${op}`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-        // Lets "turn off" reach the server even while the page is closing.
-        keepalive: opts.keepalive,
-      })
-    } catch {
-      throw new MediaError('You appear to be offline. Voice will reconnect automatically.', 0, 'offline')
-    }
-    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>
-    if (!res.ok) {
-      const msg = typeof data.error === 'string' ? data.error : `Voice failed (${res.status})`
-      throw new MediaError(msg, res.status, typeof data.code === 'string' ? data.code : undefined)
-    }
-    return data as T
-  }
-
-  private async openSession(purpose: Purpose) {
-    const data = await this.call<{ sessionId?: string; iceServers?: RTCIceServer[] }>('session', { purpose })
-    if (!data.sessionId) throw new MediaError('Voice service returned no session.', 502)
-    const pc = new RTCPeerConnection({
-      iceServers: Array.isArray(data.iceServers) ? data.iceServers : [],
-      bundlePolicy: 'max-bundle',
-    })
-    return { sid: data.sessionId, pc }
+    return this.mediaCall<T>(op, body, opts)
   }
 
   /* ───────────── publishing (mic / camera) ───────────── */
@@ -216,35 +184,21 @@ export class BoardRealtime implements BoardMediaClient {
     let link: SendLink | null = null
     try {
       if (this.revoked(epoch)) throw new MediaError('', 0, 'revoked')
-      const { sid, pc } = await this.openSession(purpose)
+      const { sid, pc } = await openMediaSession(this.mediaCall, purpose)
       link = { purpose, sid, pc, track }
       if (this.revoked(epoch)) throw new MediaError('', 0, 'revoked')
       const cap = VIDEO[this.role]
-      const tr = pc.addTransceiver(track, {
-        direction: 'sendonly',
-        sendEncodings:
-          purpose === 'mic'
-            ? [{ maxBitrate: AUDIO_MAX_BITRATE }]
-            : [
-                {
-                  maxBitrate: cap.bitrate,
-                  maxFramerate: cap.fps,
-                  scaleResolutionDownBy: scaleFor(track, cap.height),
-                },
-              ],
-      })
-      await pc.setLocalDescription(await pc.createOffer())
-      const mid = tr.mid
-      const sdp = pc.localDescription?.sdp
-      if (!mid || !sdp) throw new MediaError('Could not prepare the connection.', 0)
-      const res = await this.call<{ sdp?: string }>('push', { sessionId: sid, mid, sdp })
-      if (!res.sdp) throw new MediaError('Voice service returned no answer.', 502)
+      await publishMediaTrack(
+        this.mediaCall,
+        sid,
+        pc,
+        track,
+        purpose === 'mic'
+          ? { maxBitrate: AUDIO_MAX_BITRATE }
+          : { maxBitrate: cap.bitrate, maxFramerate: cap.fps, scaleResolutionDownBy: scaleFor(track, cap.height) },
+      )
       if (this.revoked(epoch)) throw new MediaError('', 0, 'revoked')
-      await pc.setRemoteDescription({ type: 'answer', sdp: res.sdp })
-      await capSender(tr.sender, purpose === 'mic' ? AUDIO_MAX_BITRATE : cap.bitrate, purpose === 'cam' ? cap.fps : undefined)
       this.watchSend(link)
-      await waitConnected(pc, CONNECT_TIMEOUT_MS)
-      if (this.revoked(epoch)) throw new MediaError('', 0, 'revoked')
       this.send[purpose] = link
       track.onended = () => {
         // The device was unplugged or the OS revoked permission.
@@ -391,7 +345,7 @@ export class BoardRealtime implements BoardMediaClient {
     if (this.recvStarting) return this.recvStarting
     this.recvStarting = (async () => {
       try {
-        const { sid, pc } = await this.openSession('recv')
+        const { sid, pc } = await openMediaSession(this.mediaCall, 'recv')
         if (this.stopped) {
           pc.close()
           return null
@@ -505,12 +459,7 @@ export class BoardRealtime implements BoardMediaClient {
         }
       }
       link.tracks = next
-      if (res.sdp) {
-        await link.pc.setRemoteDescription({ type: 'offer', sdp: res.sdp })
-        const answer = await link.pc.createAnswer()
-        await link.pc.setLocalDescription(answer)
-        await this.call('answer', { sessionId: link.sid, sdp: link.pc.localDescription?.sdp ?? answer.sdp })
-      }
+      if (res.sdp) await answerPull(this.mediaCall, link.sid, link.pc, res.sdp)
       this.attachAll(link)
       this.retryDelay = 1_000
       this.quickRebuilds = 0
@@ -732,50 +681,3 @@ export class BoardRealtime implements BoardMediaClient {
   }
 }
 
-/* ───────────── helpers ───────────── */
-
-function scaleFor(track: MediaStreamTrack, maxHeight: number) {
-  const h = Number(track.getSettings?.().height || 0)
-  return h > maxHeight ? h / maxHeight : 1
-}
-
-/** Re-apply caps after negotiation (some browsers reset encodings). */
-async function capSender(sender: RTCRtpSender, maxBitrate: number, maxFramerate?: number) {
-  try {
-    const params = sender.getParameters()
-    if (!params.encodings?.length) params.encodings = [{}]
-    params.encodings = params.encodings.map((enc) => ({
-      ...enc,
-      maxBitrate: Math.min(enc.maxBitrate ?? maxBitrate, maxBitrate),
-      ...(maxFramerate ? { maxFramerate: Math.min(enc.maxFramerate ?? maxFramerate, maxFramerate) } : {}),
-    }))
-    await sender.setParameters(params)
-  } catch {
-    /* parameters locked; the encodings set at addTransceiver still apply */
-  }
-}
-
-/** Resolve once ICE/DTLS is up; reject on failure or timeout. */
-function waitConnected(pc: RTCPeerConnection, timeoutMs: number): Promise<void> {
-  if (pc.connectionState === 'connected') return Promise.resolve()
-  return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => {
-      cleanup()
-      reject(new MediaError('Could not connect voice. Your network may be blocking it — try another Wi‑Fi or mobile data.', 0, 'ice_timeout'))
-    }, timeoutMs)
-    const check = () => {
-      if (pc.connectionState === 'connected') {
-        cleanup()
-        resolve()
-      } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-        cleanup()
-        reject(new MediaError('Could not connect voice. Your network may be blocking it — try another Wi‑Fi or mobile data.', 0, 'ice_failed'))
-      }
-    }
-    const cleanup = () => {
-      clearTimeout(timer)
-      pc.removeEventListener('connectionstatechange', check)
-    }
-    pc.addEventListener('connectionstatechange', check)
-  })
-}

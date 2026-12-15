@@ -112,6 +112,8 @@ export interface JoinRequestResponse {
 }
 
 export interface JoinStatusResponse extends JoinRequestResponse {
+  /** Set by the provider-neutral /api/live/join-status (Realtime stage gate). */
+  provider?: string
   token?: string
   wsUrl?: string
   identity?: string

@@ -78,6 +78,9 @@ export interface PulledTrack {
   kind: Kind
   /** 'teacher' or 'student:<uid>' (the teacher already knows student uids). */
   owner: string
+  /** Generic source purpose ('mic'|'cam'|'screen'|'screenaudio'), so a client
+   *  can tell the teacher's screen from their camera. Never identifying. */
+  name: string
 }
 
 export type MediaResult =
@@ -581,7 +584,7 @@ export class BoardMedia {
     const tracks: PulledTrack[] = this.sql
       .exec<PullRow>(`SELECT sid, mid, src_sid, src_name, owner, kind FROM media_pulls WHERE sid = ?`, s.sid)
       .toArray()
-      .map((p) => ({ mid: p.mid, kind: p.kind, owner: p.owner }))
+      .map((p) => ({ mid: p.mid, kind: p.kind, owner: p.owner, name: p.src_name }))
     return { ok: true, body: { tracks, sdp: offer, pending } }
   }
 

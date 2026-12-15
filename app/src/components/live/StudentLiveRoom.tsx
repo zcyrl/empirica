@@ -61,6 +61,12 @@ import ConnectionBadge from './ConnectionBadge'
 import DeviceIssueBanner from './DeviceIssueBanner'
 import LiveStage from './LiveStage'
 import { redeemInviteFromUrl } from '../../lib/invite'
+import {
+  getJoinStatus as getCfJoinStatus,
+  requestJoin as requestCfJoin,
+  type LiveJoinResponse,
+} from '../../lib/liveApi'
+import RealtimeStudentRoom from './RealtimeStudentRoom'
 
 export default function StudentLiveRoom() {
   const { roomName = '' } = useParams()
@@ -69,6 +75,8 @@ export default function StudentLiveRoom() {
   const [requesting, setRequesting] = useState(false)
   const inviteErrorRef = useRef<string | null>(null)
   const [session, setSession] = useState<LiveTokenResponse | null>(null)
+  const [cfGate, setCfGate] = useState<LiveJoinResponse | null>(null)
+  const [cfJoined, setCfJoined] = useState(false)
   const [joined, setJoined] = useState(false)
   const [deviceIssue, setDeviceIssue] = useState<DeviceIssue | null>(null)
   const [connectionError, setConnectionError] = useState<string | null>(null)
@@ -87,7 +95,14 @@ export default function StudentLiveRoom() {
       // Opened from an invite link: record the grant first (once). An expired
       // invite only matters if the person has no other access.
       inviteErrorRef.current = (await redeemInviteFromUrl({ kind: 'live', room: roomName })) ?? inviteErrorRef.current
-      setGate(await requestJoin(roomName))
+      // Provider-neutral join first (same D1 waiting room); the answer says
+      // which media stage this class runs on.
+      const jr = await requestCfJoin(roomName).catch(() => null)
+      if (jr?.provider === 'cloudflare') {
+        setCfGate(jr)
+      } else {
+        setGate(await requestJoin(roomName))
+      }
     } catch (error) {
       setGateError(
         inviteErrorRef.current ?? (error instanceof Error ? error.message : 'Could not ask to join this class.'),
@@ -102,14 +117,20 @@ export default function StudentLiveRoom() {
   }, [requestAccess])
 
   // Poll the waiting room while the student is not connected. Once approved
-  // and the teacher is present, the server returns a short-lived join token.
+  // and the teacher is present, the server returns a short-lived join token
+  // (LiveKit stage) or provider facts (Cloudflare Realtime stage).
   useEffect(() => {
     if (!roomName || joined) return
     let cancelled = false
     const poll = async () => {
       try {
-        const next = await getJoinStatus(roomName)
-        if (!cancelled) setGate(next)
+        if (cfGate?.provider === 'cloudflare' || cfJoined) {
+          const next = await getCfJoinStatus(roomName)
+          if (!cancelled) setCfGate(next)
+        } else {
+          const next = await getJoinStatus(roomName)
+          if (!cancelled) setGate(next)
+        }
       } catch {
         /* keep the last known state; the next poll will retry */
       }
@@ -122,9 +143,16 @@ export default function StudentLiveRoom() {
       cancelled = true
       window.clearInterval(interval)
     }
-  }, [joined, roomName])
+  }, [joined, roomName, cfGate?.provider, cfJoined])
 
   const enterClassroom = () => {
+    if (cfGate?.provider === 'cloudflare') {
+      if (cfGate.status === 'approved' && cfGate.teacherPresent) {
+        setJoined(true)
+        setCfJoined(true)
+      }
+      return
+    }
     if (
       !gate ||
       gate.status !== 'approved' ||
@@ -184,7 +212,7 @@ export default function StudentLiveRoom() {
     )
   }
 
-  if (!gate) {
+  if (!gate && !cfGate) {
     return (
       <div className="flex min-h-[100dvh] items-center justify-center bg-[#0b0908] p-6 text-white">
         <div className="flex flex-col items-center gap-3">
@@ -195,10 +223,33 @@ export default function StudentLiveRoom() {
     )
   }
 
+  if (cfJoined && cfGate) {
+    return (
+      <RealtimeStudentRoom
+        roomName={roomName}
+        teacherName={cfGate.teacherName || 'your teacher'}
+        studentCode={user?.studentCode || user?.alias || 'Empirica'}
+      />
+    )
+  }
+
   if (!session) {
+    const gateView: JoinStatusResponse =
+      cfGate?.provider === 'cloudflare'
+        ? {
+            status: cfGate.status,
+            teacherPresent: cfGate.teacherPresent,
+            roomName: cfGate.roomName,
+            teacherName: cfGate.teacherName,
+            requestedAt: cfGate.requestedAt,
+            provider: 'cloudflare',
+            identity: cfGate.identity,
+            teacherIdentity: cfGate.teacherIdentity,
+          }
+        : gate!
     return (
       <StudentWaitingGate
-        gate={gate}
+        gate={gateView}
         requesting={requesting}
         onRequest={() => void requestAccess()}
         onEnter={enterClassroom}
@@ -255,7 +306,9 @@ function StudentWaitingGate({
 }) {
   const teacherName = gate.teacherName || 'your teacher'
   const approved = gate.status === 'approved'
-  const canEnter = approved && Boolean(gate.token) && gate.teacherPresent
+  // LiveKit entry needs a token; the Realtime stage enters on approval alone
+  // (the socket/media gates re-check approval on the server).
+  const canEnter = approved && Boolean(gate.token || gate.provider === 'cloudflare') && gate.teacherPresent
   const canRequest = gate.status === 'none' || gate.status === 'expired' || gate.status === 'declined'
 
   const title =
