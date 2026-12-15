@@ -22,7 +22,7 @@ export default function SessionTimeBadge({ startsAt, endsAt, now, className }: S
     return (
       <span
         className={cn(
-          'font-ui inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300',
+          'font-ui inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold whitespace-nowrap text-emerald-700 dark:text-emerald-300',
           className,
         )}
       >
@@ -36,7 +36,7 @@ export default function SessionTimeBadge({ startsAt, endsAt, now, className }: S
     return (
       <span
         className={cn(
-          'font-ui inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-amber-700 dark:text-amber-300',
+          'font-ui inline-flex shrink-0 items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold whitespace-nowrap text-amber-700 dark:text-amber-300',
           className,
         )}
       >
@@ -49,7 +49,7 @@ export default function SessionTimeBadge({ startsAt, endsAt, now, className }: S
   return (
     <span
       className={cn(
-        'font-ui inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-1 text-[11px] font-semibold text-muted',
+        'font-ui inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-muted',
         className,
       )}
     >

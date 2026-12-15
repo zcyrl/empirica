@@ -43,15 +43,6 @@ interface RoomInfo {
   }
 }
 
-const fmt = (ts: number) =>
-  new Date(ts).toLocaleString(undefined, {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
-
 /** Per-teacher board storage cap across all board sessions. Keep in sync with
  *  BOARD_STORAGE_LIMIT_BYTES in functions/api/_board.ts (enforced at upload). */
 const BOARD_STORAGE_LIMIT_BYTES = 100 * 1024 * 1024
@@ -60,6 +51,10 @@ const fmtMb = (bytes: number) => {
   const mb = bytes / (1024 * 1024)
   return `${mb >= 10 ? Math.round(mb) : mb.toFixed(1)} MB`
 }
+
+/** Compact meta timestamp for session rows: "Dec 15, 06:25 AM". */
+const fmtMeta = (ts: number) =>
+  new Date(ts).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
 /** Mirror of the server's Meet/Zoom link rules (`parseExternalMeetingUrl`), so a bad
  *  link errors in place with a toast instead of navigating away and failing later. */
@@ -567,9 +562,9 @@ export default function TeacherLiveSessions() {
             <button
               type="submit"
               disabled={busy || !room.authorized || atCurrentKindLimit}
-              className="bg-accent hover:bg-accent-hover font-ui inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-[13px] font-semibold text-white disabled:opacity-60 dark:text-bg"
+              className="bg-accent hover:bg-accent-hover font-ui inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-[13px] font-semibold whitespace-nowrap text-white disabled:opacity-60 dark:text-bg"
             >
-              <CalendarPlus size={15} /> {busy ? 'Scheduling…' : kind === 'board' ? 'Schedule board session' : 'Schedule session'}
+              <CalendarPlus size={15} className="shrink-0" /> {busy ? 'Scheduling…' : kind === 'board' ? 'Schedule board' : 'Schedule session'}
             </button>
             <button
               type="button"
@@ -582,9 +577,9 @@ export default function TeacherLiveSessions() {
                     ? 'Start this Meet/Zoom class right now at the current time, ignoring the date and times above'
                     : 'Start the Meet/Zoom class from the link above right now, ignoring the date and times above'
               }
-              className="font-ui border-accent/50 text-accent hover:bg-accent hover:text-white inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border px-4 py-2.5 text-[13px] font-semibold transition-colors disabled:opacity-60 dark:hover:text-bg"
+              className="font-ui border-accent/50 text-accent hover:bg-accent hover:text-white inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border px-4 py-2.5 text-[13px] font-semibold whitespace-nowrap transition-colors disabled:opacity-60 dark:hover:text-bg"
             >
-              <Zap size={15} /> {startingInstant ? 'Starting…' : 'Instant start'}
+              <Zap size={15} className="shrink-0" /> {startingInstant ? 'Starting…' : 'Instant start'}
             </button>
           </div>
         </form>
@@ -620,6 +615,9 @@ export default function TeacherLiveSessions() {
                 const actualStart = s.startedAt ?? s.startsAt
                 const actualEnd = s.endedAt ?? s.endsAt
                 const KindIcon = board ? PenLine : Video
+                const metaLine = `${fmtMeta(actualStart)} → ${fmtMeta(actualEnd)}${
+                  s.startedAt !== null && s.endedAt !== null ? ` · lasted ${formatTimeLeft(s.endedAt - s.startedAt)}` : ''
+                }${board && (s.boardBytes || 0) > 0 ? ` · ${fmtMb(s.boardBytes || 0)}` : ''}`
                 return (
                   <div key={s.id} className="flex flex-wrap items-start gap-3 py-3">
                     <KindIcon
@@ -627,33 +625,41 @@ export default function TeacherLiveSessions() {
                       className={cn('mt-1 shrink-0', live ? 'text-emerald-500' : 'text-accent')}
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <p className="truncate text-[13.5px] font-medium">{s.title}</p>
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                        <button
+                          type="button"
+                          disabled={missed}
+                          onClick={() => openClass(s)}
+                          title={missed ? s.title : `Open ${s.title}`}
+                          className="min-w-0 truncate text-left text-[13.5px] font-medium enabled:cursor-pointer enabled:hover:text-accent disabled:cursor-default"
+                        >
+                          {s.title}
+                        </button>
                         {board ? (
-                          <span className="font-ui rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          <span className="font-ui shrink-0 whitespace-nowrap rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300">
                             Board
                           </span>
                         ) : s.provider === 'zoom' ? (
-                          <span className="font-ui rounded-md bg-blue-500/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-blue-600 dark:text-blue-300">
+                          <span className="font-ui shrink-0 whitespace-nowrap rounded-md bg-blue-500/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-blue-600 dark:text-blue-300">
                             Zoom
                           </span>
                         ) : s.provider === 'google_meet' || s.meetUrl ? (
-                          <span className="font-ui rounded-md bg-amber-500/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
+                          <span className="font-ui shrink-0 whitespace-nowrap rounded-md bg-amber-500/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
                             Google Meet
                           </span>
                         ) : null}
                         <SessionTimeBadge startsAt={actualStart} endsAt={actualEnd} now={now} />
                         {s.endedReason === 'host_absent' && (
-                          <span className="font-ui rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
+                          <span className="font-ui shrink-0 whitespace-nowrap rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
                             Auto-ended (15m away)
                           </span>
                         )}
                       </div>
-                      <p className="font-ui mt-1 text-[11.5px] text-muted">
-                        {fmt(actualStart)} → {fmt(actualEnd)}
-                        {s.startedAt !== null && s.endedAt !== null &&
-                          ` · lasted ${formatTimeLeft(s.endedAt - s.startedAt)}`}
-                        {board && (s.boardBytes || 0) > 0 && ` · ${fmtMb(s.boardBytes || 0)}`}
+                      <p
+                        className="font-ui mt-1 truncate text-[11.5px] whitespace-nowrap text-muted"
+                        title={metaLine}
+                      >
+                        {metaLine}
                       </p>
                       {live && (
                         <p className="font-ui mt-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
@@ -674,8 +680,7 @@ export default function TeacherLiveSessions() {
                                 title="Export this board (PDF or backup file)"
                                 className="font-ui border-border hover:border-accent hover:text-accent inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11.5px] font-semibold transition-colors"
                               >
-                                <Download size={12} />
-                                <span className="hidden sm:inline">Export</span>
+                                <Download size={13} />
                               </button>
                               {exportMenuId === s.id && (
                                 <div
@@ -719,8 +724,7 @@ export default function TeacherLiveSessions() {
                             title="Share session link (WhatsApp preview banner)"
                             className="font-ui border-border hover:border-accent hover:text-accent inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11.5px] font-semibold transition-colors"
                           >
-                            <Share2 size={12} />
-                            <span className="hidden sm:inline">Share</span>
+                            <Share2 size={13} />
                           </button>
                           <button
                             type="button"
