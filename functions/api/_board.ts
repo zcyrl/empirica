@@ -143,16 +143,16 @@ const ASSET_HEADERS = {
  */
 export const BOARD_STORAGE_LIMIT_BYTES = 100 * 1024 * 1024
 
-/** Live byte count from a board's Durable Object (0 when unavailable). */
-export async function boardDoBytes(env: Env, id: number): Promise<number> {
-  if (!env.BOARD) return 0
+/** Live byte count from a board's Durable Object (null when unavailable). */
+export async function boardDoBytes(env: Env, id: number): Promise<number | null> {
+  if (!env.BOARD) return null
   try {
     const res = await boardStub(env, id).fetch('https://board/info')
-    if (!res.ok) return 0
+    if (!res.ok) return null
     const info = (await res.json()) as { bytes?: number }
-    return typeof info.bytes === 'number' && Number.isFinite(info.bytes) ? Math.max(0, Math.floor(info.bytes)) : 0
+    return typeof info.bytes === 'number' && Number.isFinite(info.bytes) ? Math.max(0, Math.floor(info.bytes)) : null
   } catch {
-    return 0
+    return null
   }
 }
 
@@ -198,7 +198,7 @@ async function evictOldestBoards(
       .all<{ id: number; bytes: number }>()
     for (const old of results || []) {
       if (total + incomingBytes <= BOARD_STORAGE_LIMIT_BYTES) break
-      const bytes = old.bytes || (await boardDoBytes(env, old.id))
+      const bytes = old.bytes || (await boardDoBytes(env, old.id)) || 0
       if (env.BOARD) {
         try {
           await boardStub(env, old.id).fetch('https://board/wipe', { method: 'POST' })
@@ -445,7 +445,7 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
     if (declared > 2_000_000) return json({ error: 'Page image is too large.' }, 413)
     // Per-teacher storage cap across all their boards (see BOARD_STORAGE_LIMIT_BYTES).
     // Over the cap: auto-expire oldest ended boards first; refuse only if still over.
-    const doBytesBefore = await boardDoBytes(env, id)
+    const doBytesBefore = (await boardDoBytes(env, id)) || 0
     const totalBytes = await teacherBoardBytes(env, board.teacher_id, id, doBytesBefore)
     let evicted = 0
     if (declared > 0 && totalBytes + declared > BOARD_STORAGE_LIMIT_BYTES) {
@@ -466,11 +466,24 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
       body: await request.arrayBuffer(),
     })
     if (res.ok) {
-      const added = Number(res.headers.get('x-board-asset-bytes') || 0)
+      const addedHeader = Number(res.headers.get('x-board-asset-bytes') || 0)
+      const added = Number.isFinite(addedHeader) ? addedHeader : 0
       try {
-        await env.DB.prepare('UPDATE teacher_sessions SET board_bytes = ?1 WHERE id = ?2')
-          .bind(doBytesBefore + (Number.isFinite(added) ? added : 0), id)
-          .run()
+        // Parallel page uploads race on doBytesBefore: increment atomically when the
+        // column is already caught up, heal to the DO figure when it is stale.
+        const cur = await env.DB.prepare('SELECT COALESCE(board_bytes, 0) AS b FROM teacher_sessions WHERE id = ?1')
+          .bind(id)
+          .first<{ b: number }>()
+        const col = cur?.b ?? 0
+        if (col >= doBytesBefore) {
+          await env.DB.prepare('UPDATE teacher_sessions SET board_bytes = COALESCE(board_bytes, 0) + ?1 WHERE id = ?2')
+            .bind(added, id)
+            .run()
+        } else {
+          await env.DB.prepare('UPDATE teacher_sessions SET board_bytes = ?1 WHERE id = ?2')
+            .bind(doBytesBefore + added, id)
+            .run()
+        }
       } catch {
         /* accounting column unavailable — the DO figure still gates via doBytesBefore */
       }

@@ -949,6 +949,25 @@ function LiveBoard({
 
       {/* ── Board ── */}
       <div className="relative flex-1 overflow-clip">
+        {/* Progressive blur strips: a thin band of backdrop blur that fades out
+            away from the header/toolbar edges, so pages sliding under the
+            chrome soften instead of hitting a hard edge. */}
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 top-0 z-10 h-8 backdrop-blur-[6px]"
+          style={{
+            maskImage: 'linear-gradient(to bottom, black, transparent)',
+            WebkitMaskImage: 'linear-gradient(to bottom, black, transparent)',
+          }}
+        />
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-8 backdrop-blur-[6px]"
+          style={{
+            maskImage: 'linear-gradient(to top, black, transparent)',
+            WebkitMaskImage: 'linear-gradient(to top, black, transparent)',
+          }}
+        />
         <BoardCanvas
           ref={canvasRef}
           boardId={meta.id}

@@ -664,7 +664,7 @@ export default function TeacherLiveSessions() {
                     <div className="flex shrink-0 items-center gap-1.5">
                       {!missed && (
                         <>
-                          {board ? (
+                          {board && (
                             <div ref={exportMenuId === s.id ? exportMenuRef : undefined} className="relative">
                               <button
                                 type="button"
@@ -712,17 +712,16 @@ export default function TeacherLiveSessions() {
                                 </div>
                               )}
                             </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => shareSession(s)}
-                              title="Share session link (WhatsApp preview banner)"
-                              className="font-ui border-border hover:border-accent hover:text-accent inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11.5px] font-semibold transition-colors"
-                            >
-                              <Share2 size={12} />
-                              <span className="hidden sm:inline">Share</span>
-                            </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => shareSession(s)}
+                            title="Share session link (WhatsApp preview banner)"
+                            className="font-ui border-border hover:border-accent hover:text-accent inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11.5px] font-semibold transition-colors"
+                          >
+                            <Share2 size={12} />
+                            <span className="hidden sm:inline">Share</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => openClass(s)}

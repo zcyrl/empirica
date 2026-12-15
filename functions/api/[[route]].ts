@@ -7952,24 +7952,25 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           meet_url_enc: string | null
           board_bytes: number | null
         }>()
-      // Lazily backfill board byte accounting for boards uploaded before tracking
-      // existed (board_bytes = 0): read the DO figure once and persist it.
+      // Board byte accounting, DO-authoritative: refresh every board's figure from
+      // its Durable Object (assets SUM(size) + strokes LENGTH) and persist drift, so
+      // displayed/quota bytes stay exact even though uploads only incrementally
+      // maintain the column. Unreachable DO falls back to the stored figure.
       const boardBytesById = new Map<number, number>()
       await Promise.all(
         (results || [])
           .filter((r) => r.kind === 'board')
           .map(async (r) => {
-            let bytes = r.board_bytes ?? 0
-            if (!bytes) {
-              bytes = await boardDoBytes(env, r.id)
-              if (bytes > 0) {
-                try {
-                  await env.DB.prepare('UPDATE teacher_sessions SET board_bytes = ?1 WHERE id = ?2')
-                    .bind(bytes, r.id)
-                    .run()
-                } catch {
-                  /* column unavailable — figure still reported below */
-                }
+            const stored = r.board_bytes ?? 0
+            const live = await boardDoBytes(env, r.id)
+            const bytes = live ?? stored
+            if (live !== null && live !== stored) {
+              try {
+                await env.DB.prepare('UPDATE teacher_sessions SET board_bytes = ?1 WHERE id = ?2')
+                  .bind(live, r.id)
+                  .run()
+              } catch {
+                /* column unavailable — figure still reported below */
               }
             }
             boardBytesById.set(r.id, bytes)

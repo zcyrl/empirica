@@ -34,6 +34,13 @@ export default function BoardTabs({ tabs, current, teacherTab, canClose, onSelec
       ref={stripRef}
       role="tablist"
       aria-label="Open board tabs"
+      // Faded ends (mask gradient) so overflowing tabs melt into the header
+      // instead of being sliced by a straight clip edge.
+      style={{
+        maskImage: 'linear-gradient(to right, transparent 0, black 28px, black calc(100% - 28px), transparent 100%)',
+        WebkitMaskImage:
+          'linear-gradient(to right, transparent 0, black 28px, black calc(100% - 28px), transparent 100%)',
+      }}
       className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-1 [scrollbar-width:none]"
       onWheel={(e) => {
         if (stripRef.current && Math.abs(e.deltaY) > Math.abs(e.deltaX)) stripRef.current.scrollLeft += e.deltaY
