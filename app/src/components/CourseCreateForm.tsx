@@ -158,7 +158,9 @@ export default function CourseCreateForm({
       editCourse &&
       form.board === editInitialBoard &&
       form.examSession === editCourse.examSession &&
-      sessionIssue?.code === 'past',
+      // any issue (past, legacy label, January on a non-Edexcel board): the server
+      // only re-checks a session that changed, so an untouched saved value is fine
+      sessionIssue != null,
   )
   const sessionOptions =
     editing && form.examSession && !upcomingSessions.includes(form.examSession)

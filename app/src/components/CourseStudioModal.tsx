@@ -251,7 +251,9 @@ export default function CourseStudioModal({ mode, editCourse, onClose, onSaved }
       editInit &&
       form.board === editInit.board &&
       form.examSession === editCourse.examSession &&
-      sessionIssue?.code === 'past',
+      // any issue (past, legacy label, January on a non-Edexcel board): the server
+      // only re-checks a session that changed, so an untouched saved value is fine
+      sessionIssue != null,
   )
 
   let equalSchedule: number[] = []
@@ -302,7 +304,7 @@ export default function CourseStudioModal({ mode, editCourse, onClose, onSaved }
         editCourse &&
         f.examSession === editCourse.examSession &&
         f.board === seed.board &&
-        issue?.code === 'past'
+        issue != null
       const examSession =
         issue && !canKeepSavedPast
           ? defaultExamSession(now)

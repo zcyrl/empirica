@@ -73,6 +73,8 @@ export interface Env {
   VIDEO?: R2Bucket
   RESEND_API_TOKEN?: string
   EMAIL_FROM?: string
+  /** Inbox for new-course verification requests (Pages secret; unset = no email, queue still works). */
+  COURSE_REVIEW_EMAIL?: string
   ADMIN_EMAIL?: string
   TOKEN_ENC_KEY?: string
   PLATFORM_INSTAPAY_LINK?: string
@@ -577,7 +579,8 @@ async function sendAdminCourseRequestEmail(
   html: string,
 ): Promise<boolean> {
   const token = getResendToken(env)
-  if (!token) return false
+  const to = env.COURSE_REVIEW_EMAIL?.trim()
+  if (!token || !to) return false
   const from = env.EMAIL_FROM?.trim() || 'Empirica <onboarding@resend.dev>'
   try {
     const res = await fetch('https://api.resend.com/emails', {
@@ -585,7 +588,7 @@ async function sendAdminCourseRequestEmail(
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({
         from,
-        to: [COURSE_APPROVAL_ADMIN_EMAIL],
+        to: [to],
         subject: String(subject).replace(/[\r\n]+/g, ' ').slice(0, 200),
         text,
         html,
@@ -3217,7 +3220,6 @@ const COURSE_SELECT = `SELECT ${COURSE_COLS} FROM courses c JOIN teachers t ON t
 
 /** New teacher courses wait for admin verification unless the account is exempt. */
 const COURSE_AUTO_APPROVE_EMAILS = new Set(['adel@empirica.edu'])
-const COURSE_APPROVAL_ADMIN_EMAIL = 'moafdrawer@gmail.com'
 
 /* ───────────── course edit / delete (Teacher Portal and Admin Center) ───────────── */
 
@@ -3332,7 +3334,15 @@ async function saveCourseEdits(
   const level = clean(body.level, 60)
   if (!name || !subject || !level) return { ok: false, status: 400, error: 'Name, subject and level are required.' }
   const examSession = clean(body.examSession, 40) || null
-  const sessionError = examSessionError(body.board, examSession)
+  // Legacy courses may carry labels the new guard rejects ("Oct/Nov 26",
+  // "Jan 2027" on Cambridge from the old form). Keeping the saved session and
+  // board unchanged must not block other edits; only a changed value is checked.
+  const saved = await env.DB.prepare('SELECT exam_session, board FROM courses WHERE id = ?1')
+    .bind(courseId)
+    .first<{ exam_session: string | null; board: string | null }>()
+  const sessionUnchanged =
+    !!saved && (saved.exam_session ?? null) === examSession && (saved.board ?? '') === (clean(body.board, 40) || '')
+  const sessionError = sessionUnchanged ? null : examSessionError(body.board, examSession)
   if (sessionError) return { ok: false, status: 400, error: sessionError }
   const terms = parseCoursePaymentTerms(body.price, body.installments, body.installmentIntervalDays, body.installmentAmounts)
   if (terms.error) return { ok: false, status: 400, error: terms.error }
@@ -3581,7 +3591,8 @@ function parseCoursePaymentTerms(
   return { price, installments, intervalDays, amountsMinor: validated.amounts }
 }
 
-function mapCourse(r: CourseRow, enrolled?: boolean) {
+/** `withEmail` only for admin-only routes: the teacher's login email is private. */
+function mapCourse(r: CourseRow, enrolled?: boolean, withEmail = false) {
   return {
     id: r.id,
     name: r.name,
@@ -3602,7 +3613,7 @@ function mapCourse(r: CourseRow, enrolled?: boolean) {
     reviewedAt: r.reviewed_at ?? null,
     teacherId: r.teacher_id,
     teacherName: r.teacher_name,
-    teacherEmail: r.teacher_email ?? null,
+    teacherEmail: withEmail ? (r.teacher_email ?? null) : null,
     teacherTitle: r.teacher_title,
     teacherAvatarUrl: r.teacher_avatar_url || (r.teacher_id === 1 ? '/img/t1.svg' : r.teacher_id === 2 ? '/img/t2.svg' : '/img/t3.svg'),
     lessonCount: r.lesson_count,
@@ -4403,7 +4414,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         `${COURSE_SELECT} WHERE COALESCE(c.status, 'approved') = 'pending'
          ORDER BY COALESCE(c.submitted_at, c.created_at) ASC, c.id ASC LIMIT 200`,
       ).all<CourseRow>()
-      return json((results || []).map((r) => mapCourse(r)))
+      return json((results || []).map((r) => mapCourse(r, undefined, true)))
     }
 
     const reviewCourseMatch = path.match(/^\/api\/admin\/courses\/(\d+)\/review$/)
@@ -4456,7 +4467,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       const createdAt = new Map((created || []).map((r) => [r.id, r.created_at]))
       return json(
         (results || []).map((r) => ({
-          ...mapCourse(r),
+          ...mapCourse(r, undefined, true),
           studentCount: students.get(r.id) ?? 0,
           createdAt: createdAt.get(r.id) ?? null,
         })),
@@ -7912,13 +7923,13 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           `Subject: ${subjectLine}`,
           `Price: ${terms.price ? `${terms.price} EGP` : 'Free'}`,
           ``,
-          `Review it in the admin panel: https://empirica.pages.dev/requests`,
+          `Review it in the admin panel: https://empirica.pages.dev/app/requests`,
         ].join('\n')
         const html = `<div style="font-family:Inter,sans-serif;max-width:540px;margin:0 auto;padding:24px 20px;color:#2c2119;background:#fdfaf5;border:1px solid #e4d9c9;border-radius:12px;">` +
           `<h2 style="font-family:Georgia,serif;font-size:20px;margin:0 0 12px;">New course waiting for verification</h2>` +
           `<p style="font-size:14px;line-height:1.6;"><strong>${escapeHtml(name)}</strong></p>` +
           `<p style="font-size:13.5px;line-height:1.6;color:#6e5b4e;">Teacher: ${escapeHtml(room.name)} (${escapeHtml(requesterEmail || 'unknown')})<br>Subject: ${escapeHtml(subjectLine)}<br>Price: ${escapeHtml(terms.price ? `${terms.price} EGP` : 'Free')}</p>` +
-          `<p style="font-size:14px;"><a href="https://empirica.pages.dev/requests" style="background:#8a6242;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-weight:600;display:inline-block;">Review course request</a></p>` +
+          `<p style="font-size:14px;"><a href="https://empirica.pages.dev/app/requests" style="background:#8a6242;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-weight:600;display:inline-block;">Review course request</a></p>` +
           `</div>`
         background(
           sendAdminCourseRequestEmail(
@@ -7927,7 +7938,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
             text,
             html,
           ).then((sent) => {
-            if (!sent) console.warn('Course approval email was not delivered (Resend token/EMAIL_FROM missing).')
+            if (!sent) console.warn('Course approval email was not delivered (Resend token or COURSE_REVIEW_EMAIL missing).')
           }),
         )
       }
@@ -7973,8 +7984,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
               sendAdminCourseRequestEmail(
                 env,
                 `Course resubmitted: ${current.name} — ${room.name}`,
-                `Teacher ${room.name} (${requesterEmail || 'unknown'}) edited a rejected course and resubmitted it for verification.\n\nReview: https://empirica.pages.dev/requests`,
-                `<div style="font-family:Inter,sans-serif;max-width:540px;margin:0 auto;padding:24px 20px;color:#2c2119;background:#fdfaf5;border:1px solid #e4d9c9;border-radius:12px;"><h2 style="font-family:Georgia,serif;font-size:20px;margin:0 0 12px;">Course resubmitted for verification</h2><p style="font-size:14px;line-height:1.6;"><strong>${escapeHtml(current.name)}</strong> by ${escapeHtml(room.name)} (${escapeHtml(requesterEmail || 'unknown')}).</p><p style="font-size:14px;"><a href="https://empirica.pages.dev/requests" style="background:#8a6242;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-weight:600;display:inline-block;">Review course request</a></p></div>`,
+                `Teacher ${room.name} (${requesterEmail || 'unknown'}) edited a rejected course and resubmitted it for verification.\n\nReview: https://empirica.pages.dev/app/requests`,
+                `<div style="font-family:Inter,sans-serif;max-width:540px;margin:0 auto;padding:24px 20px;color:#2c2119;background:#fdfaf5;border:1px solid #e4d9c9;border-radius:12px;"><h2 style="font-family:Georgia,serif;font-size:20px;margin:0 0 12px;">Course resubmitted for verification</h2><p style="font-size:14px;line-height:1.6;"><strong>${escapeHtml(current.name)}</strong> by ${escapeHtml(room.name)} (${escapeHtml(requesterEmail || 'unknown')}).</p><p style="font-size:14px;"><a href="https://empirica.pages.dev/app/requests" style="background:#8a6242;color:#fff;text-decoration:none;padding:10px 20px;border-radius:8px;font-weight:600;display:inline-block;">Review course request</a></p></div>`,
               ).catch(() => {}),
             )
           }
