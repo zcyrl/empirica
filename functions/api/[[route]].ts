@@ -7928,8 +7928,11 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       }>(request)
       const kind = body.kind === 'board' ? 'board' : 'live'
       const isExternalLive = kind === 'live' && state.conferenceMode === 'external'
-      // "Start board now" or "Start external live class now"
-      const instant = body.now === true && (kind === 'board' || isExternalLive)
+      const rawMeetInput = clean(body.meetUrl, 500)
+      // "Start board now", "Start external live class now", or an instant start from a
+      // Meet/Zoom link in Empirica mode (validity is enforced by the parse below).
+      const instant =
+        body.now === true && (kind === 'board' || isExternalLive || Boolean(rawMeetInput))
       const title =
         clean(body.title, 160) ||
         (instant ? (kind === 'board' ? 'Board session' : 'External Live Class') : '')
@@ -7978,7 +7981,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         )
       }
 
-      const rawMeet = clean(body.meetUrl, 500) || (isExternalLive ? state.externalMeeting.url || '' : '')
+      const rawMeet = rawMeetInput || (isExternalLive ? state.externalMeeting.url || '' : '')
       let parsedExternal: ReturnType<typeof parseExternalMeetingUrl> = null
       if (rawMeet) {
         parsedExternal = parseExternalMeetingUrl(rawMeet)

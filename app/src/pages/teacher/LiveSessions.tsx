@@ -50,6 +50,24 @@ const fmt = (ts: number) =>
     minute: '2-digit',
   })
 
+/** Mirror of the server's Meet/Zoom link rules (`parseExternalMeetingUrl`), so a bad
+ *  link errors in place with a toast instead of navigating away and failing later. */
+const isValidExternalLink = (value: string): boolean => {
+  try {
+    const u = new URL(value.trim())
+    if (u.protocol !== 'https:' || u.username || u.password) return false
+    if (u.hostname === 'meet.google.com') return u.pathname !== '/'
+    const host = u.hostname.toLowerCase()
+    const zoomHost =
+      host === 'zoom.us' || host.endsWith('.zoom.us') || host === 'zoom.com' || host.endsWith('.zoom.com')
+    return zoomHost && /^\/(j|wc|my)\/[A-Za-z0-9._-]+/i.test(u.pathname)
+  } catch {
+    return false
+  }
+}
+
+const EXTERNAL_LINK_HINT = 'https://meet.google.com/abc-defg-hij or https://zoom.us/j/1234567890'
+
 export default function TeacherLiveSessions() {
   const push = useToastStore((s) => s.push)
   const navigate = useNavigate()
@@ -124,6 +142,10 @@ export default function TeacherLiveSessions() {
       push('Paste your Google Meet or Zoom room link below first to start.', 'err')
       return
     }
+    if (!isValidExternalLink(url)) {
+      push(`That doesn't look like a working Google Meet or Zoom link. Paste a link like ${EXTERNAL_LINK_HINT}.`, 'err')
+      return
+    }
     setStartingExternal(true)
     try {
       const res = await api<{ id: number }>('/api/teacher/sessions', {
@@ -160,8 +182,8 @@ export default function TeacherLiveSessions() {
   /**
    * Instant start from the schedule form: skip the picked date/time and begin right
    * now at the current time, using the form's title, kind and meeting link. The server
-   * stamps `startsAt` as now for board and external sessions; Empirica live classes
-   * simply open the live room.
+   * stamps `startsAt` as now for board sessions and for live sessions begun from a
+   * Meet/Zoom link (either conference mode).
    */
   const instantStart = async () => {
     if (kind === 'board') {
@@ -178,13 +200,22 @@ export default function TeacherLiveSessions() {
       }
       return
     }
-    if (room?.conferenceMode !== 'external') {
-      navigate('/live/teacher')
-      return
-    }
+    // A form link means "run this Meet/Zoom class instead of LiveKit" (see the field
+    // label), in either conference mode. No/invalid link stays here with a toast —
+    // never navigate away to a page that then fails. An Empirica (LiveKit) class
+    // starts from "Start live class" at the top of this page.
     const url = (form.meetUrl || extLinkInput || room?.externalMeeting?.url || '').trim()
     if (!url) {
-      push('Paste a Google Meet or Zoom link first to instant-start this class.', 'err')
+      push(
+        room?.conferenceMode === 'external'
+          ? 'Paste a Google Meet or Zoom link first to instant-start this class.'
+          : 'Paste a Google Meet or Zoom link above to instant-start it here — or use “Start live class” at the top for an Empirica class.',
+        'err',
+      )
+      return
+    }
+    if (!isValidExternalLink(url)) {
+      push(`That doesn't look like a working Google Meet or Zoom link. Paste a link like ${EXTERNAL_LINK_HINT}.`, 'err')
       return
     }
     setStartingInstant(true)
@@ -322,22 +353,6 @@ export default function TeacherLiveSessions() {
         {room.authorized && (
           <div className="flex flex-col items-end gap-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              {!isExternalMode && room.room?.id && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void shareSessionLink({
-                      path: `/share/live/${room.room!.id}${liveShareKey ? `?k=${encodeURIComponent(liveShareKey)}` : ''}`,
-                      title: `${room.room!.name} · Empirica Live`,
-                      text: 'Join my live classroom on Empirica:',
-                    })
-                  }
-                  className="font-ui border-border hover:border-accent hover:text-accent inline-flex items-center gap-1.5 rounded-lg border px-3 py-2.5 text-[12.5px] font-semibold transition-colors"
-                  title="Share your live room link (WhatsApp preview banner)"
-                >
-                  <Share2 size={14} /> Share live link
-                </button>
-              )}
               {isExternalMode ? (
                 <button
                   type="button"
@@ -540,9 +555,9 @@ export default function TeacherLiveSessions() {
                   ? 'Start a board right now at the current time, ignoring the date and times above'
                   : isExternalMode
                     ? 'Start this Meet/Zoom class right now at the current time, ignoring the date and times above'
-                    : 'Start an Empirica live class right now'
+                    : 'Start the Meet/Zoom class from the link above right now, ignoring the date and times above'
               }
-              className="font-ui border-accent/50 text-accent hover:bg-accent hover:text-white inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border px-4 py-2.5 text-[13px] font-semibold transition-colors disabled:opacity-60 dark:text-bg dark:hover:text-bg"
+              className="font-ui border-accent/50 text-accent hover:bg-accent hover:text-white inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border px-4 py-2.5 text-[13px] font-semibold transition-colors disabled:opacity-60 dark:hover:text-bg"
             >
               <Zap size={15} /> {startingInstant ? 'Starting…' : 'Instant start'}
             </button>
