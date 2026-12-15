@@ -578,7 +578,7 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
           </div>
         )}
         {mode === 'login' && !emailDelivery && (
-          <p className="pt-0.5 text-right text-[11.5px] text-muted">
+          <p className="pt-0.5 text-center text-[11.5px] leading-relaxed text-muted">
             Forgot your password? Contact Empirica support to reset it.
           </p>
         )}
