@@ -56,6 +56,17 @@ const fmtMb = (bytes: number) => {
 const fmtMeta = (ts: number) =>
   new Date(ts).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
+/** Full range on one line: same-day sessions share the date ("Dec 15, 06:50 AM → 07:05 AM"). */
+const fmtRange = (a: number, b: number) => {
+  const da = new Date(a)
+  const db = new Date(b)
+  const day = (d: Date) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+  const time = (d: Date) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  const sameDay =
+    da.getFullYear() === db.getFullYear() && da.getMonth() === db.getMonth() && da.getDate() === db.getDate()
+  return sameDay ? `${day(da)}, ${time(da)} → ${time(db)}` : `${day(da)}, ${time(da)} → ${day(db)}, ${time(db)}`
+}
+
 /** Mirror of the server's Meet/Zoom link rules (`parseExternalMeetingUrl`), so a bad
  *  link errors in place with a toast instead of navigating away and failing later. */
 const isValidExternalLink = (value: string): boolean => {
@@ -666,15 +677,11 @@ export default function TeacherLiveSessions() {
                       </div>
                       {expandedMetaId === s.id ? (
                         <div className="mt-1 min-w-0">
-                          <p
-                            className="font-ui truncate text-[11.5px] whitespace-nowrap text-muted"
-                            title={metaLine}
-                          >
-                            {fmtMeta(actualStart)} → {fmtMeta(actualEnd)}
+                          <p className="font-ui text-[11.5px] leading-relaxed text-muted">
+                            {fmtRange(actualStart, actualEnd)}
                           </p>
-                          <p className="font-ui mt-0.5 text-[11.5px] text-muted">
-                            {metaRest}
-                            {metaRest ? ' ' : ''}
+                          <p className="font-ui mt-0.5 flex flex-wrap items-baseline gap-1.5 text-[11.5px] text-muted">
+                            {metaRest && <span>{metaRest}</span>}
                             <button
                               type="button"
                               onClick={() => setExpandedMetaId(null)}
@@ -691,7 +698,7 @@ export default function TeacherLiveSessions() {
                             className="font-ui min-w-0 truncate text-[11.5px] whitespace-nowrap text-muted"
                             title={metaLine}
                           >
-                            {fmtMeta(actualStart)} → {fmtMeta(actualEnd)}
+                            {fmtRange(actualStart, actualEnd)}
                           </p>
                           <button
                             type="button"
