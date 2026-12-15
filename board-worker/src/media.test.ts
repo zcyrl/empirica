@@ -8,7 +8,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
-import { BoardMedia, checkPublishOffer, parseSdpMedia, type Caller, type MediaResult } from './media.ts'
+import { BoardMedia, checkPublishOffer, livePolicy, parseSdpMedia, type Caller, type MediaResult, type Purpose } from './media.ts'
 
 /* ───────────── fakes ───────────── */
 
@@ -150,14 +150,160 @@ const err = (r: MediaResult, status: number, code?: string) => {
   if (code) assert.equal(r.code, code)
 }
 
-async function session(t: ReturnType<typeof setup>, c: Caller, purpose: 'mic' | 'cam' | 'recv') {
+async function session(t: { media: BoardMedia }, c: Caller, purpose: Purpose) {
   return ok(await t.media.handle('session', c, { purpose })).sessionId as string
 }
-async function publish(t: ReturnType<typeof setup>, c: Caller, purpose: 'mic' | 'cam') {
+async function publish(t: { media: BoardMedia }, c: Caller, purpose: Exclude<Purpose, 'recv'>) {
   const sid = await session(t, c, purpose)
-  ok(await t.media.handle('push', c, { sessionId: sid, mid: '0', sdp: offer(purpose === 'mic' ? 'audio' : 'video') }))
+  ok(await t.media.handle('push', c, { sessionId: sid, mid: '0', sdp: offer(purpose === 'mic' || purpose === 'screenaudio' ? 'audio' : 'video') }))
   return sid
 }
+
+/* ───────────── livePolicy (live video classes) ───────────── */
+/* In live-policy facts, `muted` means "not the approved speaker". */
+
+function setupLive() {
+  const db = new DatabaseSync(':memory:')
+  const sql = {
+    exec<T>(q: string, ...b: unknown[]) {
+      const rows = db.prepare(q).all(...(b as never[])) as T[]
+      return { toArray: () => rows }
+    },
+  }
+  const people = new Map<string, Person>()
+  const online = new Set<string>()
+  const nudges: string[] = []
+  let ended = false
+  const sfu = new FakeSfu()
+  const facts = {
+    person: (uid: string) => people.get(uid) ?? null,
+    online: (uid: string) => online.has(uid),
+    ended: () => ended,
+    nudge: (t: string) => nudges.push(t),
+  }
+  const media = new BoardMedia(sql, ENV, facts, { fetch: sfu.fetch, policy: livePolicy(facts) })
+  const teacher: Caller = { uid: 'teacher-1', role: 'teacher', allowCamera: true }
+  const student = (uid: string): Caller => ({ uid, role: 'viewer', allowCamera: true })
+  // admitted student; muted=true unless they are the current speaker
+  const admit = (uid: string, muted = true) => {
+    people.set(uid, { status: 'approved', muted })
+    online.add(uid)
+  }
+  return { db, sql, media, sfu, people, online, nudges, teacher, student, admit, end: () => (ended = true) }
+}
+
+test('live: a student may publish mic only — cam and screen sessions are refused', async () => {
+  const t = setupLive()
+  t.admit('s1', false) // current speaker
+  err(await t.media.handle('session', t.student('s1'), { purpose: 'cam' }), 403, 'purpose_denied')
+  err(await t.media.handle('session', t.student('s1'), { purpose: 'screen' }), 403, 'purpose_denied')
+  err(await t.media.handle('session', t.student('s1'), { purpose: 'screenaudio' }), 403, 'purpose_denied')
+  ok(await t.media.handle('session', t.student('s1'), { purpose: 'mic' }))
+  ok(await t.media.handle('session', t.student('s1'), { purpose: 'recv' }))
+  assert.equal(t.sfu.calls.filter((c) => c.path.endsWith('/sessions/new')).length, 2)
+})
+
+test('live: teacher mic, cam, screen and screen-audio coexist (one per purpose)', async () => {
+  const t = setupLive()
+  await publish(t, t.teacher, 'mic')
+  await publish(t, t.teacher, 'cam')
+  await publish(t, t.teacher, 'screen')
+  await publish(t, t.teacher, 'screenaudio')
+  const names = t.sql.exec<{ name: string }>(`SELECT name FROM media_pubs WHERE uid = 'teacher-1' ORDER BY name`).toArray().map((r) => r.name)
+  assert.deepEqual(names, ['cam', 'mic', 'screen', 'screenaudio'])
+})
+
+test('live: a screen connection cannot publish audio (and vice versa)', async () => {
+  const t = setupLive()
+  const sid = await session(t, t.teacher, 'screen')
+  const r = await t.media.handle('push', t.teacher, { sessionId: sid, mid: '0', sdp: offer('audio') })
+  err(r, 400)
+  if (!r.ok) assert.match(r.error, /screen sharing only/)
+  const sid2 = await session(t, t.teacher, 'screenaudio')
+  const r2 = await t.media.handle('push', t.teacher, { sessionId: sid2, mid: '0', sdp: offer('video') })
+  err(r2, 400)
+  if (!r2.ok) assert.match(r2.error, /screen audio only/)
+})
+
+test('live: a student receives only the teacher’s tracks — never another student’s', async () => {
+  const t = setupLive()
+  t.admit('a', false)
+  t.admit('b', true)
+  await publish(t, t.teacher, 'mic')
+  await publish(t, t.teacher, 'cam')
+  await publish(t, t.teacher, 'screen')
+  await publish(t, t.teacher, 'screenaudio')
+  await publish(t, t.student('a'), 'mic')
+  const bRecv = await session(t, t.student('b'), 'recv')
+  const res = ok(await t.media.handle('pull', t.student('b'), { sessionId: bRecv }))
+  const tracks = res.tracks as { owner: string }[]
+  assert.equal(tracks.length, 4)
+  assert.ok(tracks.every((x) => x.owner === 'teacher'))
+})
+
+test('live: the teacher pulls only the current speaker’s mic', async () => {
+  const t = setupLive()
+  t.admit('a', false)
+  t.admit('b', false)
+  await publish(t, t.student('a'), 'mic')
+  await publish(t, t.student('b'), 'mic')
+  t.people.get('b')!.muted = true // b is no longer the speaker (row not yet revoked)
+  const recv = await session(t, t.teacher, 'recv')
+  const res = ok(await t.media.handle('pull', t.teacher, { sessionId: recv }))
+  assert.deepEqual((res.tracks as { owner: string }[]).map((x) => x.owner), ['student:a'])
+})
+
+test('live: revoking the speaker closes their push and the teacher’s pull at once', async () => {
+  const t = setupLive()
+  t.admit('a', false)
+  const aMic = await publish(t, t.student('a'), 'mic')
+  const recv = await session(t, t.teacher, 'recv')
+  const res = ok(await t.media.handle('pull', t.teacher, { sessionId: recv }))
+  const pulls = (res.tracks as { mid: string }[]).map((x) => x.mid)
+  assert.equal(pulls.length, 1)
+  t.people.get('a')!.muted = true
+  await t.media.revokeStudent('a')
+  const closes = t.sfu.closes()
+  assert.ok(closes.some((c) => c.sid === aMic && c.force === true), 'speaker source closed on the SFU')
+  const teacherClose = closes.find((c) => c.sid === recv)
+  assert.ok(teacherClose && pulls.every((m) => teacherClose.mids.includes(m)), 'teacher pull closed')
+  const left = ok(await t.media.handle('pull', t.teacher, { sessionId: recv }))
+  assert.deepEqual(left.tracks, [])
+})
+
+test('live: a speaker who went offline is not pulled', async () => {
+  const t = setupLive()
+  t.admit('a', false)
+  await publish(t, t.student('a'), 'mic')
+  t.online.delete('a')
+  assert.equal(ok(await t.media.handle('pull', t.teacher, {})).available, 0)
+})
+
+test('live: an ended room gives media to nobody', async () => {
+  const t = setupLive()
+  t.admit('a', false)
+  t.end()
+  err(await t.media.handle('session', t.teacher, { purpose: 'screen' }), 409, 'ended')
+  err(await t.media.handle('session', t.student('a'), { purpose: 'mic' }), 409, 'ended')
+  assert.equal(t.sfu.calls.length, 0)
+})
+
+test('live: no uid reaches Cloudflare and published track names stay generic', async () => {
+  const t = setupLive()
+  t.admit('live-student-XYZ', false)
+  await publish(t, t.teacher, 'screen')
+  await publish(t, t.student('live-student-XYZ'), 'mic')
+  const recv = await session(t, t.teacher, 'recv')
+  ok(await t.media.handle('pull', t.teacher, { sessionId: recv }))
+  const generic = new Set(['mic', 'cam', 'screen', 'screenaudio'])
+  for (const c of t.sfu.calls) {
+    const blob = c.path + JSON.stringify(c.body ?? {})
+    assert.ok(!blob.includes('live-student-XYZ'), `uid leaked in ${c.path}`)
+    assert.ok(!blob.includes('teacher-1'), `uid leaked in ${c.path}`)
+    const tracks = (c.body?.tracks as Record<string, unknown>[]) || []
+    for (const tr of tracks) if (typeof tr.trackName === 'string') assert.ok(generic.has(tr.trackName), `non-generic trackName ${tr.trackName}`)
+  }
+})
 
 /* ───────────── configuration ───────────── */
 

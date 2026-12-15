@@ -1,26 +1,30 @@
 /**
- * Board voice and camera over Cloudflare Realtime SFU.
+ * Voice and camera over Cloudflare Realtime SFU — shared by board sessions
+ * (boardPolicy) and live video classes (livePolicy).
  *
- * The BoardRoom Durable Object is the single authority for media. Browsers
+ * The room's Durable Object is the single authority for media. Browsers
  * never talk to the Realtime API: every call goes through the Pages API
  * (authentication, enrolment, plan) and then through this module (admission,
  * mute state, ownership), which holds the Realtime app token.
  *
  * Model
  *  - Every participant has at most one session per purpose:
- *      mic  – send-only, one audio track   (teacher; unmuted students)
- *      cam  – send-only, one video track   (teacher; unmuted students; plan)
- *      recv – receive-only, pulls tracks the server chooses for them
+ *      mic         – send-only, one audio track
+ *      cam         – send-only, one video track
+ *      screen      – send-only, one video track (live classes, teacher only)
+ *      screenaudio – send-only, one audio track (live classes, teacher only)
+ *      recv        – receive-only, pulls tracks the server chooses for them
  *    Turning a device off closes its PeerConnection, so nothing lingers.
- *  - Students pull only the teacher's tracks. The teacher pulls only the
- *    tracks of approved, unmuted, online students. Track names are never
+ *  - Which purposes a caller may open and publish, and whose tracks they may
+ *    pull, is decided by a MediaPolicy (boardPolicy / livePolicy below). In
+ *    both, students pull only the teacher's tracks. Track names are never
  *    taken from the browser; a student cannot name another student's track.
  *  - Muting, removing or declining a student force-closes their published
  *    tracks and the teacher's pulls of them on the SFU at once, without
  *    waiting for any browser.
  *  - Nothing identifying reaches Cloudflare: sessions are anonymous, track
- *    names are just "mic"/"cam", and no correlation id or TURN identifier is
- *    sent.
+ *    names are just "mic"/"cam"/"screen"/"screenaudio", and no correlation
+ *    id or TURN identifier is sent.
  *
  * This file has no runtime imports so it can be unit-tested with Node.
  */
@@ -40,8 +44,10 @@ export interface SqlLike {
 }
 
 export type Role = 'teacher' | 'viewer'
-export type Purpose = 'mic' | 'cam' | 'recv'
+export type Purpose = 'mic' | 'cam' | 'screen' | 'screenaudio' | 'recv'
 type Kind = 'audio' | 'video'
+
+export const ALL_PURPOSES: readonly Purpose[] = ['mic', 'cam', 'screen', 'screenaudio', 'recv']
 
 /** Facts the Durable Object knows about the room. */
 export interface RoomFacts {
@@ -86,7 +92,8 @@ interface SessionRow {
   role: Role
   purpose: Purpose
 }
-interface PubRow {
+/** One published track as recorded by the authority (never sent to students). */
+export interface PublishedTrack {
   sid: string
   mid: string
   uid: string
@@ -94,6 +101,7 @@ interface PubRow {
   kind: Kind
   name: string
 }
+type PubRow = PublishedTrack
 interface PullRow {
   sid: string
   mid: string
@@ -120,7 +128,86 @@ const STUN_ONLY: IceServer[] = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:
 const RATE_LIMIT = 90
 const RATE_WINDOW_MS = 60_000
 
-const PURPOSE_KIND: Record<Exclude<Purpose, 'recv'>, Kind> = { mic: 'audio', cam: 'video' }
+const PURPOSE_KIND: Record<Exclude<Purpose, 'recv'>, Kind> = {
+  mic: 'audio',
+  cam: 'video',
+  screen: 'video',
+  screenaudio: 'audio',
+}
+
+/* ───────────────────────────── policies ───────────────────────────── */
+
+/**
+ * What a caller may do in one kind of room. The board and live classes share
+ * the media machinery; this object is everything that differs between them.
+ * `RoomFacts.person(uid).muted` means "may not publish right now" in both:
+ * on a board that is the teacher's mute flag; in a live class it is inverted
+ * mic permission (not the single approved speaker).
+ */
+export interface MediaPolicy {
+  /** Connection purposes this caller may open a session for. */
+  purposesFor(caller: Caller): readonly Purpose[]
+  /** Whether this caller may publish on a purpose (session checks still apply). */
+  canPublish(caller: Caller, purpose: Purpose): boolean
+  /** The published tracks this caller is allowed to receive right now. */
+  sourcesFor(caller: Caller, pubs: PublishedTrack[]): PublishedTrack[]
+  /** At most this many viewers may publish at once (live classes: 1). */
+  maxSpeakers?: number
+}
+
+/** Board sessions: teacher publishes mic/cam; unmuted students publish mic/cam. */
+export function boardPolicy(room: RoomFacts): MediaPolicy {
+  const studentSources = (pubs: PublishedTrack[]) => pubs.filter((x) => x.role === 'teacher')
+  return {
+    purposesFor: () => ['mic', 'cam', 'recv'],
+    canPublish: (_caller, purpose) => purpose !== 'recv',
+    sourcesFor: (caller, pubs) => {
+      if (caller.role === 'viewer') {
+        const p = room.person(caller.uid)
+        if (!p || p.status !== 'approved') return []
+        // Students hear and see only the teacher. Never another student.
+        return studentSources(pubs)
+      }
+      // The teacher hears and sees students who are admitted, unmuted and online.
+      return pubs.filter((x) => {
+        if (x.role !== 'viewer') return false
+        const p = room.person(x.uid)
+        return !!p && p.status === 'approved' && !p.muted && room.online(x.uid)
+      })
+    },
+  }
+}
+
+/**
+ * Live video classes: the teacher publishes mic/cam/screen/screen-audio and
+ * pulls only the single approved speaker's mic. Students pull only the
+ * teacher and may publish the mic only (never camera or screen).
+ */
+export function livePolicy(room: RoomFacts): MediaPolicy {
+  return {
+    purposesFor: (caller) =>
+      caller.role === 'teacher' ? ['mic', 'cam', 'screen', 'screenaudio', 'recv'] : ['mic', 'recv'],
+    canPublish: (caller, purpose) => {
+      if (purpose === 'recv') return false
+      return caller.role === 'teacher' ? true : purpose === 'mic'
+    },
+    sourcesFor: (caller, pubs) => {
+      if (caller.role === 'viewer') {
+        const p = room.person(caller.uid)
+        if (!p || p.status !== 'approved') return []
+        return pubs.filter((x) => x.role === 'teacher')
+      }
+      // Only the current speaker's microphone: `muted` here means "not the
+      // approved speaker", and the name check keeps it mic-only regardless.
+      return pubs.filter((x) => {
+        if (x.role !== 'viewer' || x.name !== 'mic') return false
+        const p = room.person(x.uid)
+        return !!p && p.status === 'approved' && !p.muted && room.online(x.uid)
+      })
+    },
+    maxSpeakers: 1,
+  }
+}
 
 export const MEDIA_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS media_sessions (sid TEXT PRIMARY KEY, uid TEXT NOT NULL, role TEXT NOT NULL, purpose TEXT NOT NULL, created INTEGER NOT NULL)`,
@@ -173,14 +260,17 @@ export function parseSdpMedia(sdp: string): SdpMedia[] {
  * A publish offer must carry exactly one live section that sends, with the
  * declared mid and the kind its purpose allows. Anything else is rejected.
  */
-export function checkPublishOffer(sdp: string, mid: string, kind: Kind): string | null {
+export function checkPublishOffer(sdp: string, mid: string, kind: Kind, purpose?: Purpose): string | null {
   if (!sdp.startsWith('v=0')) return 'Invalid offer.'
   const media = parseSdpMedia(sdp)
   const sending = media.filter((m) => m.port !== 0 && (m.direction === 'sendonly' || m.direction === 'sendrecv'))
   if (sending.length !== 1) return 'Publish one track at a time.'
   const m = sending[0]
   if (m.mid !== mid) return 'Offer does not match the track.'
-  if (m.type !== kind) return kind === 'audio' ? 'This connection is for the microphone only.' : 'This connection is for the camera only.'
+  if (m.type !== kind) {
+    if (kind === 'audio') return purpose === 'screenaudio' ? 'This connection is for screen audio only.' : 'This connection is for the microphone only.'
+    return purpose === 'screen' ? 'This connection is for screen sharing only.' : 'This connection is for the camera only.'
+  }
   return null
 }
 
@@ -200,10 +290,17 @@ export class BoardMedia {
   private rate = new Map<string, { start: number; n: number }>()
   private readonly sql: SqlLike
   private readonly room: RoomFacts
+  private readonly policy: MediaPolicy
 
-  constructor(sql: SqlLike, env: MediaEnv, room: RoomFacts, opts: { fetch?: FetchLike; now?: () => number } = {}) {
+  constructor(
+    sql: SqlLike,
+    env: MediaEnv,
+    room: RoomFacts,
+    opts: { fetch?: FetchLike; now?: () => number; policy?: MediaPolicy } = {},
+  ) {
     this.sql = sql
     this.room = room
+    this.policy = opts.policy ?? boardPolicy(room)
     this.appId = clean(env.CF_REALTIME_APP_ID)
     this.token = clean(env.CF_REALTIME_APP_TOKEN)
     this.turnId = clean(env.CF_TURN_KEY_ID)
@@ -223,7 +320,7 @@ export class BoardMedia {
     if (op === 'config') return { ok: true, body: { configured: this.configured } }
     if (!this.configured) return fail(503, 'Voice is not available on this server.', 'not_configured')
     if (caller.role !== 'teacher' && caller.role !== 'viewer') return fail(403, 'Forbidden.')
-    if (this.room.ended()) return fail(409, 'This board session has ended.', 'ended')
+    if (this.room.ended()) return fail(409, 'This session has ended.', 'ended')
     if (!this.allowRate(caller.uid)) return fail(429, 'Too many voice requests. Please wait a moment.')
     // Students must be admitted before they get anything at all.
     if (caller.role === 'viewer' && this.room.person(caller.uid)?.status !== 'approved')
@@ -253,7 +350,7 @@ export class BoardMedia {
 
   private async createSession(caller: Caller, body: Record<string, unknown>): Promise<MediaResult> {
     const purpose = body.purpose
-    if (purpose !== 'mic' && purpose !== 'cam' && purpose !== 'recv') return fail(400, 'Unknown connection type.')
+    if (!ALL_PURPOSES.includes(purpose as Purpose)) return fail(400, 'Unknown connection type.')
     const denied = this.publishDenied(caller, purpose)
     if (denied) return denied
 
@@ -287,14 +384,22 @@ export class BoardMedia {
 
   /** Why this caller may not open/use a connection of this purpose (null = allowed). */
   private publishDenied(caller: Caller, purpose: Purpose): MediaResult | null {
-    if (this.room.ended()) return fail(409, 'This board session has ended.', 'ended')
+    if (this.room.ended()) return fail(409, 'This session has ended.', 'ended')
     if (caller.role === 'viewer') {
       const p = this.room.person(caller.uid)
       if (!p || p.status !== 'approved') return fail(403, 'Wait for your teacher to let you in.', 'not_admitted')
       if (purpose !== 'recv' && p.muted) return fail(403, 'Your teacher has not unmuted you.', 'muted')
     }
+    if (purpose !== 'recv' && !this.policy.purposesFor(caller).includes(purpose))
+      return fail(
+        403,
+        purpose === 'cam' ? 'Camera is not available for you in this room.' : 'You cannot publish that in this room.',
+        'purpose_denied',
+      )
+    if (purpose !== 'recv' && !this.policy.canPublish(caller, purpose))
+      return fail(403, 'You cannot publish that in this room.', 'purpose_denied')
     if (purpose === 'cam' && !caller.allowCamera)
-      return fail(403, 'Board camera is not included in the current plan.', 'camera_locked')
+      return fail(403, 'Camera is not included in the current plan.', 'camera_locked')
     return null
   }
 
@@ -345,7 +450,7 @@ export class BoardMedia {
     const sdp = typeof body.sdp === 'string' ? body.sdp : ''
     if (!MID_RE.test(mid)) return fail(400, 'Invalid track.')
     if (!sdp || sdp.length > MAX_SDP) return fail(400, 'Invalid offer.')
-    const bad = checkPublishOffer(sdp, mid, kind)
+    const bad = checkPublishOffer(sdp, mid, kind, s.purpose)
     if (bad) return fail(400, bad)
     const denied = this.publishDenied(caller, s.purpose)
     if (denied) return denied
@@ -373,9 +478,10 @@ export class BoardMedia {
       return late ?? fail(403, 'Your teacher has not unmuted you.', 'muted')
     }
 
-    // One live publication per person and kind.
+    // One live publication per person and purpose (mic and screen-audio are
+    // both audio, cam and screen are both video: they must be able to coexist).
     const others = this.sql
-      .exec<PubRow>(`SELECT sid, mid, uid, role, kind, name FROM media_pubs WHERE uid = ? AND kind = ? AND sid <> ?`, caller.uid, kind, s.sid)
+      .exec<PubRow>(`SELECT sid, mid, uid, role, kind, name FROM media_pubs WHERE uid = ? AND name = ? AND sid <> ?`, caller.uid, s.purpose, s.sid)
       .toArray()
     for (const o of others) await this.dropSession(o.sid)
 
@@ -401,21 +507,10 @@ export class BoardMedia {
 
   /* ─────────────── receiving ─────────────── */
 
-  /** What this caller is allowed to receive right now. */
+  /** What this caller is allowed to receive right now (policy decides). */
   private allowedSources(caller: Caller): PubRow[] {
     const pubs = this.sql.exec<PubRow>(`SELECT sid, mid, uid, role, kind, name FROM media_pubs`).toArray()
-    if (caller.role === 'viewer') {
-      const p = this.room.person(caller.uid)
-      if (!p || p.status !== 'approved') return []
-      // Students hear and see only the teacher. Never another student.
-      return pubs.filter((x) => x.role === 'teacher')
-    }
-    // The teacher hears and sees students who are admitted, unmuted and online.
-    return pubs.filter((x) => {
-      if (x.role !== 'viewer') return false
-      const p = this.room.person(x.uid)
-      return !!p && p.status === 'approved' && !p.muted && this.room.online(x.uid)
-    })
+    return this.policy.sourcesFor(caller, pubs)
   }
 
   private ownerOf(pub: PubRow) {
