@@ -107,9 +107,10 @@ kept for 5 years. Apply `npm run db:migrate:payments` and
 `npm run db:migrate:payment-sender` and deploy `jobs-worker/` before Pages. See
 [docs/payments.md](docs/payments.md).
 
-## Student IDs and video watermarks
+## User IDs and video watermarks
 
-Every account gets a stable public ID such as `EMP-7K4Q-9M2X-8A3F`. It is
+Every account gets a stable public User ID such as `EMP-STU-7K4Q-9M2X-8A3F`
+(the segment is the account level: `ADM`, `STU`, `TEA` or `THE`). It is
 derived from the user's UUID (SHA-256 + Crockford Base32), stored in
 `users.student_code`, and shown in the profile and the teacher's student list.
 Lesson videos and the student live classroom show it with a timestamp in a
@@ -137,7 +138,7 @@ Configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REFRESH_TOKEN`
 ```text
 app/                         React SPA (served at /app)
 functions/api/[[route]].ts   Cloudflare Pages API
-functions/api/_student-id.js  Stable student ID algorithm
+functions/api/_student-id.js  Stable User ID algorithm
 functions/api/_board.ts      Board session auth + forwarding to the Durable Object
 board-worker/                Board relay worker (BoardRoom Durable Object)
 jobs-worker/                 Daily scheduled worker (payment reminders, proof purge)
@@ -147,7 +148,7 @@ server/migrations/           One-off schema migrations for existing databases
 server/livekit-express/      Optional Node/Express LiveKit API reference (not deployed)
 docs/live-classroom.md       Live classroom architecture and test plan
 docs/google-meet.md          Therapy Google Meet setup and test plan
-docs/student-ids.md          Student ID and video watermark design
+docs/student-ids.md          User ID and video watermark design
 docs/board-sessions.md       Board sessions: design, deploy and test plan
 docs/money-ledger.md         Cashflow money ledger and admin dashboard
 docs/payments.md             InstaPay course payments, installments and reminders

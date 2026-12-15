@@ -12,7 +12,7 @@
 
 import { HttpError, MAX_JSON_BYTES, readJson as readJsonBody, textField } from './_http.js'
 import { checkRate, clientIp } from './_rate-limit.js'
-import { studentCodeForId } from './_student-id.js'
+import { levelSegment, retitleStudentCode, studentCodeForId } from './_student-id.js'
 import { verifyTurnstile } from './_turnstile.js'
 import { boardStub, handleBoardRoute, isBoardAssetUpload, isBoardMediaCall } from './_board'
 import {
@@ -1150,13 +1150,30 @@ async function publicUserWithPlan(env: Env, u: UserRow) {
 }
 
 /**
- * Assign the stable public ID on first use and persist it. The ID is derived
- * from the user's UUID, so it is deterministic; the unique index is the final
- * guard. A missing migration must not block authentication.
+ * Assign the stable public User ID on first use and persist it, and rewrite
+ * its level segment when the account's level has moved on. The ID suffix is
+ * derived from the user's UUID, so it is deterministic; the unique index is
+ * the final guard. A missing migration must not block authentication.
  */
 async function ensureStudentCode(env: Env, user: UserRow): Promise<string> {
-  if (user.student_code) return user.student_code
-  const code = await studentCodeForId(user.id)
+  const segment = levelSegment(user.role, user.is_admin)
+  if (user.student_code) {
+    const retitled = retitleStudentCode(user.student_code, segment)
+    if (retitled === user.student_code) return user.student_code
+    const previous = user.student_code
+    user.student_code = retitled
+    try {
+      await env.DB.prepare(
+        'UPDATE users SET student_code = ?1 WHERE id = ?2 AND student_code = ?3',
+      )
+        .bind(retitled, user.id, previous)
+        .run()
+    } catch (err) {
+      console.error('Could not persist student code:', err)
+    }
+    return retitled
+  }
+  const code = await studentCodeForId(user.id, segment)
   user.student_code = code
   try {
     await env.DB.prepare(
@@ -1532,10 +1549,10 @@ async function handleSignup(
   }
 
   const id = crypto.randomUUID()
-  const studentCode = await studentCodeForId(id)
-  const { stored: passwordHash, salt } = await hashPasswordV2(password, passwordIterations(env))
   const adminEmail = getAdminEmail(env)
   const isAdmin = adminEmail && email === adminEmail ? 1 : 0
+  const studentCode = await studentCodeForId(id, levelSegment('student', isAdmin))
+  const { stored: passwordHash, salt } = await hashPasswordV2(password, passwordIterations(env))
 
   await env.DB.prepare(
     `INSERT INTO users (id, email, password_hash, salt, first_name, middle_name, last_name, display_name, student_code, role, is_admin, newsletter_opt_in, email_verified, created_at)
@@ -3989,7 +4006,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         return json({ error: 'No account with that email — ask them to sign up first.' }, 404)
 
       await env.DB.prepare('UPDATE users SET role = ?1 WHERE id = ?2').bind(role, target.id).run()
-      if (role === 'student') await ensureStudentCode(env, target)
+      target.role = role
+      await ensureStudentCode(env, target)
       await auditAdmin(env, user.id, 'user.role', target.id, `${target.role} -> ${role}`)
 
       const name =
@@ -4020,7 +4038,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     // admin actions on a user: revoke_session kicks the device immediately
     const userAction = path.match(/^\/api\/admin\/users\/([^/]+)\/action$/)
     if (userAction && method === 'POST') {
-      const body = await readJson<{ action?: string; reason?: string; confirmEmail?: string }>(request)
+      const body = await readJson<{ action?: string; reason?: string; confirmEmail?: string; password?: string }>(request)
       const target = await env.DB.prepare('SELECT * FROM users WHERE id = ?1 OR email = ?1')
         .bind(decodeURIComponent(userAction[1]).toLowerCase())
         .first<UserRow>()
@@ -4034,15 +4052,19 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       }
 
       // Until email works (no verified domain) this is how a forgotten password
-      // is recovered: the admin gets a one-time temporary password to pass on.
+      // is recovered: the admin sets a password for them — either one they type
+      // here, or a generated one-time temporary password to pass on.
       if (body.action === 'reset_password') {
         if (target.is_admin === 1)
           return json({ error: 'Admins change their own password from their profile.' }, 403)
         if (!(await checkRate(env, `admin-reset:${user.id}`, 20, 60 * 60 * 1000)))
           return json({ error: 'Too many password resets. Try again later.' }, 429)
+        const chosen = typeof body.password === 'string' ? body.password.trim() : ''
+        if (chosen && chosen.length < 8)
+          return json({ error: 'The new password must be at least 8 characters.' }, 400)
         const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'
         const bytes = crypto.getRandomValues(new Uint8Array(12))
-        const tempPassword = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('')
+        const tempPassword = chosen || Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('')
         const { stored, salt } = await hashPasswordV2(tempPassword, passwordIterations(env))
         await env.DB.batch([
           env.DB.prepare('UPDATE users SET password_hash = ?1, salt = ?2, active_session = NULL WHERE id = ?3').bind(
@@ -8245,7 +8267,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           'Payment ID',
           'Transaction code',
           'Student',
-          'Student ID',
+          'User ID',
           'Email',
           'Sender number',
           'Course',

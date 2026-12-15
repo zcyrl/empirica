@@ -2,6 +2,14 @@
 
 ## Unreleased — 2026-12-15
 
+### User IDs with level segments, admin-set passwords
+
+- **User IDs now carry the account level** — `EMP-ADM-…`, `EMP-STU-…`, `EMP-TEA-…`, `EMP-THE-…` — instead of a bare `EMP-…`, and the label is **User ID** everywhere (profile, teacher lists, payments, exports), not "Student ID", since teachers and therapists have one too. The suffix is unchanged; changing an account's level rewrites only the segment.
+  - One-time data migration `2026-12-15-user-id-levels.sql` (`npm run db:migrate:user-id-levels`) inserts the segment into existing IDs.
+- **Admins can set a specific password** when resetting one from the Admin Center (or leave blank for a generated temporary password, as before). The new password works immediately and the account is signed out everywhere.
+
+
+
 ### External conference classes (Google Meet / Zoom)
 
 - **External classes are no longer shown inside Empirica.** Google Meet refuses to be framed and Zoom's web client is unreliable (and often blocked) in a frame, so the class page is now a launch hub: **Open Google Meet** / **Open Zoom** opens the meeting in a new tab, and "Open in a side window" remains as a secondary action.

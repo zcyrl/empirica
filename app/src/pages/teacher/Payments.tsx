@@ -238,7 +238,7 @@ export default function TeacherPayments() {
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Student name, student ID or EMP- code…"
+              placeholder="Student name, user ID or EMP- code…"
               className="font-ui w-full bg-transparent text-[12.5px] outline-none placeholder:text-muted/60"
             />
           </div>
@@ -503,7 +503,7 @@ export default function TeacherPayments() {
                 <h2 className="text-[19px] font-semibold">{detail?.studentName || 'Loading…'}</h2>
                 {detail && (
                   <p className="font-ui mt-1 text-[12.5px] text-muted">
-                    {detail.courseName} · {detail.studentCode || 'no student ID'} · {detail.plan.totalEgp}{' '}
+                    {detail.courseName} · {detail.studentCode || 'no user ID'} · {detail.plan.totalEgp}{' '}
                     over {detail.plan.installments} installment{detail.plan.installments === 1 ? '' : 's'}
                   </p>
                 )}

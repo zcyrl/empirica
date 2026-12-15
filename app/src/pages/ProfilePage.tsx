@@ -642,9 +642,7 @@ export default function ProfilePage() {
                 </span>
               </div>
               <div className="flex items-center justify-between gap-3 py-1.5 border-b border-border/50">
-                <span className="text-muted">
-                  {user?.role === 'student' ? 'Student ID' : 'Account ID'}
-                </span>
+                <span className="text-muted">User ID</span>
                 <span className="flex min-w-0 items-center gap-1.5">
                   <span className="font-mono text-[12px] font-semibold text-text truncate">
                     {user?.studentCode || 'Assigned on next sign-in'}

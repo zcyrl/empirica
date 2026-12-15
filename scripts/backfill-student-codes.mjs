@@ -8,7 +8,7 @@
  * rows where student_code is still NULL. Apply the migration first.
  */
 import { execFileSync } from 'node:child_process'
-import { studentCodeForId } from '../functions/api/_student-id.js'
+import { levelSegment, studentCodeForId } from '../functions/api/_student-id.js'
 
 const remote = process.argv.includes('--remote')
 const flag = remote ? '--remote' : '--local'
@@ -30,7 +30,7 @@ function parseWranglerJson(output) {
 const raw = wranglerD1([
   '--json',
   '--command',
-  'SELECT id FROM users WHERE student_code IS NULL',
+  'SELECT id, role, is_admin FROM users WHERE student_code IS NULL',
 ])
 const payload = parseWranglerJson(raw)
 const rows = payload[0]?.results ?? []
@@ -43,7 +43,7 @@ if (rows.length === 0) {
 const updates = []
 for (const row of rows) {
   if (!row?.id) continue
-  const code = await studentCodeForId(row.id)
+  const code = await studentCodeForId(row.id, levelSegment(row.role, row.is_admin))
   updates.push(
     `UPDATE users SET student_code = '${code}' WHERE id = '${row.id}' AND student_code IS NULL;`,
   )

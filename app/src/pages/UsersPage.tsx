@@ -189,16 +189,25 @@ export default function UsersPage() {
 
   const [tempPw, setTempPw] = useState<{ email: string; password: string } | null>(null)
   const resetPassword = async (email: string) => {
-    if (!window.confirm(`Reset the password for ${email}? They will be signed out and must use the temporary password you give them.`))
+    if (!window.confirm(`Reset the password for ${email}? They will be signed out everywhere and must use the new password you give them.`))
       return
+    const chosen = window.prompt(
+      `New password for ${email} (at least 8 characters) — or leave blank to generate a temporary one:`,
+    )
+    if (chosen === null) return
+    const password = chosen.trim()
+    if (password && password.length < 8) {
+      push('The new password must be at least 8 characters.', 'err')
+      return
+    }
     setBusy(true)
     try {
       const res = await api<{ email: string; tempPassword: string }>(
         '/api/admin/users/' + encodeURIComponent(email) + '/action',
-        { method: 'POST', body: JSON.stringify({ action: 'reset_password' }) },
+        { method: 'POST', body: JSON.stringify({ action: 'reset_password', ...(password ? { password } : {}) }) },
       )
       setTempPw({ email: res.email, password: res.tempPassword })
-      push(`Temporary password created for ${res.email}. Give it to them privately.`, 'ok')
+      push(`Password set for ${res.email}. Give it to them privately.`, 'ok')
     } catch (e) {
       push(e instanceof Error ? e.message : 'Failed to reset password', 'err')
     } finally {
