@@ -13,8 +13,6 @@ import {
   FilePlus2,
   Maximize,
   Palette,
-  Download,
-  Loader2,
 } from 'lucide-react'
 import { cn } from '../../lib/cn'
 import type { GridKind, Tool } from './model'
@@ -84,10 +82,6 @@ interface Props {
   /** Page colour/grid of the current blank tab, or null for documents. */
   page: PageLook | null
   onPage: (patch: Partial<PageLook>) => void
-  /** Export popover actions (teacher only toolbar). */
-  onExportPdf: (scope: 'tab' | 'all') => void
-  onExportBackup: () => void
-  exporting: boolean
 }
 
 const TOOLS: { id: Tool; label: string; key: string; Icon: typeof Hand }[] = [
@@ -102,22 +96,20 @@ export default function BoardToolbar(p: Props) {
   const [palette, setPalette] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
   const [pageOpen, setPageOpen] = useState(false)
-  const [exportOpen, setExportOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    if (!palette && !confirmClear && !pageOpen && !exportOpen) return
+    if (!palette && !confirmClear && !pageOpen) return
     const close = (e: PointerEvent) => {
       if (!rootRef.current?.contains(e.target as Node)) {
         setPalette(false)
         setConfirmClear(false)
         setPageOpen(false)
-        setExportOpen(false)
       }
     }
     window.addEventListener('pointerdown', close)
     return () => window.removeEventListener('pointerdown', close)
-  }, [palette, confirmClear, pageOpen, exportOpen])
+  }, [palette, confirmClear, pageOpen])
 
 
   useEffect(() => {
@@ -131,7 +123,6 @@ export default function BoardToolbar(p: Props) {
   const pick = (t: Tool) => {
     setPageOpen(false)
     setConfirmClear(false)
-    setExportOpen(false)
     if (t === p.tool && (t === 'pen' || t === 'hl' || t === 'eraser')) setPalette((v) => !v)
     else {
       p.setTool(t)
@@ -304,52 +295,6 @@ export default function BoardToolbar(p: Props) {
           </div>
         )}
 
-        {exportOpen && (
-          <div
-            role="dialog"
-            aria-label="Export board"
-            className="border-border bg-surface/95 absolute right-0 bottom-[calc(100%+10px)] w-[240px] rounded-2xl border p-3 shadow-2xl backdrop-blur"
-          >
-            <p className="font-ui text-[12.5px] font-semibold">Export this board</p>
-            <p className="font-ui text-muted mt-0.5 text-[11.5px]">Downloads to this device; students are not affected.</p>
-            <div className="mt-2.5 flex flex-col gap-1.5">
-              <button
-                type="button"
-                disabled={p.exporting}
-                onClick={() => {
-                  setExportOpen(false)
-                  p.onExportPdf('tab')
-                }}
-                className="font-ui hover:bg-surface-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-semibold disabled:opacity-50"
-              >
-                Annotated PDF — this tab
-              </button>
-              <button
-                type="button"
-                disabled={p.exporting}
-                onClick={() => {
-                  setExportOpen(false)
-                  p.onExportPdf('all')
-                }}
-                className="font-ui hover:bg-surface-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-semibold disabled:opacity-50"
-              >
-                Annotated PDF — all tabs
-              </button>
-              <button
-                type="button"
-                disabled={p.exporting}
-                onClick={() => {
-                  setExportOpen(false)
-                  p.onExportBackup()
-                }}
-                className="font-ui hover:bg-surface-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-semibold disabled:opacity-50"
-              >
-                Backup (.zip) — pages + writing data
-              </button>
-            </div>
-          </div>
-        )}
-
         {confirmClear && (
           <div className="border-border bg-surface/95 absolute bottom-[calc(100%+10px)] right-0 w-[230px] rounded-2xl border p-3 shadow-2xl backdrop-blur">
             <p className="font-ui text-[12.5px] font-semibold">Clear all writing on this tab?</p>
@@ -432,7 +377,6 @@ export default function BoardToolbar(p: Props) {
               onClick={() => {
                 setPalette(false)
                 setConfirmClear(false)
-                setExportOpen(false)
                 setPageOpen((v) => !v)
               }}
             >
@@ -440,22 +384,10 @@ export default function BoardToolbar(p: Props) {
             </IconBtn>
           )}
           <IconBtn
-            label="Export board"
-            onClick={() => {
-              setPalette(false)
-              setPageOpen(false)
-              setConfirmClear(false)
-              setExportOpen((v) => !v)
-            }}
-          >
-            {p.exporting ? <Loader2 size={17} className="animate-spin" /> : <Download size={17} />}
-          </IconBtn>
-          <IconBtn
             label="Clear this tab"
             onClick={() => {
               setPalette(false)
               setPageOpen(false)
-              setExportOpen(false)
               setConfirmClear((v) => !v)
             }}
           >

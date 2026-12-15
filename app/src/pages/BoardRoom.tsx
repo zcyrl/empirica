@@ -20,7 +20,10 @@ import {
   Minimize2,
   PenLine,
   Power,
-  Share2,
+  Download,
+  FileText,
+  Layers,
+  Archive,
   Users,
   Video,
   VideoOff,
@@ -28,7 +31,6 @@ import {
   WifiOff,
 } from 'lucide-react'
 import { api } from '../lib/api'
-import { shareSessionLink } from '../lib/share'
 import { cn } from '../lib/cn'
 import { useToastStore } from '../store/toastStore'
 import { useThemeStore } from '../store/themeStore'
@@ -195,6 +197,8 @@ function LiveBoard({
   const [zoom, setZoom] = useState(100)
   const [importing, setImporting] = useState<{ title: string; done: number; total: number } | null>(null)
   const [exporting, setExporting] = useState(false)
+  const [exportMenuOpen, setExportMenuOpen] = useState(false)
+  const exportMenuRef = useRef<HTMLDivElement>(null)
   const [closing, setClosing] = useState<Tab | null>(null)
   const [confirmEnd, setConfirmEnd] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -418,6 +422,16 @@ function LiveBoard({
       setExporting(false)
     }
   }
+
+  // Floating export menu: close on any outside press.
+  useEffect(() => {
+    if (!exportMenuOpen) return
+    const close = (e: PointerEvent) => {
+      if (!exportMenuRef.current?.contains(e.target as Node)) setExportMenuOpen(false)
+    }
+    window.addEventListener('pointerdown', close)
+    return () => window.removeEventListener('pointerdown', close)
+  }, [exportMenuOpen])
 
   /* ---- teacher viewport broadcast (throttled) ---- */
   const lastView = useRef<{ tab: string; r: number[] } | null>(null)
@@ -666,14 +680,6 @@ function LiveBoard({
     }
   }
 
-  const shareBoard = () => {
-    void shareSessionLink({
-      path: links?.shareUrl ?? `/share/board/${meta.id}`,
-      title: `${meta.title} — Live Board · Empirica`,
-      text: `Join ${meta.teacherName}'s live interactive board session on Empirica:`,
-    })
-  }
-
   const endSession = async () => {
     try {
       await api(`/api/teacher/sessions/${meta.id}/end`, { method: 'POST' })
@@ -831,15 +837,70 @@ function LiveBoard({
           )}
           {teacher && (
             <>
-              <button
-                type="button"
-                onClick={shareBoard}
-                className="font-ui hover:bg-surface-2 flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12px] font-semibold"
-                title="Share board link (with WhatsApp preview banner)"
-              >
-                <Share2 size={14} />
-                <span className="hidden sm:inline">Share</span>
-              </button>
+              <div ref={exportMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setExportMenuOpen((v) => !v)}
+                  disabled={exporting}
+                  aria-haspopup="menu"
+                  aria-expanded={exportMenuOpen}
+                  className="font-ui hover:bg-surface-2 flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12px] font-semibold disabled:opacity-60"
+                  title="Export this board (PDF or backup file)"
+                >
+                  {exporting ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+                  <span className="hidden sm:inline">{exporting ? 'Exporting…' : 'Export'}</span>
+                </button>
+                {exportMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Export format"
+                    className="animate-context-menu border-border bg-surface/95 absolute top-full right-0 z-30 mt-2 w-[256px] rounded-2xl border p-1.5 shadow-2xl backdrop-blur"
+                    style={{ transformOrigin: 'top right' }}
+                  >
+                    <p className="font-ui text-muted px-2.5 pt-1.5 pb-1 text-[11px] font-semibold tracking-wide uppercase">
+                      Export as
+                    </p>
+                    {[
+                      {
+                        Icon: FileText,
+                        label: 'PDF — this tab',
+                        desc: 'Current tab, with your writing',
+                        act: () => void exportPdf('tab'),
+                      },
+                      {
+                        Icon: Layers,
+                        label: 'PDF — all tabs',
+                        desc: 'Every tab, in order',
+                        act: () => void exportPdf('all'),
+                      },
+                      {
+                        Icon: Archive,
+                        label: 'Backup (.zip)',
+                        desc: 'Page images + writing data',
+                        act: () => void exportBackup(),
+                      },
+                    ].map(({ Icon, label, desc, act }) => (
+                      <button
+                        key={label}
+                        type="button"
+                        role="menuitem"
+                        disabled={exporting}
+                        onClick={() => {
+                          setExportMenuOpen(false)
+                          act()
+                        }}
+                        className="font-ui hover:bg-surface-2 flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors disabled:opacity-50"
+                      >
+                        <Icon size={16} className="text-accent mt-0.5 shrink-0" />
+                        <span>
+                          <span className="block text-[12.5px] font-semibold">{label}</span>
+                          <span className="text-muted block text-[11.5px]">{desc}</span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={copyInvite}
@@ -1140,9 +1201,6 @@ function LiveBoard({
               onAddPage={currentTab && (currentTab.kind === 'whiteboard' || currentTab.kind === 'graph') ? addPage : null}
               page={look}
               onPage={changePage}
-              onExportPdf={exportPdf}
-              onExportBackup={exportBackup}
-              exporting={exporting}
             />
             <RadialMenu onPick={onLaunch} busy={!!importing} />
             <StudentsPanel
