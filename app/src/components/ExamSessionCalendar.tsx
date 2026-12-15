@@ -122,7 +122,7 @@ export default function ExamSessionCalendar({
         aria-expanded={open}
         aria-describedby={message ? messageId : undefined}
         className={cn(
-          'font-ui group border-border bg-bg text-text hover:border-accent flex w-full items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-[13px] transition-all duration-200 outline-none cursor-pointer',
+          'font-ui group border-border bg-bg text-text hover:border-accent flex h-14 w-full items-center gap-2.5 rounded-lg border px-3 py-2 text-left text-[13px] transition-all duration-200 outline-none cursor-pointer',
           open && 'border-accent ring-accent/20 ring-2',
           issue && !savedPast && 'border-red-500/70 ring-red-500/15 ring-2',
           issue && savedPast && 'border-amber-500/60',

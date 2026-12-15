@@ -796,7 +796,7 @@ export default function CourseStudioModal({ mode, editCourse, onClose, onSaved }
                       setSplitMode('equal')
                       setCustomAmounts(['', '', ''])
                     }}
-                    className={input}
+                    className={`${input} h-14`}
                   />
                 </label>
               </div>
