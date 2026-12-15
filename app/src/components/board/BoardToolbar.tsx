@@ -13,6 +13,10 @@ import {
   FilePlus2,
   Maximize,
   Palette,
+  Mic,
+  MicOff,
+  Video,
+  VideoOff,
 } from 'lucide-react'
 import { cn } from '../../lib/cn'
 import type { GridKind, Tool } from './model'
@@ -82,6 +86,14 @@ interface Props {
   /** Page colour/grid of the current blank tab, or null for documents. */
   page: PageLook | null
   onPage: (patch: Partial<PageLook>) => void
+  /** Teacher mic/camera as toolbar icons (rendered only when handlers are given). */
+  micOn?: boolean
+  micBusy?: boolean
+  onToggleMic?: () => void
+  cameraOn?: boolean
+  cameraBusy?: boolean
+  cameraLocked?: boolean
+  onToggleCamera?: () => void
 }
 
 const TOOLS: { id: Tool; label: string; key: string; Icon: typeof Hand }[] = [
@@ -383,6 +395,38 @@ export default function BoardToolbar(p: Props) {
               <Palette size={18} />
             </IconBtn>
           )}
+          {(p.onToggleMic || p.onToggleCamera) && <span className="bg-border mx-1 h-6 w-px shrink-0" />}
+          {p.onToggleMic && (
+            <IconBtn
+              label={p.micBusy ? 'Connecting…' : p.micOn ? 'Mute your microphone' : 'Talk to your students'}
+              onClick={p.onToggleMic}
+              disabled={p.micBusy}
+              active={!!p.micOn}
+              testId="teacher-mic"
+            >
+              {p.micOn ? <Mic size={18} /> : <MicOff size={18} />}
+            </IconBtn>
+          )}
+          {p.onToggleCamera && (
+            <IconBtn
+              label={
+                p.cameraLocked
+                  ? 'Board camera requires 3 Months or 1 Year plan'
+                  : p.cameraBusy
+                    ? 'Connecting…'
+                    : p.cameraOn
+                      ? 'Turn off your camera'
+                      : 'Show yourself to your students'
+              }
+              onClick={p.onToggleCamera}
+              disabled={p.cameraBusy || p.cameraLocked}
+              active={!!p.cameraOn}
+              testId="teacher-camera"
+            >
+              {p.cameraOn ? <Video size={18} /> : <VideoOff size={18} />}
+            </IconBtn>
+          )}
+          {(p.onToggleMic || p.onToggleCamera) && <span className="bg-border mx-1 h-6 w-px shrink-0" />}
           <IconBtn
             label="Clear this tab"
             onClick={() => {
@@ -403,11 +447,15 @@ function IconBtn({
   label,
   onClick,
   disabled,
+  active,
+  testId,
   children,
 }: {
   label: string
   onClick: () => void
   disabled?: boolean
+  active?: boolean
+  testId?: string
   children: React.ReactNode
 }) {
   return (
@@ -415,9 +463,14 @@ function IconBtn({
       type="button"
       title={label}
       aria-label={label}
+      aria-pressed={active || undefined}
+      data-testid={testId}
       onClick={onClick}
       disabled={disabled}
-      className="text-text hover:bg-surface-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors disabled:opacity-35 disabled:hover:bg-transparent"
+      className={cn(
+        'flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors disabled:opacity-35 disabled:hover:bg-transparent',
+        active ? 'bg-emerald-600 text-white hover:bg-emerald-500' : 'text-text hover:bg-surface-2',
+      )}
     >
       {children}
     </button>

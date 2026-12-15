@@ -24,6 +24,7 @@ import {
   FileText,
   Layers,
   Archive,
+  Share2,
   Users,
   Video,
   VideoOff,
@@ -31,6 +32,7 @@ import {
   WifiOff,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import { shareSessionLink } from '../lib/share'
 import { cn } from '../lib/cn'
 import { useToastStore } from '../store/toastStore'
 import { useThemeStore } from '../store/themeStore'
@@ -153,6 +155,54 @@ export default function BoardRoom() {
       />
     )
   return <LiveBoard meta={meta} onEnded={() => setMeta({ ...meta, status: 'ended' })} push={push} />
+}
+
+/**
+ * Header action that sits icon-only and expands to reveal its label on
+ * hover/focus (max-width transition), keeping the header compact.
+ */
+function HeaderActionBtn({
+  label,
+  title,
+  onClick,
+  disabled,
+  hasPopup,
+  expanded,
+  hideOnMobile,
+  className,
+  children,
+}: {
+  label: string
+  title: string
+  onClick: () => void
+  disabled?: boolean
+  hasPopup?: boolean
+  expanded?: boolean
+  hideOnMobile?: boolean
+  className?: string
+  children: React.ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={title}
+      aria-label={label}
+      aria-haspopup={hasPopup ? 'menu' : undefined}
+      aria-expanded={hasPopup ? expanded : undefined}
+      className={cn(
+        'group font-ui hover:bg-surface-2 flex h-8 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-semibold transition-colors disabled:opacity-60',
+        hideOnMobile && 'max-sm:hidden',
+        className,
+      )}
+    >
+      <span className="flex shrink-0 items-center">{children}</span>
+      <span className="max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-all duration-200 group-focus-within:ml-1.5 group-focus-within:max-w-24 group-focus-within:opacity-100 group-hover:ml-1.5 group-hover:max-w-24 group-hover:opacity-100">
+        {label}
+      </span>
+    </button>
+  )
 }
 
 /* ─────────────────────────────── live board ─────────────────────────────── */
@@ -695,6 +745,14 @@ function LiveBoard({
     }
   }
 
+  const shareBoard = () => {
+    void shareSessionLink({
+      path: links?.shareUrl ?? `/share/board/${meta.id}`,
+      title: `${meta.title} — Live Board · Empirica`,
+      text: `Join ${meta.teacherName}'s live interactive board session on Empirica:`,
+    })
+  }
+
   const endSession = async () => {
     try {
       await api(`/api/teacher/sessions/${meta.id}/end`, { method: 'POST' })
@@ -761,56 +819,6 @@ function LiveBoard({
             <span className={cn('h-2 w-2 rounded-full', latencyTone)} />
             {link.rtt !== null ? `${link.rtt} ms` : '—'}
           </span>
-          {teacher && voice && (
-            <>
-              <button
-                type="button"
-                onClick={() => void voice.setTeacherMic(!voice.micOn)}
-                disabled={voice.busy}
-                aria-pressed={voice.micOn}
-                data-testid="teacher-mic"
-                title={voice.micOn ? 'Mute your microphone' : 'Talk to your students'}
-                className={cn(
-                  'font-ui flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-semibold transition-colors disabled:opacity-60',
-                  voice.micOn ? 'bg-emerald-600 text-white' : 'border-border hover:bg-surface-2 border',
-                )}
-              >
-                {voice.micOn ? <Mic size={14} /> : <MicOff size={14} />}
-                <span className="hidden sm:inline">
-                  {voice.micBusy ? 'Connecting…' : voice.micOn ? 'Mic on' : 'Mic off'}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void voice.setTeacherCamera(!voice.cameraOn)}
-                disabled={voice.busy || meta.allowCamera === false}
-                aria-pressed={voice.cameraOn}
-                data-testid="teacher-camera"
-                title={
-                  meta.allowCamera === false
-                    ? 'Board camera requires 3 Months or 1 Year plan'
-                    : voice.cameraOn
-                      ? 'Turn off your camera'
-                      : 'Show yourself to your students'
-                }
-                className={cn(
-                  'font-ui flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-semibold transition-colors disabled:opacity-60',
-                  voice.cameraOn ? 'bg-emerald-600 text-white' : 'border-border hover:bg-surface-2 border',
-                )}
-              >
-                {voice.cameraOn ? <Video size={14} /> : <VideoOff size={14} />}
-                <span className="hidden sm:inline">
-                  {meta.allowCamera === false
-                    ? 'Cam locked'
-                    : voice.cameraBusy
-                      ? 'Connecting…'
-                      : voice.cameraOn
-                        ? 'Camera on'
-                        : 'Camera'}
-                </span>
-              </button>
-            </>
-          )}
           {teacher && (
             <RecordButton
               title={meta.title}
@@ -853,18 +861,16 @@ function LiveBoard({
           {teacher && (
             <>
               <div ref={exportMenuRef} className="relative">
-                <button
-                  type="button"
+                <HeaderActionBtn
+                  label={exporting ? 'Exporting…' : 'Export'}
+                  title="Export this board (PDF or backup file)"
                   onClick={() => setExportMenuOpen((v) => !v)}
                   disabled={exporting}
-                  aria-haspopup="menu"
-                  aria-expanded={exportMenuOpen}
-                  className="font-ui hover:bg-surface-2 flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12px] font-semibold disabled:opacity-60"
-                  title="Export this board (PDF or backup file)"
+                  hasPopup
+                  expanded={exportMenuOpen}
                 >
                   {exporting ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
-                  <span className="hidden sm:inline">{exporting ? 'Exporting…' : 'Export'}</span>
-                </button>
+                </HeaderActionBtn>
                 {exportMenuOpen && (
                   <div
                     role="menu"
@@ -916,15 +922,21 @@ function LiveBoard({
                   </div>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={copyInvite}
-                className="font-ui hover:bg-surface-2 hidden h-8 items-center gap-1.5 rounded-lg px-2 text-[12px] font-semibold sm:flex"
+              <HeaderActionBtn
+                label="Share"
+                title="Share board link (with WhatsApp preview banner)"
+                onClick={shareBoard}
+              >
+                <Share2 size={14} />
+              </HeaderActionBtn>
+              <HeaderActionBtn
+                label={copied ? 'Copied' : 'Invite'}
                 title="Copy the student link"
+                onClick={copyInvite}
+                hideOnMobile
               >
                 {copied ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
-                {copied ? 'Copied' : 'Invite'}
-              </button>
+              </HeaderActionBtn>
             </>
           )}
           <button
@@ -1235,6 +1247,13 @@ function LiveBoard({
               onAddPage={currentTab && (currentTab.kind === 'whiteboard' || currentTab.kind === 'graph') ? addPage : null}
               page={look}
               onPage={changePage}
+              micOn={voice?.micOn ?? false}
+              micBusy={voice?.busy ?? false}
+              onToggleMic={voice ? () => void voice.setTeacherMic(!voice.micOn) : undefined}
+              cameraOn={voice?.cameraOn ?? false}
+              cameraBusy={voice?.cameraBusy ?? false}
+              cameraLocked={meta.allowCamera === false}
+              onToggleCamera={voice ? () => void voice.setTeacherCamera(!voice.cameraOn) : undefined}
             />
             <RadialMenu onPick={onLaunch} busy={!!importing} />
             <StudentsPanel
