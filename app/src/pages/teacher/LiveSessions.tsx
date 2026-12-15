@@ -61,7 +61,9 @@ const fmtRange = (a: number, b: number) => {
   const da = new Date(a)
   const db = new Date(b)
   const day = (d: Date) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-  const time = (d: Date) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  // Non-breaking space before AM/PM so the meridiem never wraps onto its own line.
+  const time = (d: Date) =>
+    d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }).replace(/\s(AM|PM)$/i, '\u00A0$1')
   const sameDay =
     da.getFullYear() === db.getFullYear() && da.getMonth() === db.getMonth() && da.getDate() === db.getDate()
   return sameDay ? `${day(da)}, ${time(da)} → ${time(db)}` : `${day(da)}, ${time(da)} → ${day(db)}, ${time(db)}`
