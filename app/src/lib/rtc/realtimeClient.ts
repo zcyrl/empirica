@@ -36,8 +36,12 @@ export interface MediaCall {
   <T = Record<string, unknown>>(op: string, body: Record<string, unknown>, opts?: { keepalive?: boolean }): Promise<T>
 }
 
-/** POST helper bound to one media base URL (board or live). */
-export function mediaCall(baseUrl: string): MediaCall {
+/**
+ * POST helper bound to one media base URL (board or live). `baseBody` is
+ * merged under every request body (live students send `roomName` so Pages
+ * validates enrollment/approval for the exact room they opened).
+ */
+export function mediaCall(baseUrl: string, baseBody?: Record<string, unknown>): MediaCall {
   return async (op, body, opts = {}) => {
     let res: Response
     try {
@@ -45,7 +49,7 @@ export function mediaCall(baseUrl: string): MediaCall {
         method: 'POST',
         credentials: 'include',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify(baseBody ? { ...baseBody, ...body } : body),
         // Lets "turn off" reach the server even while the page is closing.
         keepalive: opts.keepalive,
       })

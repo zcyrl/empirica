@@ -33,6 +33,8 @@ export interface LiveSocket {
   send(data: string): void
   close(code?: number, reason?: string): void
   readonly readyState: number
+  /** Present on real DO sockets: restores the attachment after hibernation. */
+  deserializeAttachment?(): unknown
 }
 
 export interface SocketAtt {
@@ -180,14 +182,14 @@ export class LiveRoomCore {
 
   online(uid: string) {
     return this.hooks.allSockets().some((ws) => {
-      const a = this.atts.get(ws)
+      const a = this.att(ws)
       return !!a && a.uid === uid && a.role === 'viewer' && ws.readyState === OPEN
     })
   }
 
   teacherOnline() {
     return this.hooks.allSockets().some((ws) => {
-      const a = this.atts.get(ws)
+      const a = this.att(ws)
       return !!a && a.role === 'teacher' && ws.readyState === OPEN
     })
   }
@@ -241,12 +243,38 @@ export class LiveRoomCore {
 
   /* ───────────── socket lifecycle ───────────── */
 
+  /**
+   * Role/uid for a socket. After the DO hibernates the in-memory WeakMap is
+   * gone, so fall back to the attachment serialized on the WebSocket (the
+   * same pattern as BoardRoom). Without this every wake-up would treat live
+   * sockets as anonymous: presence false, no pushes, media pulls empty.
+   */
   private att(ws: LiveSocket): SocketAtt | null {
-    return this.atts.get(ws) ?? null
+    let a = this.atts.get(ws)
+    if (a) return a
+    try {
+      const raw = ws.deserializeAttachment?.()
+      if (raw && typeof raw === 'object') {
+        const o = raw as Record<string, unknown>
+        if ((o.role === 'teacher' || o.role === 'viewer') && typeof o.uid === 'string' && o.uid) {
+          a = {
+            role: o.role,
+            uid: o.uid,
+            name: typeof o.name === 'string' ? o.name : '',
+            alias: typeof o.alias === 'string' ? o.alias : '',
+          }
+          this.atts.set(ws, a)
+          return a
+        }
+      }
+    } catch {
+      /* keep anonymous */
+    }
+    return null
   }
 
   socketsOf(uid: string): LiveSocket[] {
-    return this.hooks.allSockets().filter((ws) => this.atts.get(ws)?.uid === uid && ws.readyState === OPEN)
+    return this.hooks.allSockets().filter((ws) => this.att(ws)?.uid === uid && ws.readyState === OPEN)
   }
 
   private send(ws: LiveSocket, msg: unknown) {
@@ -316,6 +344,9 @@ export class LiveRoomCore {
     this.send(ws, { t: 'mic', allowed: this.isSpeaker(att.uid) })
     if (this.recordingOn()) this.send(ws, { t: 'recording', on: true })
     if (p.hand > 0) this.toTeacher({ t: 'hand', uid: att.uid, up: true })
+    // A reconnecting speaker may still have an open media push; let the
+    // teacher's receiver re-sync pulls now instead of waiting for the poll.
+    this.toTeacher({ t: 'media' })
     this.pushAttendees()
     this.hooks.log('live.join', { user: att.uid.slice(0, 8) })
   }

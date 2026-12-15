@@ -403,12 +403,21 @@ export default function RealtimeTeacherRoom({
       }
     }
     const videoTrack = stream.getVideoTracks()[0]
-    if (!videoTrack) throw new Error('no-video-track')
-    const link = await publish('screen', videoTrack, {
-      maxBitrate: capBitrate,
-      maxFramerate: 15,
-      scaleResolutionDownBy: scaleFor(videoTrack, capHeight),
-    })
+    if (!videoTrack) {
+      for (const t of stream.getTracks()) t.stop()
+      throw new Error('no-video-track')
+    }
+    let link: SendLink
+    try {
+      link = await publish('screen', videoTrack, {
+        maxBitrate: capBitrate,
+        maxFramerate: 15,
+        scaleResolutionDownBy: scaleFor(videoTrack, capHeight),
+      })
+    } catch (e) {
+      for (const t of stream.getTracks()) t.stop()
+      throw e
+    }
     link.track.onended = () => {
       if (sendLinks.current.get('screen') === link) stopScreen()
     }
@@ -418,6 +427,7 @@ export default function RealtimeTeacherRoom({
         await publish('screenaudio', audioTrack, { maxBitrate: 128_000 })
       } catch {
         /* screen video alone is still useful */
+        audioTrack.stop()
       }
     }
     setScreenOn(true)

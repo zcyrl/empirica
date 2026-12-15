@@ -61,7 +61,7 @@ export default function RealtimeStudentRoom({
   void recvTick
 
   const callRef = useRef<MediaCall | null>(null)
-  if (!callRef.current) callRef.current = mediaCall('/api/live/media')
+  if (!callRef.current) callRef.current = mediaCall('/api/live/media', { roomName })
   const call = callRef.current
   const receiverRef = useRef<RealtimeReceiver | null>(null)
   if (!receiverRef.current)

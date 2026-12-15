@@ -57,6 +57,10 @@ class FakeSocket implements LiveSocket {
   readyState = 1
   sent: Record<string, unknown>[] = []
   closed: [number, string] | null = null
+  attachment: unknown = null
+  deserializeAttachment() {
+    return this.attachment
+  }
   send(data: string) {
     this.sent.push(JSON.parse(data) as Record<string, unknown>)
   }
@@ -93,11 +97,12 @@ function setup(withMedia = true) {
   })
   const connect = (role: 'teacher' | 'viewer', uid: string, name = '', alias = '') => {
     const ws = new FakeSocket()
+    ws.attachment = { role, uid, name, alias }
     sockets.push(ws)
     core.handleConnect(ws, { role, uid, name, alias })
     return ws
   }
-  return { core, sockets, sfu, logs, connect }
+  return { core, sql, sockets, sfu, logs, connect }
 }
 
 const teacher = (uid = 't_teacherhash') => ({ uid, role: 'teacher' as const, allowCamera: true })
@@ -283,4 +288,29 @@ test('attendees list carries mic state for the speaker only', async () => {
   assert.equal(b.micAllowed, false)
   assert.equal(b.micEnabled, false)
   assert.equal(b.cameraEnabled, false)
+})
+
+
+test('waking after hibernation restores socket roles from attachments', () => {
+  const t = setup(false)
+  const tws = t.connect('teacher', 't_teacherhash')
+  t.core.admit('s_a', 'Student A', 'EMP-STU-1')
+  const aws = t.connect('viewer', 's_a', 'Student A', 'EMP-STU-1')
+  tws.clear()
+  aws.clear()
+
+  // Simulate a DO wake-up: same SQLite + WebSockets, brand-new in-memory core.
+  const woke = new LiveRoomCore(t.sql, {}, { allSockets: () => t.sockets, log: () => {} })
+  assert.equal(woke.info().teacher, true)
+  assert.equal(woke.attendees()[0]?.status, 'live')
+
+  woke.setRecording(true)
+  assert.deepEqual(tws.find('recording'), [{ t: 'recording', on: true }])
+  assert.deepEqual(aws.find('recording'), [{ t: 'recording', on: true }])
+
+  tws.clear()
+  aws.clear()
+  tws.readyState = 3 // the DO removes/closes the socket before webSocketClose runs
+  woke.handleDisconnect(tws)
+  assert.deepEqual(aws.find('teacher').at(-1), { t: 'teacher', present: false })
 })
