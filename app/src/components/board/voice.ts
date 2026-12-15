@@ -203,6 +203,17 @@ export class BoardVoice implements BoardMediaClient {
     return out
   }
 
+  /** Remote audio tracks behind the hidden <audio> elements (student voices for the teacher). */
+  remoteAudioTracks(): MediaStreamTrack[] {
+    const out: MediaStreamTrack[] = []
+    for (const el of this.audioEls) {
+      const src = el.srcObject
+      if (!(src instanceof MediaStream)) continue
+      for (const t of src.getAudioTracks()) if (t.readyState === 'live') out.push(t)
+    }
+    return out
+  }
+
   /** Call from a click: resumes audio that the browser blocked. */
   async unlock() {
     const rooms = [this.main, this.speaker, ...this.listeners.values()].filter(Boolean) as Room[]

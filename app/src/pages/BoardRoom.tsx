@@ -823,8 +823,16 @@ function LiveBoard({
             <RecordButton
               title={meta.title}
               micTracks={() => voice?.micTracks?.() ?? []}
+              boardSource={{
+                stream: () => canvasRef.current?.recordStream(15) ?? null,
+                stop: () => canvasRef.current?.stopRecordStream(),
+                extraAudio: () => voice?.remoteAudioTracks?.() ?? [],
+              }}
               onRecordingChange={(on) => {
                 recordingRef.current = on
+                // No recording without the students' indicator: if the board
+                // link isn't open the message cannot be sent, so stop at once.
+                if (socket.status !== 'open') return on ? false : undefined
                 socket.send({ t: 'rec', on })
               }}
             />

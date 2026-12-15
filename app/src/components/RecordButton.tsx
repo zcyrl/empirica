@@ -6,7 +6,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { Circle, Square, Download } from 'lucide-react'
 import { cn } from '../lib/cn'
-import { SessionRecorder, leftoverRecordings, recordingSupported, recoverLeftovers } from '../lib/recorder'
+import {
+  SessionRecorder,
+  boardRecordingSupported,
+  leftoverRecordings,
+  recordingSupported,
+  recoverLeftovers,
+} from '../lib/recorder'
 import { useToastStore } from '../store/toastStore'
 
 const fmt = (ms: number) => {
@@ -17,14 +23,30 @@ const fmt = (ms: number) => {
   return `${h ? `${h}:` : ''}${String(m).padStart(h ? 2 : 1, '0')}:${String(sec).padStart(2, '0')}`
 }
 
+export interface BoardRecordingSource {
+  /** A MediaStream of the board canvas (created on the click). */
+  stream: () => MediaStream | null
+  /** Stop board capturing (clears the composite canvas / its tracks). */
+  stop: () => void
+  /** Remote voices to mix in (students' audio tracks). */
+  extraAudio?: () => MediaStreamTrack[]
+}
+
 export default function RecordButton({
   title,
   micTracks,
+  boardSource,
   onRecordingChange,
   dark = false,
 }: {
   title: string
   micTracks?: () => MediaStreamTrack[]
+  /**
+   * Canvas board recording for devices without screen capture (iPad): the
+   * button shows "Record board" and records the board + mic + student voices.
+   * Desktop browsers with getDisplayMedia keep the screen-capture path.
+   */
+  boardSource?: BoardRecordingSource
   /**
    * Students must be told: send the indicator from here. Return false (or a
    * promise of false) when starting if they could not be told; recording then
@@ -41,24 +63,45 @@ export default function RecordButton({
   changeRef.current = onRecordingChange
   const micRef = useRef(micTracks)
   micRef.current = micTracks
+  const boardRef = useRef(boardSource)
+  boardRef.current = boardSource
+  const indicatorFailedRef = useRef(false)
+
+  const canScreen = recordingSupported()
+  const canBoard = !!boardSource && boardRecordingSupported()
+  const boardMode = !canScreen && canBoard
+
   const recRef = useRef<SessionRecorder | null>(null)
   if (!recRef.current)
     recRef.current = new SessionRecorder({
       title,
       micTracks: () => micRef.current?.() ?? [],
+      // Only on devices without screen capture: desktop recording stays on getDisplayMedia.
+      ...(canScreen
+        ? {}
+        : {
+            videoSource: () => boardRef.current?.stream() ?? null,
+            extraAudio: () => boardRef.current?.extraAudio?.() ?? [],
+          }),
       onChange: (rec) => {
         setOn(rec)
+        if (!rec) boardRef.current?.stop()
         void Promise.resolve(changeRef.current(rec))
           .catch(() => false)
           .then((told) => {
             if (rec && told === false) {
+              indicatorFailedRef.current = true
               push('Recording stopped: students could not be told it was being recorded. Try again.', 'err')
               void recRef.current?.stop()
             }
           })
-        if (!rec) push('Recording saved to this device (Downloads).')
+        if (!rec) {
+          if (indicatorFailedRef.current) indicatorFailedRef.current = false
+          else push('Recording saved to this device (Downloads).')
+        }
       },
       onError: (m) => push(m, 'err'),
+      onPartSaved: (part) => push(`Part ${part} saved`),
     })
 
   useEffect(() => {
@@ -79,8 +122,18 @@ export default function RecordButton({
     return () => clearInterval(t)
   }, [on])
 
-  if (!recordingSupported()) return null
+  if (!canScreen && !canBoard) return null
   const rec = recRef.current
+
+  const toggle = () => {
+    if (on) {
+      void rec.stop()
+    } else {
+      void rec.start().then((ok) => {
+        if (!ok) boardRef.current?.stop()
+      })
+    }
+  }
 
   const base = 'font-ui flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-semibold transition-colors cursor-pointer'
   return (
@@ -99,16 +152,30 @@ export default function RecordButton({
         type="button"
         data-testid="record"
         aria-pressed={on}
-        onClick={() => void (on ? rec.stop() : rec.start())}
-        title={on ? 'Stop and save the recording to this device' : 'Record this session to this device. Students see that it is being recorded.'}
+        onClick={toggle}
+        title={
+          on
+            ? 'Stop and save the recording to this device'
+            : boardMode
+              ? 'Record the board and voices to this iPad. Students see that it is being recorded.'
+              : 'Record this session to this device. Students see that it is being recorded.'
+        }
         className={cn(
           base,
           on ? 'bg-red-600 text-white hover:bg-red-500' : dark ? 'border border-white/10 text-white/75 hover:bg-white/5' : 'border-border hover:bg-surface-2 border',
         )}
       >
         {on ? <Square size={12} fill="currentColor" /> : <Circle size={12} className="text-red-500" fill="currentColor" />}
-        <span className="hidden sm:inline">{on ? `Stop · ${fmt(now - rec.startedAt)}` : 'Record'}</span>
-        {on && <span className="sm:hidden">{fmt(now - rec.startedAt)}</span>}
+        {on ? (
+          <>
+            <span className="hidden sm:inline">Stop · {fmt(now - rec.startedAt)}</span>
+            <span className="sm:hidden">{fmt(now - rec.startedAt)}</span>
+          </>
+        ) : boardMode ? (
+          <span>Record board</span>
+        ) : (
+          <span className="hidden sm:inline">Record</span>
+        )}
       </button>
     </>
   )

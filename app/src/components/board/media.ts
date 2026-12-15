@@ -36,6 +36,8 @@ export interface BoardMediaClient {
   setAudienceSize?(n: number): void
   /** This device's live microphone track(s), for mixing into a local recording. */
   micTracks?(): MediaStreamTrack[]
+  /** Remote voice track(s) this client receives (teacher: unmuted students), for board recording. */
+  remoteAudioTracks?(): MediaStreamTrack[]
   stop(): void
 }
 

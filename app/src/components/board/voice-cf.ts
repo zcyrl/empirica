@@ -335,6 +335,15 @@ export class BoardRealtime implements BoardMediaClient {
     return t && t.readyState === 'live' ? [t] : []
   }
 
+  remoteAudioTracks(): MediaStreamTrack[] {
+    const pc = this.recv?.pc
+    if (!pc) return []
+    return pc
+      .getReceivers()
+      .map((r) => r.track)
+      .filter((t): t is MediaStreamTrack => !!t && t.kind === 'audio' && t.readyState === 'live')
+  }
+
   setAudienceSize(n: number) {
     this.audienceSize = Math.max(0, Math.floor(n) || 0)
   }

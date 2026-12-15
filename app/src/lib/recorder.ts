@@ -2,12 +2,17 @@
  * Teacher-side session recording, saved on the teacher's own device.
  * Nothing is uploaded, so recording adds no hosting cost.
  *
- *  - Video: the tab/window/screen the teacher picks (this tab is offered first).
+ *  - Video: on desktop, the tab/window/screen the teacher picks (this tab is
+ *    offered first). On a device without screen capture (iPad), the board
+ *    canvas itself is captured instead ("Record board").
  *  - Audio: whatever that tab plays (students who are allowed to speak) mixed
  *    with the teacher's own microphone (which a tab capture does not include).
+ *    On the board path the teacher's mic + remote student voices are mixed.
  *  - While recording, chunks are written to the browser's private disk storage
  *    (OPFS) every 2 s, so an hour of video does not sit in memory and a crash
  *    does not lose it: the next visit offers to save the leftover file.
+ *  - Board recording without a disk-backed file handle saves in 20-minute
+ *    parts to keep iPad memory low.
  *  - Stopping (button, the browser's "Stop sharing", or ending the session)
  *    saves the file to the device's Downloads folder.
  *
@@ -21,6 +26,13 @@ export const recordingSupported = () =>
   !!navigator.mediaDevices &&
   typeof navigator.mediaDevices.getDisplayMedia === 'function'
 
+/** Canvas board capture (for devices without getDisplayMedia, e.g. iPad). */
+export const boardRecordingSupported = () =>
+  typeof window !== 'undefined' &&
+  typeof MediaRecorder !== 'undefined' &&
+  typeof HTMLCanvasElement !== 'undefined' &&
+  typeof HTMLCanvasElement.prototype.captureStream === 'function'
+
 const MIME_CANDIDATES = [
   'video/mp4;codecs=avc1.42E01F,mp4a.40.2',
   'video/mp4;codecs=avc1,mp4a',
@@ -33,6 +45,10 @@ const MIME_CANDIDATES = [
 const pickMime = () => MIME_CANDIDATES.find((m) => MediaRecorder.isTypeSupported(m)) ?? ''
 const extFor = (mime: string) => (mime.startsWith('video/mp4') ? 'mp4' : 'webm')
 const DIR = 'empirica-recordings'
+const SCREEN_VIDEO_BITS_PER_SECOND = 2_500_000
+const BOARD_VIDEO_BITS_PER_SECOND = 1_000_000
+/** Board split-save part length (memory protection when OPFS writes are unavailable). */
+const BOARD_PART_MS = 20 * 60 * 1000
 
 async function recordingsDir(): Promise<FileSystemDirectoryHandle | null> {
   try {
@@ -103,10 +119,31 @@ export interface RecorderOptions {
   title: string
   /** The teacher's live microphone track(s), polled so a mic turned on later is included. */
   micTracks?: () => MediaStreamTrack[]
+  /**
+   * Board mode: a canvas MediaStream instead of screen capture (used when
+   * getDisplayMedia is unavailable, e.g. on iPad).
+   */
+  videoSource?: () => MediaStream | null
+  /** Extra audio tracks (remote student voices), polled like micTracks. */
+  extraAudio?: () => MediaStreamTrack[]
   /** Called when recording starts/stops for any reason (button, browser bar, error). */
   onChange?: (recording: boolean) => void
   /** Called with a message when something goes wrong. */
   onError?: (message: string) => void
+  /** Board split mode: a 20-minute part was saved to the device. */
+  onPartSaved?: (part: number) => void
+}
+
+function stopMediaRecorder(mr: MediaRecorder | null): Promise<void> {
+  if (!mr || mr.state === 'inactive') return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    mr.addEventListener('stop', () => resolve(), { once: true })
+    try {
+      mr.stop()
+    } catch {
+      resolve()
+    }
+  })
 }
 
 export class SessionRecorder {
@@ -114,50 +151,104 @@ export class SessionRecorder {
   startedAt = 0
   private opts: RecorderOptions
   private display: MediaStream | null = null
+  private recordStream: MediaStream | null = null
   private ctx: AudioContext | null = null
   private dest: MediaStreamAudioDestinationNode | null = null
   private connected = new Set<string>()
   private mr: MediaRecorder | null = null
   private poll: number | null = null
+  private baseName = ''
   private fileName = ''
+  private ext = 'webm'
+  private mime = ''
+  private boardMode = false
   private writable: FileSystemWritableFileStream | null = null
   private chunks: Blob[] = []
   private writeChain: Promise<unknown> = Promise.resolve()
   private stopping: Promise<void> | null = null
+  /** Board mode without OPFS writes: save in timed parts rather than growing RAM. */
+  private splitMode = false
+  private part = 0
+  private splitTimer: number | null = null
+  private splitting: Promise<void> | null = null
 
   constructor(opts: RecorderOptions) {
     this.opts = opts
   }
 
-  /** Must be called from a click (the browser asks what to share). */
+  private fileNameFor(part: number) {
+    return this.splitMode ? `${this.baseName}_part${part}.${this.ext}` : `${this.baseName}.${this.ext}`
+  }
+
+  private makeRecorder(): MediaRecorder {
+    return new MediaRecorder(this.recordStream!, {
+      ...(this.mime ? { mimeType: this.mime } : {}),
+      videoBitsPerSecond: this.boardMode ? BOARD_VIDEO_BITS_PER_SECOND : SCREEN_VIDEO_BITS_PER_SECOND,
+      audioBitsPerSecond: 128_000,
+    })
+  }
+
+  private attachRecorder(mr: MediaRecorder, bucket: Blob[]) {
+    mr.ondataavailable = (ev) => {
+      if (!ev.data || ev.data.size === 0) return
+      if (this.writable && !this.splitMode) {
+        const w = this.writable
+        this.writeChain = this.writeChain.then(() => w.write(ev.data)).catch(() => {
+          // Disk full / storage revoked: keep going in memory.
+          bucket.push(ev.data)
+        })
+      } else bucket.push(ev.data)
+    }
+    mr.onerror = () => {
+      this.opts.onError?.('Recording stopped because of an error. What was recorded so far is being saved.')
+      void this.stop()
+    }
+  }
+
+  /** Must be called from a click when using screen capture (the browser asks what to share). */
   async start(): Promise<boolean> {
     if (this.recording) return true
-    if (!recordingSupported()) {
-      this.opts.onError?.('Recording needs Chrome, Edge, Firefox or Safari on a computer. Tablets and phones cannot record the screen.')
+    const boardMode = typeof this.opts.videoSource === 'function'
+    if (!boardMode && !recordingSupported()) {
+      this.opts.onError?.('Recording is not supported in this browser.')
       return false
     }
     let display: MediaStream
-    try {
-      display = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 30, max: 30 }, width: { max: 1920 }, height: { max: 1080 } },
-        audio: true,
-        // Chromium hints: offer this tab first and include its sound.
-        preferCurrentTab: true,
-        selfBrowserSurface: 'include',
-        surfaceSwitching: 'exclude',
-        systemAudio: 'include',
-      } as DisplayMediaStreamOptions)
-    } catch (e) {
-      const name = (e as { name?: string })?.name
-      if (name !== 'NotAllowedError' && name !== 'AbortError')
-        this.opts.onError?.('Could not start recording. Allow screen sharing for this site and try again.')
-      return false
+    if (boardMode) {
+      const source = this.opts.videoSource!()
+      if (!source || !source.getVideoTracks().some((t) => t.readyState === 'live')) {
+        this.opts.onError?.('Could not capture the board. Try again.')
+        return false
+      }
+      display = source
+    } else {
+      try {
+        display = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 30, max: 30 }, width: { max: 1920 }, height: { max: 1080 } },
+          audio: true,
+          // Chromium hints: offer this tab first and include its sound.
+          preferCurrentTab: true,
+          selfBrowserSurface: 'include',
+          surfaceSwitching: 'exclude',
+          systemAudio: 'include',
+        } as DisplayMediaStreamOptions)
+      } catch (e) {
+        const name = (e as { name?: string })?.name
+        if (name !== 'NotAllowedError' && name !== 'AbortError')
+          this.opts.onError?.('Could not start recording. Allow screen sharing for this site and try again.')
+        return false
+      }
     }
 
     const mime = pickMime()
-    this.fileName = `Empirica_${safeName(this.opts.title)}_${stamp()}.${extFor(mime || 'video/webm')}`
+    this.mime = mime
+    this.ext = extFor(mime || 'video/webm')
+    this.baseName = `Empirica_${safeName(this.opts.title)}_${stamp()}`
+    this.fileName = `${this.baseName}.${this.ext}`
+    this.boardMode = boardMode
 
-    // Mix: the captured tab's sound + the teacher's microphone.
+    // Mix: the captured tab's sound (desktop) / remote student voices (board)
+    // + the teacher's microphone.
     const ctx = new AudioContext()
     const dest = ctx.createMediaStreamDestination()
     for (const t of display.getAudioTracks()) ctx.createMediaStreamSource(new MediaStream([t])).connect(dest)
@@ -168,16 +259,17 @@ export class SessionRecorder {
     this.poll = window.setInterval(() => this.connectMics(), 2000)
 
     const stream = new MediaStream([...display.getVideoTracks(), ...dest.stream.getAudioTracks()])
+    this.recordStream = stream
     let mr: MediaRecorder
     try {
-      mr = new MediaRecorder(stream, {
-        ...(mime ? { mimeType: mime } : {}),
-        videoBitsPerSecond: 2_500_000,
-        audioBitsPerSecond: 128_000,
-      })
+      mr = this.makeRecorder()
     } catch {
       this.cleanup()
-      this.opts.onError?.('This browser cannot record video. Try Chrome or Edge on a computer.')
+      this.opts.onError?.(
+        boardMode
+          ? 'This browser cannot record the board. Try updating your browser.'
+          : 'This browser cannot record video. Try Chrome or Edge on a computer.',
+      )
       return false
     }
 
@@ -193,89 +285,137 @@ export class SessionRecorder {
     } catch {
       this.writable = null
     }
-
-    mr.ondataavailable = (ev) => {
-      if (!ev.data || ev.data.size === 0) return
-      if (this.writable) {
-        const w = this.writable
-        this.writeChain = this.writeChain.then(() => w.write(ev.data)).catch(() => {
-          // Disk full / storage revoked: keep going in memory.
-          this.chunks.push(ev.data)
-        })
-      } else this.chunks.push(ev.data)
-    }
-    mr.onerror = () => {
-      this.opts.onError?.('Recording stopped because of an error. What was recorded so far is being saved.')
-      void this.stop()
-    }
-    // The browser's own "Stop sharing" button ends the capture.
-    display.getVideoTracks()[0]?.addEventListener('ended', () => void this.stop())
+    this.splitMode = boardMode && !this.writable
+    this.part = 0
+    this.mr = mr
+    this.attachRecorder(mr, this.chunks)
+    // The browser's own "Stop sharing" button ends a desktop screen capture.
+    if (!boardMode) display.getVideoTracks()[0]?.addEventListener('ended', () => void this.stop())
 
     mr.start(2000)
-    this.mr = mr
     this.recording = true
     this.startedAt = Date.now()
+    if (this.splitMode) this.scheduleSplit()
     this.opts.onChange?.(true)
     return true
   }
 
+  private clearSplitTimer() {
+    if (this.splitTimer !== null) clearTimeout(this.splitTimer)
+    this.splitTimer = null
+  }
+
+  private scheduleSplit() {
+    this.clearSplitTimer()
+    if (!this.splitMode) return
+    this.splitTimer = window.setTimeout(() => {
+      this.splitTimer = null
+      this.splitting = this.savePartAndContinue().finally(() => {
+        this.splitting = null
+      })
+    }, BOARD_PART_MS)
+  }
+
+  /** Split mode: close + save the current part, then continue on the same stream. */
+  private async savePartAndContinue(): Promise<void> {
+    const mr = this.mr
+    if (!mr || !this.recording) return
+    const bucket = this.chunks
+    this.mr = null
+    await stopMediaRecorder(mr)
+    this.part += 1
+    const blob = new Blob(bucket, { type: mr.mimeType || this.mime || 'video/webm' })
+    if (blob.size > 0) {
+      saveToDevice(blob, this.fileNameFor(this.part))
+      this.opts.onPartSaved?.(this.part)
+    }
+    if (!this.recording || this.stopping || !this.recordStream) {
+      this.chunks = []
+      return
+    }
+    this.chunks = []
+    try {
+      const next = this.makeRecorder()
+      this.mr = next
+      this.attachRecorder(next, this.chunks)
+      next.start(2000)
+    } catch {
+      this.opts.onError?.('Recording stopped: the next part could not start. What was recorded so far was saved.')
+      void this.stop()
+      return
+    }
+    this.scheduleSplit()
+  }
+
   private connectMics() {
     if (!this.ctx || !this.dest) return
-    for (const t of this.opts.micTracks?.() ?? []) {
-      if (t.readyState !== 'live' || this.connected.has(t.id)) continue
-      this.connected.add(t.id)
-      try {
-        this.ctx.createMediaStreamSource(new MediaStream([t])).connect(this.dest)
-      } catch {
-        /* track ended meanwhile */
+    const add = (tracks: MediaStreamTrack[]) => {
+      for (const t of tracks) {
+        if (t.readyState !== 'live' || this.connected.has(t.id)) continue
+        this.connected.add(t.id)
+        try {
+          this.ctx!.createMediaStreamSource(new MediaStream([t])).connect(this.dest!)
+        } catch {
+          /* track ended meanwhile */
+        }
       }
     }
+    add(this.opts.micTracks?.() ?? [])
+    add(this.opts.extraAudio?.() ?? [])
   }
 
   /** Stop and save the file to the device. Safe to call more than once. */
   stop(): Promise<void> {
     if (!this.recording) return this.stopping ?? Promise.resolve()
     if (this.stopping) return this.stopping
+    this.clearSplitTimer()
     this.stopping = (async () => {
-      const mr = this.mr
-      if (mr && mr.state !== 'inactive') {
-        await new Promise<void>((resolve) => {
-          mr.addEventListener('stop', () => resolve(), { once: true })
-          try {
-            mr.stop()
-          } catch {
-            resolve()
-          }
-        })
-      }
-      await this.writeChain
-      let file: Blob | null = null
       try {
-        if (this.writable) {
-          await this.writable.close()
-          const dir = await recordingsDir()
-          const fh = dir ? await dir.getFileHandle(this.fileName) : null
-          const onDisk = fh ? await fh.getFile() : null
-          file = this.chunks.length && onDisk ? new Blob([onDisk, ...this.chunks], { type: onDisk.type }) : onDisk
-          if (dir) setTimeout(() => void dir.removeEntry(this.fileName).catch(() => {}), 120_000)
+        if (this.splitting) await this.splitting
+        const mr = this.mr
+        await stopMediaRecorder(mr)
+        await this.writeChain
+        if (this.splitMode) {
+          if (mr) {
+            this.part += 1
+            const blob = new Blob(this.chunks, { type: mr.mimeType || this.mime || 'video/webm' })
+            if (blob.size > 0) saveToDevice(blob, this.fileNameFor(this.part))
+            else if (this.part === 1) this.opts.onError?.('The recording was empty, so nothing was saved.')
+          }
+        } else {
+          let file: Blob | null = null
+          try {
+            if (this.writable) {
+              await this.writable.close()
+              const dir = await recordingsDir()
+              const fh = dir ? await dir.getFileHandle(this.fileName) : null
+              const onDisk = fh ? await fh.getFile() : null
+              file = this.chunks.length && onDisk ? new Blob([onDisk, ...this.chunks], { type: onDisk.type }) : onDisk
+              if (dir) setTimeout(() => void dir.removeEntry(this.fileName).catch(() => {}), 120_000)
+            }
+          } catch {
+            file = null
+          }
+          if (!file) file = new Blob(this.chunks, { type: this.mr?.mimeType || 'video/webm' })
+          if (file.size > 0) saveToDevice(file, this.fileName)
+          else this.opts.onError?.('The recording was empty, so nothing was saved.')
         }
-      } catch {
-        file = null
+      } finally {
+        this.cleanup()
+        this.opts.onChange?.(false)
       }
-      if (!file) file = new Blob(this.chunks, { type: this.mr?.mimeType || 'video/webm' })
-      if (file.size > 0) saveToDevice(file, this.fileName)
-      else this.opts.onError?.('The recording was empty, so nothing was saved.')
-      this.cleanup()
-      this.opts.onChange?.(false)
     })()
     return this.stopping
   }
 
   private cleanup() {
+    this.clearSplitTimer()
     if (this.poll !== null) clearInterval(this.poll)
     this.poll = null
+    // Stops the display track (desktop) or the canvas stream's tracks (board).
     this.display?.getTracks().forEach((t) => t.stop())
     this.display = null
+    this.recordStream = null
     void this.ctx?.close().catch(() => {})
     this.ctx = null
     this.dest = null
@@ -286,5 +426,9 @@ export class SessionRecorder {
     this.writeChain = Promise.resolve()
     this.recording = false
     this.stopping = null
+    this.splitting = null
+    this.splitMode = false
+    this.part = 0
+    this.boardMode = false
   }
 }

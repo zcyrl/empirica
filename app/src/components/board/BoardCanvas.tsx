@@ -38,6 +38,9 @@ export interface BoardCanvasHandle {
   fit: () => void
   scrollToPage: (i: number) => void
   zoomPercent: () => number
+  /** Start a composite canvas capture of base + live layers (for board recording). */
+  recordStream: (fps: number) => MediaStream | null
+  stopRecordStream: () => void
 }
 
 interface Props {
@@ -90,6 +93,14 @@ const BoardCanvas = forwardRef<BoardCanvasHandle, Props>(function BoardCanvas(pr
   const liveRef = useRef<HTMLCanvasElement>(null)
   const propsRef = useRef(props)
   propsRef.current = props
+  /** Offscreen composite canvas used only while a board recording is running. */
+  const recRef = useRef<{
+    canvas: HTMLCanvasElement
+    ctx: CanvasRenderingContext2D
+    stream: MediaStream
+    last: number
+    heartbeat: number | null
+  } | null>(null)
 
   // Mutable rendering state lives in refs, so pointer moves never re-render React.
   const st = useRef({
@@ -464,6 +475,37 @@ const BoardCanvas = forwardRef<BoardCanvasHandle, Props>(function BoardCanvas(pr
     }
   }
 
+  /** Draw the two stacked board canvases into the recording canvas. */
+  const drawRecordFrame = () => {
+    const rec = recRef.current
+    const base = baseRef.current
+    const live = liveRef.current
+    if (!rec || !base || !live) return
+    const ctx = rec.ctx
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.globalAlpha = 1
+    ctx.globalCompositeOperation = 'source-over'
+    ctx.drawImage(base, 0, 0, rec.canvas.width, rec.canvas.height)
+    ctx.drawImage(live, 0, 0, rec.canvas.width, rec.canvas.height)
+    rec.last = performance.now()
+  }
+
+  const stopRecordStreamInternal = () => {
+    const rec = recRef.current
+    if (!rec) return
+    recRef.current = null
+    if (rec.heartbeat !== null) window.clearInterval(rec.heartbeat)
+    for (const t of rec.stream.getTracks()) {
+      try {
+        t.stop()
+      } catch {
+        /* already stopped */
+      }
+    }
+    rec.canvas.width = 0
+    rec.canvas.height = 0
+  }
+
   const frame = () => {
     st.current.raf = 0
     // Smoothly ease toward the teacher's viewport while following.
@@ -482,13 +524,21 @@ const BoardCanvas = forwardRef<BoardCanvasHandle, Props>(function BoardCanvas(pr
       else st.current.raf = requestAnimationFrame(frame)
       propsRef.current.onZoom?.(Math.round(((done ? target : next).s / fitScale()) * 100))
     }
-    if (st.current.baseDirty) {
+    const baseDirty = st.current.baseDirty
+    const liveDirty = st.current.liveDirty
+    if (baseDirty) {
       st.current.baseDirty = false
       drawBase()
     }
-    if (st.current.liveDirty) {
+    if (liveDirty) {
       st.current.liveDirty = false
       drawLive()
+    }
+    if (recRef.current) {
+      // Only while recording: composite on any change, plus a 1 s heartbeat
+      // so the captured video keeps producing frames on a quiet board.
+      const now = performance.now()
+      if (baseDirty || liveDirty || now - recRef.current.last >= 900) drawRecordFrame()
     }
   }
 
@@ -514,6 +564,26 @@ const BoardCanvas = forwardRef<BoardCanvasHandle, Props>(function BoardCanvas(pr
       setView({ ...v, y: (tops[i] ?? 0) - 24 / v.s })
     },
     zoomPercent: () => Math.round((getView().s / fitScale()) * 100),
+    recordStream: (fps) => {
+      const existing = recRef.current
+      if (existing) return existing.stream
+      const { w, h, dpr } = st.current
+      if (!w || !h) return null
+      const scale = Math.min(dpr || window.devicePixelRatio || 1, 2)
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.round(w * scale))
+      canvas.height = Math.max(1, Math.round(h * scale))
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return null
+      const stream = canvas.captureStream(fps)
+      const heartbeat = window.setInterval(() => schedule(), 1000)
+      recRef.current = { canvas, ctx, stream, last: 0, heartbeat }
+      st.current.baseDirty = true
+      st.current.liveDirty = true
+      schedule()
+      return stream
+    },
+    stopRecordStream: stopRecordStreamInternal,
   }))
 
   /* ───────────── size / model subscriptions ───────────── */
@@ -532,6 +602,12 @@ const BoardCanvas = forwardRef<BoardCanvasHandle, Props>(function BoardCanvas(pr
         c.height = Math.round(r.height * dpr)
         c.style.width = `${r.width}px`
         c.style.height = `${r.height}px`
+      }
+      if (recRef.current) {
+        const scale = Math.min(dpr, 2)
+        recRef.current.canvas.width = Math.max(1, Math.round(r.width * scale))
+        recRef.current.canvas.height = Math.max(1, Math.round(r.height * scale))
+        recRef.current.last = 0
       }
       // Keep the same content in view when the window width changes.
       if (prevW && prevW !== r.width) {
@@ -897,6 +973,7 @@ const BoardCanvas = forwardRef<BoardCanvasHandle, Props>(function BoardCanvas(pr
     window.addEventListener('keydown', keyDown)
     window.addEventListener('keyup', keyUp)
     return () => {
+      stopRecordStreamInternal()
       wrap.removeEventListener('touchstart', blockTouch)
       wrap.removeEventListener('touchmove', blockTouch)
       wrap.removeEventListener('wheel', onWheel)

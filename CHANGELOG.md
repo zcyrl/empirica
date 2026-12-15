@@ -2,6 +2,12 @@
 
 ## Unreleased — 2026-12-15
 
+### Board recording on iPad
+
+- **Record board on iPad.** When a device has no screen capture (iPad Safari and other iPadOS browsers), the board header now offers **Record board** instead of hiding recording. It captures the teacher's live board canvas — pages, committed and live strokes, laser — mixed with the teacher's microphone and unmuted students' voices, and saves the file to the device (Downloads) when stopped.
+- **Same recording indicator rule.** Students still receive the `rec` indicator before/while recording, and recording stops at once if they cannot be told (for example while the board link is not open). Desktop browsers keep the existing screen/tab capture recording path unchanged.
+- **Memory-safe parts on iPad.** If private disk writes (OPFS `createWritable`) are unavailable, board recordings auto-save in 20-minute parts (`…_part1.mp4`, `…_part2.mp4`, …) with a toast for each saved part so a long session does not grow memory unbounded.
+
 ### Teacher Room course cards & floating Add/Edit course studio
 
 - **Your courses at a glance.** The Teacher Room now lists the room's current courses as themed cards (subject category icon, name, subject/code, exam session, lesson count, price or Free, board and level badges, verification status and admin note when rejected) with an **Edit** button on every card. **Add course** sits in the same panel; both open a floating, animated Course Studio dialog.
