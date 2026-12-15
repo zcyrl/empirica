@@ -29,6 +29,8 @@
     "db:migrate:invites:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-12-15-session-invites.sql",
     "db:migrate:boards": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-12-board-sessions.sql",
     "db:migrate:boards:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-11-12-board-sessions.sql",
+    "db:migrate:board-bytes": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-12-15-board-storage-bytes.sql",
+    "db:migrate:board-bytes:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-12-15-board-storage-bytes.sql",
     "db:migrate:money": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-12-money-ledger.sql",
     "db:migrate:money:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-11-12-money-ledger.sql",
     "db:migrate": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-11-01-security-hardening.sql",

@@ -26,6 +26,8 @@ interface SessionRow {
   meetUrl?: string | null
   /** Signed key so the share preview may show this session's details. */
   shareKey?: string | null
+  /** Board sessions: bytes stored in the board's Durable Object (page images + strokes). */
+  boardBytes?: number | null
 }
 interface RoomInfo {
   room?: { id: number; name: string }
@@ -49,6 +51,15 @@ const fmt = (ts: number) =>
     hour: '2-digit',
     minute: '2-digit',
   })
+
+/** Per-teacher board storage cap across all board sessions. Keep in sync with
+ *  BOARD_STORAGE_LIMIT_BYTES in functions/api/_board.ts (enforced at upload). */
+const BOARD_STORAGE_LIMIT_BYTES = 100 * 1024 * 1024
+
+const fmtMb = (bytes: number) => {
+  const mb = bytes / (1024 * 1024)
+  return `${mb >= 10 ? Math.round(mb) : mb.toFixed(1)} MB`
+}
 
 /** Mirror of the server's Meet/Zoom link rules (`parseExternalMeetingUrl`), so a bad
  *  link errors in place with a toast instead of navigating away and failing later. */
@@ -317,6 +328,8 @@ export default function TeacherLiveSessions() {
   const atLiveLimit = !room.unlimited && !isExternalMode && maxLive !== null && usedLive >= maxLive
   const atBoardLimit = !room.unlimited && maxBoard !== null && usedBoard >= maxBoard
   const atCurrentKindLimit = kind === 'board' ? atBoardLimit : atLiveLimit
+  const boardStorageUsed = rows.reduce((n, s) => n + (s.kind === 'board' ? s.boardBytes || 0 : 0), 0)
+  const boardStoragePct = Math.min(100, Math.round((boardStorageUsed / BOARD_STORAGE_LIMIT_BYTES) * 100))
 
   const shareSession = (s: SessionRow) => {
     const board = s.kind === 'board'
@@ -566,6 +579,19 @@ export default function TeacherLiveSessions() {
 
         <div className="rounded-card border-border bg-surface/80 border p-6">
           <h2 className="text-[18px] font-semibold">Your sessions</h2>
+          <p className="font-ui text-muted mt-1.5 text-[12px]">
+            Board storage: <span className="font-semibold">{fmtMb(boardStorageUsed)}</span> of 100 MB used
+          </p>
+          <div className="bg-border mt-1.5 h-1.5 w-full overflow-hidden rounded-full">
+            <div
+              className={cn('h-full rounded-full transition-[width]', boardStoragePct >= 90 ? 'bg-danger' : 'bg-accent')}
+              style={{ width: `${boardStoragePct}%` }}
+            />
+          </div>
+          <p className="font-ui text-muted mt-1.5 text-[11.5px] leading-relaxed">
+            Please delete board sessions you no longer need to free up space — once the 100 MB limit is reached, new
+            pages can&apos;t be added until older boards are deleted. Export a board first if you want to keep it.
+          </p>
           <div className="divide-border/60 mt-3 divide-y">
             {rows.length === 0 ? (
               <p className="font-ui p-3 text-[13px] text-muted">No live sessions yet.</p>
@@ -615,6 +641,7 @@ export default function TeacherLiveSessions() {
                         {fmt(actualStart)} → {fmt(actualEnd)}
                         {s.startedAt !== null && s.endedAt !== null &&
                           ` · lasted ${formatTimeLeft(s.endedAt - s.startedAt)}`}
+                        {board && (s.boardBytes || 0) > 0 && ` · ${fmtMb(s.boardBytes || 0)}`}
                       </p>
                       {live && (
                         <p className="font-ui mt-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">

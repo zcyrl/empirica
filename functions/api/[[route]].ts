@@ -14,7 +14,7 @@ import { HttpError, MAX_JSON_BYTES, readJson as readJsonBody, textField } from '
 import { checkRate, clientIp } from './_rate-limit.js'
 import { levelSegment, retitleStudentCode, studentCodeForId } from './_student-id.js'
 import { verifyTurnstile } from './_turnstile.js'
-import { boardStub, handleBoardRoute, isBoardAssetUpload, isBoardMediaCall, isLiveMediaCall } from './_board'
+import { boardDoBytes, boardStub, handleBoardRoute, isBoardAssetUpload, isBoardMediaCall, isLiveMediaCall } from './_board'
 import { handleLiveRoute, liveStub } from './_live'
 import {
   BOARD_INVITE_TTL_MS,
@@ -7932,7 +7932,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       await reapAbandonedSessions(env, room.id)
       const { results } = await env.DB.prepare(
         `SELECT id, title, starts_at, ends_at, started_at, ended_at, created_at, kind,
-                COALESCE(provider, 'empirica') AS provider, ended_reason, meet_url_enc
+                COALESCE(provider, 'empirica') AS provider, ended_reason, meet_url_enc, board_bytes
          FROM teacher_sessions
          WHERE teacher_id = ?1
          ORDER BY starts_at DESC LIMIT 100`,
@@ -7950,7 +7950,31 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           provider: string
           ended_reason: string | null
           meet_url_enc: string | null
+          board_bytes: number | null
         }>()
+      // Lazily backfill board byte accounting for boards uploaded before tracking
+      // existed (board_bytes = 0): read the DO figure once and persist it.
+      const boardBytesById = new Map<number, number>()
+      await Promise.all(
+        (results || [])
+          .filter((r) => r.kind === 'board')
+          .map(async (r) => {
+            let bytes = r.board_bytes ?? 0
+            if (!bytes) {
+              bytes = await boardDoBytes(env, r.id)
+              if (bytes > 0) {
+                try {
+                  await env.DB.prepare('UPDATE teacher_sessions SET board_bytes = ?1 WHERE id = ?2')
+                    .bind(bytes, r.id)
+                    .run()
+                } catch {
+                  /* column unavailable — figure still reported below */
+                }
+              }
+            }
+            boardBytesById.set(r.id, bytes)
+          }),
+      )
       const out = []
       const shareSecret = inviteSecret(env)
       for (const r of results || []) {
@@ -7970,6 +7994,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           provider: r.kind === 'board' ? 'board' : r.provider,
           endedReason: r.ended_reason,
           meetUrl,
+          boardBytes: r.kind === 'board' ? boardBytesById.get(r.id) ?? 0 : 0,
         })
       }
       return json(out)

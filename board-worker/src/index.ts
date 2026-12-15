@@ -398,7 +398,7 @@ export class BoardRoom extends DurableObject<Env> {
         return Response.json({ error: 'Page image is too large.' }, { status: 413 })
       const digest = await crypto.subtle.digest('SHA-256', buf)
       const hash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
-      this.sql.exec(
+      const cur = this.sql.exec(
         `INSERT OR IGNORE INTO assets (hash, mime, size, data, created) VALUES (?, ?, ?, ?, ?)`,
         hash,
         mime,
@@ -406,7 +406,10 @@ export class BoardRoom extends DurableObject<Env> {
         buf,
         Date.now(),
       )
-      return Response.json({ hash })
+      // Bytes actually added (0 when the hash was already stored) so the Pages
+      // API can keep its per-teacher board-storage accounting exact.
+      const added = cur.rowsWritten > 0 ? buf.byteLength : 0
+      return Response.json({ hash }, { headers: { 'x-board-asset-bytes': String(added) } })
     }
 
     const assetMatch = url.pathname.match(/^\/assets\/([a-f0-9]{64})$/)
@@ -457,6 +460,12 @@ export class BoardRoom extends DurableObject<Env> {
     }
 
     if (url.pathname === '/info' && request.method === 'GET') {
+      // Payload bytes (page images + stroke data) for the Pages API's
+      // per-teacher board-storage accounting.
+      const assetBytes =
+        this.sql.exec<{ b: number | null }>(`SELECT COALESCE(SUM(size), 0) AS b FROM assets`).one().b ?? 0
+      const strokeBytes =
+        this.sql.exec<{ b: number | null }>(`SELECT COALESCE(SUM(LENGTH(data)), 0) AS b FROM strokes`).one().b ?? 0
       return Response.json({
         tabs: this.tabOrder.length,
         viewers: this.admittedOnline(),
@@ -465,6 +474,7 @@ export class BoardRoom extends DurableObject<Env> {
         media: this.media.configured,
         hostLeftAt: this.metaNumber('hostLeftAt'),
         endedReason: this.metaString('endedReason'),
+        bytes: assetBytes + strokeBytes,
       })
     }
 

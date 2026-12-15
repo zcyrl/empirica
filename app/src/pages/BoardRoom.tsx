@@ -506,10 +506,16 @@ function LiveBoard({
           headers: { 'content-type': blob.type },
           body: blob,
         })
-        if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || `Upload failed (${res.status})`)
+        if (!res.ok) {
+          const err = new Error(
+            (await res.json().catch(() => null))?.error || `Upload failed (${res.status})`,
+          ) as Error & { fatal?: boolean }
+          if (res.status === 413) err.fatal = true // too large / storage limit — retrying cannot help
+          throw err
+        }
         break
       } catch (e) {
-        if (attempt >= 3) throw e
+        if ((e as { fatal?: boolean })?.fatal || attempt >= 3) throw e
         await new Promise((r) => setTimeout(r, 600 * (attempt + 1)))
       }
     }

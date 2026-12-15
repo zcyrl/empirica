@@ -200,7 +200,8 @@ CREATE TABLE IF NOT EXISTS teacher_sessions (
   provider          TEXT NOT NULL DEFAULT 'empirica', -- 'empirica' | 'google_meet' | 'zoom' | 'board'
   meet_url_enc      TEXT,
   created_at        INTEGER NOT NULL,
-  kind              TEXT NOT NULL DEFAULT 'live'  -- live (LiveKit / External class) | board (writing board)
+  kind              TEXT NOT NULL DEFAULT 'live',  -- live (LiveKit / External class) | board (writing board)
+  board_bytes       INTEGER NOT NULL DEFAULT 0  -- bytes in this board's DO (page images + strokes)
 );
 CREATE INDEX IF NOT EXISTS idx_teacher_sessions ON teacher_sessions(teacher_id);
 

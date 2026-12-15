@@ -134,6 +134,43 @@ const ASSET_HEADERS = {
   'Cross-Origin-Resource-Policy': 'same-origin',
 }
 
+/**
+ * Per-teacher board storage cap: page images + strokes across ALL their board
+ * sessions (each board's DO bytes, summed in D1 `board_bytes`). New uploads are
+ * refused over the cap; existing boards are never evicted — teachers free space
+ * by deleting sessions. Keep in sync with BOARD_STORAGE_LIMIT_BYTES in
+ * app/src/pages/teacher/LiveSessions.tsx.
+ */
+export const BOARD_STORAGE_LIMIT_BYTES = 100 * 1024 * 1024
+
+/** Live byte count from a board's Durable Object (0 when unavailable). */
+export async function boardDoBytes(env: Env, id: number): Promise<number> {
+  if (!env.BOARD) return 0
+  try {
+    const res = await boardStub(env, id).fetch('https://board/info')
+    if (!res.ok) return 0
+    const info = (await res.json()) as { bytes?: number }
+    return typeof info.bytes === 'number' && Number.isFinite(info.bytes) ? Math.max(0, Math.floor(info.bytes)) : 0
+  } catch {
+    return 0
+  }
+}
+
+/** Teacher total: D1 accounting for their other boards + this board's live DO figure. */
+async function teacherBoardBytes(env: Env, teacherId: number, thisId: number, thisDoBytes: number): Promise<number> {
+  try {
+    const row = await env.DB.prepare(
+      `SELECT COALESCE(SUM(board_bytes), 0) AS b FROM teacher_sessions
+       WHERE teacher_id = ?1 AND kind = 'board' AND id != ?2`,
+    )
+      .bind(teacherId, thisId)
+      .first<{ b: number }>()
+    return (row?.b ?? 0) + thisDoBytes
+  } catch {
+    return thisDoBytes
+  }
+}
+
 const VOICE_TTL = 2 * 60 * 60
 const SPEAK_TTL = 10 * 60
 
@@ -360,11 +397,32 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
       return json({ error: 'Too many page uploads. Please wait a moment.' }, 429)
     const declared = Number(request.headers.get('content-length') || 0)
     if (declared > 2_000_000) return json({ error: 'Page image is too large.' }, 413)
+    // Per-teacher storage cap across all their boards (see BOARD_STORAGE_LIMIT_BYTES).
+    const doBytesBefore = await boardDoBytes(env, id)
+    const totalBytes = await teacherBoardBytes(env, board.teacher_id, id, doBytesBefore)
+    if (declared > 0 && totalBytes + declared > BOARD_STORAGE_LIMIT_BYTES)
+      return json(
+        {
+          error:
+            'Board storage limit reached (100 MB across all your board sessions). Please delete board sessions you no longer need to free up space, then upload again.',
+        },
+        413,
+      )
     const res = await boardStub(env, id).fetch('https://board/assets', {
       method: 'POST',
       headers: { 'content-type': request.headers.get('content-type') || '', 'x-board-role': 'teacher' },
       body: await request.arrayBuffer(),
     })
+    if (res.ok) {
+      const added = Number(res.headers.get('x-board-asset-bytes') || 0)
+      try {
+        await env.DB.prepare('UPDATE teacher_sessions SET board_bytes = ?1 WHERE id = ?2')
+          .bind(doBytesBefore + (Number.isFinite(added) ? added : 0), id)
+          .run()
+      } catch {
+        /* accounting column unavailable — the DO figure still gates via doBytesBefore */
+      }
+    }
     return new Response(res.body, {
       status: res.status,
       headers: { ...ASSET_HEADERS, 'content-type': 'application/json', 'cache-control': 'no-store' },
