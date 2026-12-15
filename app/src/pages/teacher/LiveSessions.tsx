@@ -56,17 +56,26 @@ const fmtMb = (bytes: number) => {
 const fmtMeta = (ts: number) =>
   new Date(ts).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
-/** Full range on one line: same-day sessions share the date ("Dec 15, 06:50 AM → 07:05 AM"). */
+/**
+ * Full range on ONE line: same-day sessions share the date and (when alike) the
+ * meridiem — "Dec 15, 06:50→06:51 AM" — short enough for narrow rows. The space
+ * before AM/PM is non-breaking so the meridiem never wraps alone.
+ */
 const fmtRange = (a: number, b: number) => {
   const da = new Date(a)
   const db = new Date(b)
   const day = (d: Date) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-  // Non-breaking space before AM/PM so the meridiem never wraps onto its own line.
-  const time = (d: Date) =>
-    d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }).replace(/\s(AM|PM)$/i, '\u00A0$1')
+  const hm = (d: Date) =>
+    `${String(d.getHours() % 12 || 12).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  const mer = (d: Date) => (d.getHours() < 12 ? 'AM' : 'PM')
   const sameDay =
     da.getFullYear() === db.getFullYear() && da.getMonth() === db.getMonth() && da.getDate() === db.getDate()
-  return sameDay ? `${day(da)}, ${time(da)} → ${time(db)}` : `${day(da)}, ${time(da)} → ${day(db)}, ${time(db)}`
+  if (sameDay) {
+    return mer(da) === mer(db)
+      ? `${day(da)}, ${hm(da)}→${hm(db)}\u00A0${mer(da)}`
+      : `${day(da)}, ${hm(da)}\u00A0${mer(da)} → ${hm(db)}\u00A0${mer(db)}`
+  }
+  return `${day(da)}, ${hm(da)}\u00A0${mer(da)} → ${day(db)}, ${hm(db)}\u00A0${mer(db)}`
 }
 
 /** Mirror of the server's Meet/Zoom link rules (`parseExternalMeetingUrl`), so a bad
@@ -679,7 +688,7 @@ export default function TeacherLiveSessions() {
                       </div>
                       {expandedMetaId === s.id ? (
                         <div className="mt-1 min-w-0">
-                          <p className="font-ui text-[11.5px] leading-relaxed text-muted">
+                          <p className="font-ui text-[11.5px] leading-relaxed whitespace-nowrap text-muted">
                             {fmtRange(actualStart, actualEnd)}
                           </p>
                           <p className="font-ui mt-0.5 flex flex-wrap items-baseline gap-1.5 text-[11.5px] text-muted">
