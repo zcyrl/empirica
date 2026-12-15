@@ -513,6 +513,9 @@ function LiveBoard({
           if (res.status === 413) err.fatal = true // too large / storage limit — retrying cannot help
           throw err
         }
+        const evicted = Number(res.headers.get('x-board-evicted') || 0)
+        if (evicted > 0)
+          push(`Board storage was full — removed ${evicted} oldest ended board${evicted === 1 ? '' : 's'} to make space.`)
         break
       } catch (e) {
         if ((e as { fatal?: boolean })?.fatal || attempt >= 3) throw e

@@ -589,8 +589,8 @@ export default function TeacherLiveSessions() {
             />
           </div>
           <p className="font-ui text-muted mt-1.5 text-[11.5px] leading-relaxed">
-            Please delete board sessions you no longer need to free up space — once the 100 MB limit is reached, new
-            pages can&apos;t be added until older boards are deleted. Export a board first if you want to keep it.
+            Please delete board sessions you no longer need to free up space. If you go over the 100 MB limit, your
+            oldest ended boards are removed automatically to make room — export a board first if you want to keep it.
           </p>
           <div className="divide-border/60 mt-3 divide-y">
             {rows.length === 0 ? (

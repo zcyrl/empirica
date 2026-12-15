@@ -35,7 +35,7 @@ import type { Env } from './[[route]]'
 import { accessToTeacher } from './_access'
 import { PLAN_ORDER, calculatePlanQuote, normalizeConferenceMode, normalizeStudentTier } from './_room-plans.js'
 import { pickMediaProvider } from './_board-media.js'
-import { BOARD_INVITE_TTL_MS, hasInviteGrant, inviteNonce, inviteSecret, resetInvite, shareSig, signInvite } from './_invites.js'
+import { BOARD_INVITE_TTL_MS, dropInvite, hasInviteGrant, inviteNonce, inviteSecret, resetInvite, shareSig, signInvite } from './_invites.js'
 
 type Json = (data: unknown, status?: number, headers?: Record<string, string>) => Response
 type CheckRate = (env: Env, key: string, limit: number, windowMs: number) => Promise<boolean>
@@ -169,6 +169,52 @@ async function teacherBoardBytes(env: Env, teacherId: number, thisId: number, th
   } catch {
     return thisDoBytes
   }
+}
+
+/**
+ * Oldest-first auto-expiry: when an upload would exceed the cap, wipe (DO storage)
+ * and delete the teacher's oldest *ended* boards — never the current board, never a
+ * live one — until the incoming page fits. Returns the eviction count and the
+ * resulting total. Boards gone this way cannot be reopened or exported (their DO
+ * storage and session row are removed, same cleanup as a manual delete).
+ */
+async function evictOldestBoards(
+  env: Env,
+  teacherId: number,
+  currentId: number,
+  totalBytes: number,
+  incomingBytes: number,
+): Promise<{ evicted: number; totalBytes: number }> {
+  let total = totalBytes
+  let evicted = 0
+  if (total + incomingBytes <= BOARD_STORAGE_LIMIT_BYTES) return { evicted, totalBytes: total }
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT id, COALESCE(board_bytes, 0) AS bytes FROM teacher_sessions
+       WHERE teacher_id = ?1 AND kind = 'board' AND id != ?2 AND ended_at IS NOT NULL
+       ORDER BY ended_at ASC, id ASC`,
+    )
+      .bind(teacherId, currentId)
+      .all<{ id: number; bytes: number }>()
+    for (const old of results || []) {
+      if (total + incomingBytes <= BOARD_STORAGE_LIMIT_BYTES) break
+      const bytes = old.bytes || (await boardDoBytes(env, old.id))
+      if (env.BOARD) {
+        try {
+          await boardStub(env, old.id).fetch('https://board/wipe', { method: 'POST' })
+        } catch {
+          /* object may already be gone */
+        }
+      }
+      await dropInvite(env, `board:${old.id}`).catch(() => {})
+      await env.DB.prepare('DELETE FROM teacher_sessions WHERE id = ?1').bind(old.id).run()
+      total -= bytes
+      evicted++
+    }
+  } catch {
+    /* accounting unavailable — caller still enforces the cap by refusing below */
+  }
+  return { evicted, totalBytes: Math.max(0, total) }
 }
 
 const VOICE_TTL = 2 * 60 * 60
@@ -398,16 +444,22 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
     const declared = Number(request.headers.get('content-length') || 0)
     if (declared > 2_000_000) return json({ error: 'Page image is too large.' }, 413)
     // Per-teacher storage cap across all their boards (see BOARD_STORAGE_LIMIT_BYTES).
+    // Over the cap: auto-expire oldest ended boards first; refuse only if still over.
     const doBytesBefore = await boardDoBytes(env, id)
     const totalBytes = await teacherBoardBytes(env, board.teacher_id, id, doBytesBefore)
-    if (declared > 0 && totalBytes + declared > BOARD_STORAGE_LIMIT_BYTES)
-      return json(
-        {
-          error:
-            'Board storage limit reached (100 MB across all your board sessions). Please delete board sessions you no longer need to free up space, then upload again.',
-        },
-        413,
-      )
+    let evicted = 0
+    if (declared > 0 && totalBytes + declared > BOARD_STORAGE_LIMIT_BYTES) {
+      const ev = await evictOldestBoards(env, board.teacher_id, id, totalBytes, declared)
+      evicted = ev.evicted
+      if (ev.totalBytes + declared > BOARD_STORAGE_LIMIT_BYTES)
+        return json(
+          {
+            error:
+              'Board storage limit reached (100 MB across all your board sessions). Please delete board sessions you no longer need to free up space, then upload again.',
+          },
+          413,
+        )
+    }
     const res = await boardStub(env, id).fetch('https://board/assets', {
       method: 'POST',
       headers: { 'content-type': request.headers.get('content-type') || '', 'x-board-role': 'teacher' },
@@ -425,7 +477,12 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
     }
     return new Response(res.body, {
       status: res.status,
-      headers: { ...ASSET_HEADERS, 'content-type': 'application/json', 'cache-control': 'no-store' },
+      headers: {
+        ...ASSET_HEADERS,
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+        ...(evicted > 0 ? { 'x-board-evicted': String(evicted) } : {}),
+      },
     })
   }
 
