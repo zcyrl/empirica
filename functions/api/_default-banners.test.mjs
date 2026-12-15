@@ -38,14 +38,19 @@ test('only exact shipped banner paths are allowed', () => {
   }
 })
 
-test('every syllabus seed has a default banner (including Edexcel modular units)', () => {
+test('every syllabus seed has a default banner (including Edexcel modular qualifications and units)', () => {
   const seeds = fs.readFileSync(path.join(root, 'app/src/data/syllabusSeeds.ts'), 'utf8')
   const codes = [...seeds.matchAll(/"code": "([^"]+)"/g)].map((m) => m[1])
-  assert.equal(codes.length, 125)
+  assert.equal(codes.length, 140)
   for (const code of codes) assert.ok(defaultBannerForCode(code), `missing default banner for ${code}`)
-  for (const code of ['WAC11', 'WAC14', 'WBS14', 'WEC14', 'WBI16', 'WCH16', 'WPH16', 'WMA14']) {
+  for (const code of [
+    'WAC11', 'WAC14', 'WBS14', 'WEC14', 'WBI16', 'WCH16', 'WPH16', 'WMA14',
+    '4XAC1', '4XBI1', '4XCH1', '4XCM1', '4XEC1', '4XEA1', '4XET1', '4XES2',
+    '4XGE1', '4XHI1', '4XMAF', '4XMAH', '4XPH1', '4XRS1', '4XSD1',
+  ]) {
     assert.equal(defaultBannerForCode(code)?.banner, `/img/banners/${code.toLowerCase()}.webp`)
   }
+  assert.equal(defaultBannerForCode('4xch1')?.avatar, '/img/banners/avatar-chemistry.webp')
 })
 
 test('every catalogue code has its banner, thumbnail and avatar on disk', () => {

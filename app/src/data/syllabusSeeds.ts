@@ -2187,6 +2187,240 @@ export const SYLLABUS_SEEDS: SyllabusSeed[] = [
       "Mechanics M1 & M2: Kinematics, statics, dynamics",
       "Statistics S1 & S2: Probability, distributions, hypothesis testing"
     ]
+  },
+  {
+    "name": "Accounting (Modular)",
+    "code": "4XAC1",
+    "board": "Edexcel",
+    "level": "OL",
+    "levelTag": "IGCSE",
+    "category": "Business",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-gcses/accounting-2023-modular.html",
+    "topics": [
+      "The accounting framework",
+      "Books of original entry and ledger accounts",
+      "Verification of accounting records",
+      "Financial statements of sole traders",
+      "Financial statements of partnerships and manufacturers",
+      "Accounting ratios and interpretation"
+    ]
+  },
+  {
+    "name": "Biology (Modular)",
+    "code": "4XBI1",
+    "board": "Edexcel",
+    "level": "OL",
+    "levelTag": "IGCSE",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-gcses/biology-2024-modular.html",
+    "topics": [
+      "The nature and variety of living organisms",
+      "Structures and functions in living organisms",
+      "Reproduction and inheritance",
+      "Ecology and the environment",
+      "Use of biological resources"
+    ]
+  },
+  {
+    "name": "Chemistry (Modular)",
+    "code": "4XCH1",
+    "board": "Edexcel",
+    "level": "OL",
+    "levelTag": "IGCSE",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-gcses/chemistry-2024-modular.html",
+    "topics": [
+      "Principles of chemistry",
+      "Inorganic chemistry",
+      "Physical chemistry",
+      "Organic chemistry"
+    ]
+  },
+  {
+    "name": "Commerce (Modular)",
+    "code": "4XCM1",
+    "board": "Edexcel",
+    "level": "OL",
+    "levelTag": "IGCSE",
+    "category": "Business",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-gcses/commerce-2023-modular.html",
+    "topics": [
+      "The commercial environment and business activity",
+      "Finance for commerce",
+      "Marketing and the consumer",
+      "Production, operations and business planning",
+      "Communication and business documents"
+    ]
+  },
+  {
+    "name": "Economics (Modular)",
+    "code": "4XEC1",
+    "board": "Edexcel",
+    "level": "OL",
+    "levelTag": "IGCSE",
+    "category": "Business",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-gcses/economics-2023-modular.html",
+    "topics": [
+      "Market systems and resource allocation",
+      "Business economics and production",
+      "Government and the economy",
+      "The global economy and trade"
+    ]
+  },
+  {
+    "name": "English Language A (Modular)",
+    "code": "4XEA1",
+    "board": "Edexcel",
+    "level": "OL",
+    "levelTag": "IGCSE",
+    "category": "Languages",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-gcses/english-language-a-2023-modular.html",
+    "topics": [
+      "Reading comprehension and analysis",
+      "Summary writing and comparison of texts",
+      "Directed writing and creative composition",
+      "Spoken language endorsement"
+    ]
+  },
+  {
+    "name": "English Literature (Modular)",
+    "code": "4XET1",
+    "board": "Edexcel",
+    "level": "OL",
+    "levelTag": "IGCSE",
+    "category": "Languages",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-gcses/english-literature-2023-modular.html",
+    "topics": [
+      "Modern prose and drama",
+      "Literary heritage prose and drama",
+      "Poetry anthology and unseen poetry",
+      "Critical analysis and comparison"
+    ]
+  },
+  {
+    "name": "English as a Second Language (Modular)",
+    "code": "4XES2",
+    "board": "Edexcel",
+    "level": "OL",
+    "levelTag": "IGCSE",
+    "category": "Languages",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-gcses/english-as-a-second-language-2023.html",
+    "topics": [
+      "Reading comprehension and multiple matching",
+      "Note-making and summary writing",
+      "Informal, semi-formal and formal writing",
+      "Listening comprehension and spoken interaction"
+    ]
+  },
+  {
+    "name": "Geography (Modular)",
+    "code": "4XGE1",
+    "board": "Edexcel",
+    "level": "OL",
+    "levelTag": "IGCSE",
+    "category": "Humanities",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-gcses/geography-2023-modular.html",
+    "topics": [
+      "Physical geography: landscapes and processes",
+      "Human geography: population, settlement and development",
+      "Urbanisation and global issues",
+      "Geographical skills and fieldwork"
+    ]
+  },
+  {
+    "name": "History (Modular)",
+    "code": "4XHI1",
+    "board": "Edexcel",
+    "level": "OL",
+    "levelTag": "IGCSE",
+    "category": "Humanities",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-gcses/history-2023-modular.html",
+    "topics": [
+      "The 19th and 20th century international relations",
+      "The Cold War and its aftermath",
+      "Russia and the Soviet Union",
+      "Historical source analysis and essay skills"
+    ]
+  },
+  {
+    "name": "Mathematics A (Modular) – Foundation Tier",
+    "code": "4XMAF",
+    "board": "Edexcel",
+    "level": "OL",
+    "levelTag": "IGCSE",
+    "category": "Math",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-gcses/mathematics-a-2024-modular.html",
+    "topics": [
+      "Number and algebra",
+      "Geometry and trigonometry",
+      "Statistics and probability",
+      "Mathematical reasoning and problem solving"
+    ]
+  },
+  {
+    "name": "Mathematics A (Modular) – Higher Tier",
+    "code": "4XMAH",
+    "board": "Edexcel",
+    "level": "OL",
+    "levelTag": "IGCSE",
+    "category": "Math",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-gcses/mathematics-a-2024-modular.html",
+    "topics": [
+      "Number and algebra",
+      "Geometry and trigonometry",
+      "Statistics and probability",
+      "Mathematical reasoning and problem solving"
+    ]
+  },
+  {
+    "name": "Physics (Modular)",
+    "code": "4XPH1",
+    "board": "Edexcel",
+    "level": "OL",
+    "levelTag": "IGCSE",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-gcses/physics-2024-modular.html",
+    "topics": [
+      "Forces and motion",
+      "Electricity",
+      "Waves",
+      "Energy resources and energy transfers",
+      "Solids, liquids and gases",
+      "Magnetism and electromagnetism",
+      "Radioactivity and particles",
+      "Astrophysics"
+    ]
+  },
+  {
+    "name": "Religious Studies (Modular)",
+    "code": "4XRS1",
+    "board": "Edexcel",
+    "level": "OL",
+    "levelTag": "IGCSE",
+    "category": "Humanities",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-gcses/religious-studies-2023-modular.html",
+    "topics": [
+      "Beliefs and values",
+      "Living the religious life",
+      "Sources of religious wisdom and authority",
+      "Religion, peace and conflict",
+      "Ethics and relationships"
+    ]
+  },
+  {
+    "name": "Science (Double Award) (Modular)",
+    "code": "4XSD1",
+    "board": "Edexcel",
+    "level": "OL",
+    "levelTag": "IGCSE",
+    "category": "Sciences",
+    "url": "https://qualifications.pearson.com/en/qualifications/edexcel-international-gcses/science-double-award-2024-modular.html",
+    "topics": [
+      "Biology: organisms and life processes",
+      "Chemistry: principles, materials and reactions",
+      "Physics: forces, energy and waves",
+      "Practical skills and scientific enquiry"
+    ]
   }
 ]
 

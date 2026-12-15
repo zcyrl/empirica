@@ -58,25 +58,29 @@ interface Props {
   onCancel?: () => void
 }
 
-const SESSION_MONTHS = ['Jan', 'May/Jun', 'Oct/Nov'] as const
+/** Exam session label plus the month it finishes (0-based). */
+const SESSION_MONTHS = [
+  { label: 'Jan', endMonth: 0 },
+  { label: 'May/Jun', endMonth: 5 },
+  { label: 'Oct/Nov', endMonth: 10 },
+] as const
 
-/** Exam sessions around today, so the menu never goes stale. */
-function examSessionOptions(): string[] {
-  const year = new Date().getFullYear()
+/** Current and upcoming exam sessions only — past sessions are meaningless. */
+function examSessionOptions(now = new Date()): string[] {
+  const year = now.getFullYear()
+  const month = now.getMonth()
   const options: string[] = []
-  for (let y = year - 1; y <= year + 2; y++) {
-    for (const month of SESSION_MONTHS) options.push(`${month} ${y}`)
+  for (let y = year; y <= year + 2; y++) {
+    for (const { label, endMonth } of SESSION_MONTHS) {
+      if (y === year && endMonth < month) continue
+      options.push(`${label} ${y}`)
+    }
   }
   return options
 }
 
 function defaultExamSession(): string {
-  const now = new Date()
-  const year = now.getFullYear()
-  const month = now.getMonth() // 0-based
-  if (month >= 8) return `Oct/Nov ${year}`
-  if (month >= 4) return `May/Jun ${year}`
-  return `Jan ${year}`
+  return examSessionOptions()[0] ?? `Jan ${new Date().getFullYear() + 1}`
 }
 
 const firstLevel = (board: Board) => levelsForBoard(board)[0] ?? 'IGCSE'
@@ -164,6 +168,11 @@ export default function CourseCreateForm({
       ? [{ ...(catalogueSubjects[0] ?? {}), code: form.subjectCode, name: editCourse.subject } as (typeof catalogueSubjects)[number], ...catalogueSubjects]
       : catalogueSubjects
   const selectedSubject = subjects.find((s) => s.code === form.subjectCode) ?? subjects[0] ?? null
+  const upcomingSessions = examSessionOptions()
+  const sessionOptions =
+    editing && form.examSession && !upcomingSessions.includes(form.examSession)
+      ? [form.examSession, ...upcomingSessions]
+      : upcomingSessions
   const subjectBanner = defaultBannerFor(selectedSubject?.code)
   const defaultCourseName = selectedSubject ? `${selectedSubject.name} - ${selectedSubject.code}` : ''
   const prevSubjectCodeRef = useRef<string | null>(selectedSubject?.code ?? null)
@@ -603,7 +612,7 @@ export default function CourseCreateForm({
             onChange={(e) => setForm({ ...form, examSession: e.target.value })}
             className={input}
           >
-            {examSessionOptions().map((session) => (
+            {sessionOptions.map((session) => (
               <option key={session} value={session}>
                 {session}
               </option>

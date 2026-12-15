@@ -101,6 +101,15 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
     "thumbUrl": "/img/banners/thumb/0985.webp"
   },
   {
+    "code": "4XAC1",
+    "name": "Accounting (Modular)",
+    "board": "Edexcel",
+    "level": "IGCSE",
+    "family": "business",
+    "url": "/img/banners/4xac1.webp",
+    "thumbUrl": "/img/banners/thumb/4xac1.webp"
+  },
+  {
     "code": "0544",
     "name": "Arabic",
     "board": "Cambridge",
@@ -234,6 +243,15 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
     "family": "biology",
     "url": "/img/banners/0970.webp",
     "thumbUrl": "/img/banners/thumb/0970.webp"
+  },
+  {
+    "code": "4XBI1",
+    "name": "Biology (Modular)",
+    "board": "Edexcel",
+    "level": "IGCSE",
+    "family": "biology",
+    "url": "/img/banners/4xbi1.webp",
+    "thumbUrl": "/img/banners/thumb/4xbi1.webp"
   },
   {
     "code": "H420",
@@ -461,6 +479,15 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
     "thumbUrl": "/img/banners/thumb/0971.webp"
   },
   {
+    "code": "4XCH1",
+    "name": "Chemistry (Modular)",
+    "board": "Edexcel",
+    "level": "IGCSE",
+    "family": "chemistry",
+    "url": "/img/banners/4xch1.webp",
+    "thumbUrl": "/img/banners/thumb/4xch1.webp"
+  },
+  {
     "code": "H432",
     "name": "Chemistry A",
     "board": "OCR",
@@ -486,6 +513,15 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
     "family": "science",
     "url": "/img/banners/8464.webp",
     "thumbUrl": "/img/banners/thumb/8464.webp"
+  },
+  {
+    "code": "4XCM1",
+    "name": "Commerce (Modular)",
+    "board": "Edexcel",
+    "level": "IGCSE",
+    "family": "business",
+    "url": "/img/banners/4xcm1.webp",
+    "thumbUrl": "/img/banners/thumb/4xcm1.webp"
   },
   {
     "code": "0478",
@@ -659,6 +695,15 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
     "thumbUrl": "/img/banners/thumb/0987.webp"
   },
   {
+    "code": "4XEC1",
+    "name": "Economics (Modular)",
+    "board": "Edexcel",
+    "level": "IGCSE",
+    "family": "business",
+    "url": "/img/banners/4xec1.webp",
+    "thumbUrl": "/img/banners/thumb/4xec1.webp"
+  },
+  {
     "code": "0500",
     "name": "English – First Language",
     "board": "Cambridge",
@@ -677,6 +722,15 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
     "thumbUrl": "/img/banners/thumb/0510.webp"
   },
   {
+    "code": "4XES2",
+    "name": "English as a Second Language (Modular)",
+    "board": "Edexcel",
+    "level": "IGCSE",
+    "family": "languages",
+    "url": "/img/banners/4xes2.webp",
+    "thumbUrl": "/img/banners/thumb/4xes2.webp"
+  },
+  {
     "code": "9093",
     "name": "English Language",
     "board": "Cambridge",
@@ -686,6 +740,15 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
     "thumbUrl": "/img/banners/thumb/9093.webp"
   },
   {
+    "code": "4XEA1",
+    "name": "English Language A (Modular)",
+    "board": "Edexcel",
+    "level": "IGCSE",
+    "family": "languages",
+    "url": "/img/banners/4xea1.webp",
+    "thumbUrl": "/img/banners/thumb/4xea1.webp"
+  },
+  {
     "code": "0475",
     "name": "English Literature",
     "board": "Cambridge",
@@ -693,6 +756,15 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
     "family": "languages",
     "url": "/img/banners/0475.webp",
     "thumbUrl": "/img/banners/thumb/0475.webp"
+  },
+  {
+    "code": "4XET1",
+    "name": "English Literature (Modular)",
+    "board": "Edexcel",
+    "level": "IGCSE",
+    "family": "languages",
+    "url": "/img/banners/4xet1.webp",
+    "thumbUrl": "/img/banners/thumb/4xet1.webp"
   },
   {
     "code": "0680",
@@ -749,6 +821,15 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
     "thumbUrl": "/img/banners/thumb/9696.webp"
   },
   {
+    "code": "4XGE1",
+    "name": "Geography (Modular)",
+    "board": "Edexcel",
+    "level": "IGCSE",
+    "family": "humanities",
+    "url": "/img/banners/4xge1.webp",
+    "thumbUrl": "/img/banners/thumb/4xge1.webp"
+  },
+  {
     "code": "0457",
     "name": "Global Perspectives",
     "board": "Cambridge",
@@ -774,6 +855,15 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
     "family": "humanities",
     "url": "/img/banners/9489.webp",
     "thumbUrl": "/img/banners/thumb/9489.webp"
+  },
+  {
+    "code": "4XHI1",
+    "name": "History (Modular)",
+    "board": "Edexcel",
+    "level": "IGCSE",
+    "family": "humanities",
+    "url": "/img/banners/4xhi1.webp",
+    "thumbUrl": "/img/banners/thumb/4xhi1.webp"
   },
   {
     "code": "0417",
@@ -929,6 +1019,24 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
     "thumbUrl": "/img/banners/thumb/h240.webp"
   },
   {
+    "code": "4XMAF",
+    "name": "Mathematics A (Modular) – Foundation Tier",
+    "board": "Edexcel",
+    "level": "IGCSE",
+    "family": "maths",
+    "url": "/img/banners/4xmaf.webp",
+    "thumbUrl": "/img/banners/thumb/4xmaf.webp"
+  },
+  {
+    "code": "4XMAH",
+    "name": "Mathematics A (Modular) – Higher Tier",
+    "board": "Edexcel",
+    "level": "IGCSE",
+    "family": "maths",
+    "url": "/img/banners/4xmah.webp",
+    "thumbUrl": "/img/banners/thumb/4xmah.webp"
+  },
+  {
     "code": "0410",
     "name": "Music",
     "board": "Cambridge",
@@ -1082,6 +1190,15 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
     "thumbUrl": "/img/banners/thumb/0972.webp"
   },
   {
+    "code": "4XPH1",
+    "name": "Physics (Modular)",
+    "board": "Edexcel",
+    "level": "IGCSE",
+    "family": "physics",
+    "url": "/img/banners/4xph1.webp",
+    "thumbUrl": "/img/banners/thumb/4xph1.webp"
+  },
+  {
     "code": "H433",
     "name": "Physics A",
     "board": "OCR",
@@ -1107,6 +1224,24 @@ export const DEFAULT_BANNERS: DefaultBanner[] = [
     "family": "humanities",
     "url": "/img/banners/9990.webp",
     "thumbUrl": "/img/banners/thumb/9990.webp"
+  },
+  {
+    "code": "4XRS1",
+    "name": "Religious Studies (Modular)",
+    "board": "Edexcel",
+    "level": "IGCSE",
+    "family": "humanities",
+    "url": "/img/banners/4xrs1.webp",
+    "thumbUrl": "/img/banners/thumb/4xrs1.webp"
+  },
+  {
+    "code": "4XSD1",
+    "name": "Science (Double Award) (Modular)",
+    "board": "Edexcel",
+    "level": "IGCSE",
+    "family": "science",
+    "url": "/img/banners/4xsd1.webp",
+    "thumbUrl": "/img/banners/thumb/4xsd1.webp"
   },
   {
     "code": "0495",
