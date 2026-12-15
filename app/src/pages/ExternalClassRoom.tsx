@@ -42,6 +42,19 @@ function fmtElapsed(startedAt: number | null, now: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`
 }
 
+/** `https://<host>/j/<id>?pwd=X` → `zoommtg://<host>/join?confno=<id>&pwd=X`, or null. */
+function zoomAppUrl(meetUrl: string): string | null {
+  try {
+    const u = new URL(meetUrl)
+    const match = u.pathname.match(/^\/j\/(\d+)/i)
+    if (!match) return null
+    const pwd = u.searchParams.get('pwd')
+    return `zoommtg://${u.host}/join?confno=${match[1]}${pwd ? `&pwd=${encodeURIComponent(pwd)}` : ''}`
+  } catch {
+    return null
+  }
+}
+
 export default function ExternalClassRoom() {
   const { sessionId } = useParams<{ sessionId: string }>()
   const navigate = useNavigate()
@@ -214,8 +227,8 @@ export default function ExternalClassRoom() {
           </p>
           <h1 className="font-serif mt-1 text-[24px] font-semibold">{detail.title}</h1>
           <p className="font-ui mt-2 text-[13px] leading-relaxed text-muted">
-            Waiting for {detail.teacherName} to start the session. Your classroom loads here
-            automatically the moment it opens.
+            Waiting for {detail.teacherName} to start the session. The join button appears
+            here automatically the moment it opens.
           </p>
           <Link
             to={backPath}
@@ -228,7 +241,7 @@ export default function ExternalClassRoom() {
     )
   }
 
-  const iframeSrc = detail.embedUrl || detail.meetUrl
+  const zoomAppLink = detail.provider === 'zoom' ? zoomAppUrl(detail.meetUrl) : null
 
   return (
     <div className="flex h-[100dvh] flex-col bg-[#0b0908] text-white">
@@ -293,15 +306,73 @@ export default function ExternalClassRoom() {
         </div>
       </header>
 
-      <div className="relative min-h-0 flex-1 bg-black">
-        <iframe
-          src={iframeSrc}
-          title={`${detail.title} (${providerLabel})`}
-          allow="camera; microphone; display-capture; fullscreen; autoplay; clipboard-write; speaker-selection"
-          allowFullScreen
-          referrerPolicy="no-referrer-when-downgrade"
-          className="h-full w-full border-0"
-        />
+      {/* Meet/Zoom refuse unreliable framing, so this page is a launch hub: the meeting
+          opens in its own tab/app and this page keeps polling for the ended state. */}
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-4 sm:p-6">
+        <div className="w-full max-w-md rounded-xl border border-white/10 bg-white/[0.04] p-6 text-center sm:p-8">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-white/10 bg-white/5">
+            <Video size={26} className="text-white/85" />
+          </div>
+          <p className="font-ui mt-4 text-[11px] font-bold tracking-[0.1em] text-white/50 uppercase">
+            {providerLabel} · Live now
+          </p>
+          <h1 className="font-ui mt-1.5 text-[20px] leading-snug font-semibold">{detail.title}</h1>
+          <p className="font-ui mt-1 text-[13px] text-white/55">
+            {detail.teacherName} · {fmtElapsed(detail.startedAt, now)}
+          </p>
+
+          <button
+            type="button"
+            onClick={() => window.open(detail.meetUrl, '_blank', 'noopener,noreferrer')}
+            className="font-ui mt-6 inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-white px-5 py-3 text-[14px] font-semibold text-[#0b0908] transition-colors hover:bg-white/85"
+          >
+            <ExternalLink size={16} />
+            Open {providerLabel}
+          </button>
+
+          {zoomAppLink && (
+            <a
+              href={zoomAppLink}
+              className="font-ui mt-3 inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/15 px-5 py-3 text-[13.5px] font-semibold text-white/85 transition-colors hover:bg-white/10"
+            >
+              Open in the Zoom app
+            </a>
+          )}
+
+          <button
+            type="button"
+            onClick={openFallbackWindow}
+            className="font-ui mt-3 inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/15 px-5 py-3 text-[13.5px] font-semibold text-white/85 transition-colors hover:bg-white/10"
+          >
+            <ExternalLink size={15} />
+            Open in a side window
+          </button>
+
+          {detail.provider === 'zoom' && detail.embedUrl && (
+            <p className="mt-3">
+              <a
+                href={detail.embedUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-ui cursor-pointer text-[12.5px] font-medium text-white/55 underline underline-offset-2 hover:text-white/85"
+              >
+                Join in the browser instead
+              </a>
+            </p>
+          )}
+
+          <p className="font-ui mt-5 text-[12.5px] leading-relaxed text-white/45">
+            The class opens in a new tab. Keep this page open; it shows when the class ends.
+          </p>
+
+          {detail.isHost && (
+            <p className="font-ui mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-3 text-[12.5px] leading-relaxed text-white/60">
+              You are the host — start the meeting in {providerLabel} yourself, then use{' '}
+              <span className="font-semibold text-white/85">End class</span> above when you are
+              done.
+            </p>
+          )}
+        </div>
       </div>
     </div>
   )

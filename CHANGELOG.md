@@ -2,6 +2,13 @@
 
 ## Unreleased — 2026-12-15
 
+### External conference classes (Google Meet / Zoom)
+
+- **External classes are no longer shown inside Empirica.** Google Meet refuses to be framed and Zoom's web client is unreliable (and often blocked) in a frame, so the class page is now a launch hub: **Open Google Meet** / **Open Zoom** opens the meeting in a new tab, and "Open in a side window" remains as a secondary action.
+  - Zoom classes also show **Open in the Zoom app** (for `/j/<id>` links) and a small **Join in the browser instead** link to the Zoom web-client URL.
+  - Keep the Empirica page open while the class runs in the other tab; it keeps checking every 15 seconds and switches to the ended screen when the teacher ends the class.
+  - Access rules are unchanged: the meeting link is still only ever sent to the host, enrolled students and invite holders, and never appears on public share previews.
+
 ### Courses, invites, recording
 
 - **Course management.** Teachers and admins can now edit a course (details, price, installments, cover photo) and delete it.
