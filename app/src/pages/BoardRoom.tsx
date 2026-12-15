@@ -56,6 +56,7 @@ import { BoardModel, PAGE_W, SLIDE_H, isDark, pageStyle, uid, type Tab, type Too
 import { BoardSocket, type LinkStatus } from '../components/board/socket'
 import { BoardOps } from '../components/board/ops'
 import { MAX_PAGES, NOTES_ACCEPT, PAPER_ACCEPT, planImport } from '../components/board/importers'
+import { downloadBlob, exportBoardBackup, exportTabsPdf, sanitizeFileName } from '../components/board/export'
 
 interface BoardMeta {
   id: number
@@ -193,6 +194,7 @@ function LiveBoard({
   const [sizes, setSizes] = useState({ pen: PEN_SIZES[1], hl: HL_SIZES[1], eraser: ERASER_SIZES[1] })
   const [zoom, setZoom] = useState(100)
   const [importing, setImporting] = useState<{ title: string; done: number; total: number } | null>(null)
+  const [exporting, setExporting] = useState(false)
   const [closing, setClosing] = useState<Tab | null>(null)
   const [confirmEnd, setConfirmEnd] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -382,6 +384,39 @@ function LiveBoard({
       setLocalTab(tabId)
     }
     rerender()
+  }
+
+  /* ---- export (teacher): downloads render from the client model ---- */
+  const exportPdf = async (scope: 'tab' | 'all') => {
+    if (exporting) return
+    const tabs = scope === 'tab' ? (currentTab ? [currentTab] : []) : model.tabs
+    if (!tabs.length) return push('Nothing to export yet.', 'err')
+    setExporting(true)
+    try {
+      const blob = await exportTabsPdf(meta.id, model, tabs)
+      const base = sanitizeFileName(scope === 'tab' ? currentTab?.title || meta.title : meta.title, 'board-export')
+      downloadBlob(blob, `${base}.pdf`)
+      push('Board exported as PDF.')
+    } catch (e) {
+      push(e instanceof Error ? e.message : 'Export failed.', 'err')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const exportBackup = async () => {
+    if (exporting) return
+    if (!model.tabs.length) return push('Nothing to export yet.', 'err')
+    setExporting(true)
+    try {
+      const blob = await exportBoardBackup(meta.id, model, meta.title)
+      downloadBlob(blob, `${sanitizeFileName(meta.title, 'board-export')}-backup.zip`)
+      push('Board backup downloaded.')
+    } catch (e) {
+      push(e instanceof Error ? e.message : 'Export failed.', 'err')
+    } finally {
+      setExporting(false)
+    }
   }
 
   /* ---- teacher viewport broadcast (throttled) ---- */
@@ -1096,6 +1131,9 @@ function LiveBoard({
               onAddPage={currentTab && (currentTab.kind === 'whiteboard' || currentTab.kind === 'graph') ? addPage : null}
               page={look}
               onPage={changePage}
+              onExportPdf={exportPdf}
+              onExportBackup={exportBackup}
+              exporting={exporting}
             />
             <RadialMenu onPick={onLaunch} busy={!!importing} />
             <StudentsPanel

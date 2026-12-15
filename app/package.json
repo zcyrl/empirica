@@ -12,6 +12,7 @@
   "dependencies": {
     "@livekit/components-react": "^2.9.24",
     "hls.js": "^1.7.4",
+    "jspdf": "^4.2.1",
     "livekit-client": "^2.23.0",
     "lucide-react": "^1.63.0",
     "pdfjs-dist": "^6.5.438",
