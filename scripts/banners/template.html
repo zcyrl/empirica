@@ -1,0 +1,62 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Inter:wght@500;600&family=Caveat:wght@600;700&display=block" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 1500px; height: 500px; overflow: hidden; }
+  body {
+    position: relative;
+    background-color: #f6efe4;
+    background-image:
+      linear-gradient(#e6dccd 1px, transparent 1px),
+      linear-gradient(90deg, #e6dccd 1px, transparent 1px);
+    background-size: 30px 30px;
+    background-position: -1px -1px;
+    font-family: Inter, sans-serif;
+    color: #2a1d16;
+  }
+  /* exercise-book margin */
+  .margin { position: absolute; left: 118px; top: 0; bottom: 0; width: 2px; background: #e8a79a; }
+  .brand { position: absolute; left: 170px; top: 64px; display: flex; align-items: center; gap: 12px; }
+  .brand svg { width: 38px; height: 38px; }
+  .brand span { font-family: Fraunces, serif; font-weight: 700; font-size: 28px; letter-spacing: -0.2px; }
+  .title {
+    position: absolute; left: 168px; top: 150px; width: 820px;
+    font-family: Fraunces, serif; font-weight: 700; line-height: 0.98;
+    letter-spacing: -2px; font-size: 118px; font-variation-settings: "opsz" 144;
+  }
+  .code {
+    position: absolute; left: 176px; top: 300px;
+    font-family: Caveat, cursive; font-weight: 700; font-size: 74px; color: #b8673d;
+    transform: rotate(-3deg); transform-origin: left center; white-space: nowrap;
+  }
+  .code svg { position: absolute; left: -6px; bottom: -6px; overflow: visible; }
+  .meta { position: absolute; right: 120px; bottom: 58px; font-weight: 500; font-size: 26px; color: #7a6a5d; }
+  .meta b { font-weight: 600; color: #2a1d16; }
+  .art { position: absolute; right: 120px; top: 70px; width: 360px; height: 330px; }
+  .art svg { width: 100%; height: 100%; overflow: visible; }
+  .art * { vector-effect: non-scaling-stroke; }
+  .tile-avatar { display: none; }
+  body.avatar { width: 512px; height: 512px; }
+  body.avatar > :not(.tile-avatar) { display: none; }
+  body.avatar .tile-avatar { display: block; position: absolute; inset: 0; }
+  body.avatar .tile-avatar .margin { left: 70px; }
+  body.avatar .tile-avatar .art { left: 96px; top: 86px; right: auto; width: 340px; height: 340px; }
+</style>
+</head>
+<body>
+  <div class="margin"></div>
+  <div class="brand">
+    <svg viewBox="0 0 120 120"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f1c9a5"/><stop offset="1" stop-color="#9a5f3a"/></linearGradient><linearGradient id="s" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff6ea"/><stop offset="1" stop-color="#f3c79a"/></linearGradient></defs><polygon points="60,6 106,33 106,87 60,114 14,87 14,33" fill="url(#g)"/><polygon points="60,6 106,33 60,60 14,33" fill="#fff" opacity=".22"/><polygon points="14,33 60,60 60,114 14,87" fill="#000" opacity=".12"/><path transform="translate(36 36) scale(2)" fill="url(#s)" d="M12 0C12.9 6.6 17.4 11.1 24 12C17.4 12.9 12.9 17.4 12 24C11.1 17.4 6.6 12.9 0 12C6.6 11.1 11.1 6.6 12 0Z"/></svg>
+    <span>Empirica</span>
+  </div>
+  <div class="title" id="title"></div>
+  <div class="code" id="code"></div>
+  <div class="meta" id="meta"></div>
+  <div class="art" id="art"></div>
+  <div class="tile-avatar"><div class="margin"></div><div class="art" id="art2"></div></div>
+</body>
+</html>

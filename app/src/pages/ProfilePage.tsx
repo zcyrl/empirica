@@ -20,6 +20,7 @@ import {
   EyeOff,
   Bell,
   Loader2,
+  LayoutTemplate,
 } from 'lucide-react'
 import { useAuthStore, isTeacher, isTherapist } from '../store/authStore'
 import { useHideEmail } from '../store/emailPrivacyStore'
@@ -28,6 +29,8 @@ import { processAvatarImage, processBannerImage } from '../lib/imageUtils'
 import { maskEmail } from '../lib/maskEmail'
 import { api } from '../lib/api'
 import { cn } from '../lib/cn'
+import DefaultBannerPicker from '../components/DefaultBannerPicker'
+import type { DefaultBanner } from '../data/defaultBanners'
 import type { Overview } from '../lib/types'
 
 export default function ProfilePage() {
@@ -44,6 +47,7 @@ export default function ProfilePage() {
 
   // Uploading state
   const [isUploadingBanner, setIsUploadingBanner] = useState(false)
+  const [pickingBanner, setPickingBanner] = useState(false)
   const [isUploadingPfp, setIsUploadingPfp] = useState(false)
   const [idCopied, setIdCopied] = useState(false)
 
@@ -180,6 +184,20 @@ export default function ProfilePage() {
     } finally {
       setIsUploadingBanner(false)
       if (bannerInputRef.current) bannerInputRef.current.value = ''
+    }
+  }
+
+  // Pick one of the default subject banners
+  const handlePickBanner = async (banner: DefaultBanner) => {
+    setPickingBanner(false)
+    try {
+      setIsUploadingBanner(true)
+      await updateProfile({ bannerUrl: banner.url })
+      push(`Profile banner set to ${banner.name} ${banner.code} ✓`)
+    } catch (err: unknown) {
+      push(err instanceof Error ? err.message : 'Failed to set banner', 'err')
+    } finally {
+      setIsUploadingBanner(false)
     }
   }
 
@@ -357,7 +375,17 @@ export default function ProfilePage() {
               title="Upload custom banner (max 1080p · 10MB)"
             >
               <Camera size={13} />
-              <span>{isUploadingBanner ? 'Uploading...' : user?.bannerUrl ? 'Change Banner' : 'Add Banner'}</span>
+              <span>{isUploadingBanner ? 'Uploading...' : user?.bannerUrl ? 'Upload' : 'Upload Banner'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPickingBanner(true)}
+              disabled={isUploadingBanner}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/20 bg-black/60 px-3 py-1.5 text-[12px] font-semibold text-white backdrop-blur-md hover:bg-black/80 transition-all cursor-pointer shadow-sm disabled:opacity-50"
+              title="Choose one of the subject banners"
+            >
+              <LayoutTemplate size={13} />
+              <span>Choose</span>
             </button>
             {user?.bannerUrl && (
               <button
@@ -370,6 +398,14 @@ export default function ProfilePage() {
               </button>
             )}
           </div>
+          )}
+
+          {pickingBanner && (
+            <DefaultBannerPicker
+              selectedUrl={user?.bannerUrl}
+              onPick={(b) => void handlePickBanner(b)}
+              onClose={() => setPickingBanner(false)}
+            />
           )}
 
           {/* Hidden Banner File Input */}

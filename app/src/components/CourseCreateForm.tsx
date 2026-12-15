@@ -1,6 +1,9 @@
-import { ChangeEvent, FormEvent, useRef, useState } from 'react'
+import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import { useToastStore } from '../store/toastStore'
+import { useAuthStore } from '../store/authStore'
+import { defaultBannerFor } from '../data/defaultBanners'
+import DefaultBannerPicker from './DefaultBannerPicker'
 import { processCourseBannerImage } from '../lib/imageUtils'
 import {
   formatEgp,
@@ -15,7 +18,7 @@ import {
   type Board,
   type LevelTag,
 } from '../data/syllabusSeeds'
-import { ImagePlus, Loader2, Trash2 } from 'lucide-react'
+import { ImagePlus, LayoutTemplate, Loader2, Trash2 } from 'lucide-react'
 
 export interface CourseTeacherOption {
   id: number
@@ -92,6 +95,12 @@ export default function CourseCreateForm({
   const [bannerUrl, setBannerUrl] = useState<string | null>(editCourse?.bannerUrl ?? null)
   /** Only send the cover when it changed (it can be a large data URL). */
   const [bannerChanged, setBannerChanged] = useState(false)
+  /**
+   * New courses follow their subject's default banner until the teacher picks,
+   * uploads or removes one. Editing never swaps an existing cover by itself.
+   */
+  const [bannerAuto, setBannerAuto] = useState(!editCourse)
+  const [pickingBanner, setPickingBanner] = useState(false)
   const [teacherId, setTeacherId] = useState('')
   const editAmounts = editCourse?.installmentAmountsMinor ?? []
   const editCustom = editAmounts.length > 1 && editAmounts.some((a) => a !== editAmounts[0])
@@ -144,6 +153,14 @@ export default function CourseCreateForm({
       ? [{ ...(catalogueSubjects[0] ?? {}), code: form.subjectCode, name: editCourse.subject } as (typeof catalogueSubjects)[number], ...catalogueSubjects]
       : catalogueSubjects
   const selectedSubject = subjects.find((s) => s.code === form.subjectCode) ?? subjects[0] ?? null
+  const subjectBanner = defaultBannerFor(selectedSubject?.code)
+
+  useEffect(() => {
+    if (!bannerAuto) return
+    const next = subjectBanner?.url ?? null
+    setBannerUrl((current) => (current === next ? current : next))
+    setBannerChanged(true)
+  }, [bannerAuto, subjectBanner?.url])
 
   let equalSchedule: number[] = []
   let equalError = ''
@@ -199,6 +216,7 @@ export default function CourseCreateForm({
     setUploadingBanner(true)
     try {
       const processed = await processCourseBannerImage(file)
+      setBannerAuto(false)
       setBannerUrl(processed.dataUrl)
       setBannerChanged(true)
     } catch (err) {
@@ -225,7 +243,7 @@ export default function CourseCreateForm({
     }
     setBusy(true)
     try {
-      await api(editing ? editEndpoint! : adminMode ? '/api/admin/courses' : '/api/teacher/courses', {
+      const res = await api<{ profile?: { bannerUrl?: string; avatarUrl?: string } }>(editing ? editEndpoint! : adminMode ? '/api/admin/courses' : '/api/teacher/courses', {
         method: editing ? 'PUT' : 'POST',
         body: JSON.stringify({
           ...(adminMode ? { teacherId: Number(teacherId) } : {}),
@@ -245,6 +263,11 @@ export default function CourseCreateForm({
           ...(editing ? (bannerChanged ? { bannerUrl } : {}) : { bannerUrl }),
         }),
       })
+      // The server gives a teacher with an empty profile this subject's banner / avatar.
+      const filled = res?.profile
+      if (filled && (filled.bannerUrl || filled.avatarUrl)) {
+        useAuthStore.setState((state) => (state.user ? { user: { ...state.user, ...filled } } : state))
+      }
       push(editing ? 'Course updated.' : successMessage)
       onCreated?.()
     } catch (err) {
@@ -310,7 +333,7 @@ export default function CourseCreateForm({
           )}
           {bannerUrl && !uploadingBanner && (
             <span className="font-ui absolute right-1.5 bottom-1.5 rounded-md bg-black/55 px-2 py-0.5 text-[10.5px] font-semibold text-white opacity-0 transition-opacity group-hover:opacity-100">
-              Change photo
+              Upload a photo
             </span>
           )}
         </div>
@@ -321,17 +344,57 @@ export default function CourseCreateForm({
           className="hidden"
           onChange={handleBanner}
         />
-        {bannerUrl && (
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
           <button
             type="button"
-            onClick={() => {
-              setBannerUrl(null)
-              setBannerChanged(true)
-            }}
-            className="font-ui text-muted mt-1 inline-flex items-center gap-1 text-[11px] font-semibold hover:text-red-500"
+            onClick={() => setPickingBanner(true)}
+            className="font-ui text-accent inline-flex items-center gap-1 text-[11px] font-semibold hover:underline cursor-pointer"
           >
-            <Trash2 size={11} /> Remove banner
+            <LayoutTemplate size={11} /> Choose a default banner
           </button>
+          {subjectBanner && bannerUrl !== subjectBanner.url && (
+            <button
+              type="button"
+              onClick={() => {
+                setBannerAuto(true)
+              }}
+              className="font-ui text-muted hover:text-text text-[11px] font-semibold cursor-pointer"
+            >
+              Use the {subjectBanner.code} banner
+            </button>
+          )}
+          {bannerUrl && (
+            <button
+              type="button"
+              onClick={() => {
+                setBannerAuto(false)
+                setBannerUrl(null)
+                setBannerChanged(true)
+              }}
+              className="font-ui text-muted inline-flex items-center gap-1 text-[11px] font-semibold hover:text-red-500 cursor-pointer"
+            >
+              <Trash2 size={11} /> Remove banner
+            </button>
+          )}
+        </div>
+        {!editing && bannerAuto && subjectBanner && (
+          <p className="font-ui text-muted mt-1 text-[11px]">
+            Follows the subject you choose. If {adminMode ? "the teacher's" : 'your'} profile has no banner or photo yet, it
+            gets this subject's too.
+          </p>
+        )}
+        {pickingBanner && (
+          <DefaultBannerPicker
+            selectedUrl={bannerUrl}
+            preferredCodes={selectedSubject ? [selectedSubject.code] : []}
+            onPick={(b) => {
+              setBannerAuto(false)
+              setBannerUrl(b.url)
+              setBannerChanged(true)
+              setPickingBanner(false)
+            }}
+            onClose={() => setPickingBanner(false)}
+          />
         )}
       </div>
 

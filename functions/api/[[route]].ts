@@ -44,6 +44,7 @@ import {
   validateSenderNumber,
 } from './_payments.js'
 import { scanPaymentReminders } from './_payment-reminders.js'
+import { defaultBannerForCode, isDefaultBannerUrl } from './_default-banners.js'
 import {
   CONFERENCE_MODES,
   PLANS as ROOM_PLANS,
@@ -3184,8 +3185,87 @@ interface CourseEditBody {
   installmentIntervalDays?: number
   installmentAmounts?: unknown
   description?: string
-  /** undefined = keep, null = remove, data URL = replace */
+  /** undefined = keep, null = remove, data URL or default banner path = replace */
   bannerUrl?: string | null
+}
+
+/**
+ * A course cover from a request body: an uploaded image (data URL, ≤1.5 MB) or
+ * one of our own default subject banners (exact allow-listed path).
+ * Returns undefined when the value is neither.
+ */
+function parseCourseBanner(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const b = value.trim()
+  if (isDefaultBannerUrl(b)) return b
+  if (b.length <= 1_500_000 && SAFE_DATA_IMAGE_RE.test(b)) return b
+  return undefined
+}
+
+/**
+ * Cover for a new course: what the teacher chose, or — when the request does
+ * not mention a banner at all — the default banner for the subject code.
+ * An explicit null keeps the course without a cover.
+ */
+function newCourseBanner(value: unknown, subjectCode: string | null): string | null {
+  if (value === undefined) return defaultBannerForCode(subjectCode)?.banner ?? null
+  return parseCourseBanner(value) ?? null
+}
+
+/**
+ * After a course is created, give its teacher the subject's default banner and
+ * avatar where their profile has none yet. Never overwrites anything they set:
+ * the empty checks are in the UPDATE itself. Returns what was filled.
+ */
+async function fillTeacherProfileDefaults(
+  env: Env,
+  teacherId: number,
+  subjectCode: string | null,
+): Promise<{ bannerUrl?: string; avatarUrl?: string }> {
+  const defaults = defaultBannerForCode(subjectCode)
+  if (!defaults) return {}
+  const row = await env.DB.prepare(
+    `SELECT t.user_id, t.avatar_url AS teacher_avatar, u.avatar_url AS user_avatar, u.banner_url, u.role, u.is_admin
+       FROM teachers t LEFT JOIN users u ON u.id = t.user_id WHERE t.id = ?1`,
+  )
+    .bind(teacherId)
+    .first<{
+      user_id: string | null
+      teacher_avatar: string | null
+      user_avatar: string | null
+      banner_url: string | null
+      role: string | null
+      is_admin: number | null
+    }>()
+  if (!row) return {}
+  const filled: { bannerUrl?: string; avatarUrl?: string } = {}
+  const hasUser = row.user_id !== null && row.role !== null
+  if (hasUser && !row.banner_url && canHaveBanner(row)) {
+    const res = await env.DB.prepare(
+      "UPDATE users SET banner_url = ?1 WHERE id = ?2 AND (banner_url IS NULL OR banner_url = '')",
+    )
+      .bind(defaults.banner, row.user_id)
+      .run()
+    if (res.meta.changes) filled.bannerUrl = defaults.banner
+  }
+  // The course card shows COALESCE(user avatar, teacher avatar): only fill when both are empty.
+  if (!row.user_avatar && !row.teacher_avatar) {
+    if (hasUser) {
+      const res = await env.DB.prepare(
+        "UPDATE users SET avatar_url = ?1 WHERE id = ?2 AND (avatar_url IS NULL OR avatar_url = '')",
+      )
+        .bind(defaults.avatar, row.user_id)
+        .run()
+      if (res.meta.changes) filled.avatarUrl = defaults.avatar
+    }
+    const res = await env.DB.prepare(
+      "UPDATE teachers SET avatar_url = ?1 WHERE id = ?2 AND (avatar_url IS NULL OR avatar_url = '')",
+    )
+      .bind(defaults.avatar, teacherId)
+      .run()
+    if (!hasUser && res.meta.changes) filled.avatarUrl = defaults.avatar
+  }
+  return filled
 }
 
 /**
@@ -3229,8 +3309,8 @@ async function saveCourseEdits(
   if (body.bannerUrl === null) {
     bannerSql = ', banner_url = NULL'
   } else if (typeof body.bannerUrl === 'string') {
-    const b = body.bannerUrl.trim()
-    if (b.length > 1_500_000 || !SAFE_DATA_IMAGE_RE.test(b))
+    const b = parseCourseBanner(body.bannerUrl)
+    if (!b)
       return { ok: false, status: 400, error: 'The cover photo must be a PNG, JPEG or WebP image under 1.5 MB.' }
     bannerSql = `, banner_url = ?${params.length + 1}`
     params.push(b)
@@ -4331,12 +4411,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           409,
         )
 
-      const bannerUrl =
-        typeof body.bannerUrl === 'string' &&
-        body.bannerUrl.length <= 1_500_000 &&
-        SAFE_DATA_IMAGE_RE.test(body.bannerUrl.trim())
-          ? body.bannerUrl.trim()
-          : null
+      const bannerUrl = newCourseBanner(body.bannerUrl, subjectCode || null)
       const res = await env.DB.prepare(
         'INSERT INTO courses (teacher_id, name, subject, subject_code, board, level, exam_session, price, installments, installment_interval_days, installment_amounts_minor, description, banner_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)',
       )
@@ -4358,6 +4433,9 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         )
         .run()
       await auditAdmin(env, user.id, 'course.create', String(res.meta.last_row_id), String(teacherId))
+      await fillTeacherProfileDefaults(env, teacherId, subjectCode || null).catch((err) => {
+        console.error('Default profile banner failed:', err)
+      })
       return json({ ok: true, id: res.meta.last_row_id, teacherId, teacherName: teacher.name })
     }
 
@@ -7655,12 +7733,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           },
           403,
         )
-      const bannerUrl =
-        typeof body.bannerUrl === 'string' &&
-        body.bannerUrl.length <= 1_500_000 &&
-        SAFE_DATA_IMAGE_RE.test(body.bannerUrl.trim())
-          ? body.bannerUrl.trim()
-          : null
+      const bannerUrl = newCourseBanner(body.bannerUrl, subjectCode || null)
       const res = await env.DB.prepare(
         'INSERT INTO courses (teacher_id, name, subject, subject_code, board, level, exam_session, price, installments, installment_interval_days, installment_amounts_minor, description, banner_url, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)',
       )
@@ -7681,7 +7754,12 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           Date.now(),
         )
         .run()
-      return json({ ok: true, id: res.meta.last_row_id })
+      // Empty profile slots get the subject's banner / avatar (never overwrites).
+      const profile = await fillTeacherProfileDefaults(env, room.id, subjectCode || null).catch((err) => {
+        console.error('Default profile banner failed:', err)
+        return {}
+      })
+      return json({ ok: true, id: res.meta.last_row_id, profile })
     }
 
     const teacherCourse = path.match(/^\/api\/teacher\/courses\/(\d+)$/)
