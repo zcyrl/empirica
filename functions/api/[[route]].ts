@@ -45,6 +45,7 @@ import {
 } from './_payments.js'
 import { scanPaymentReminders } from './_payment-reminders.js'
 import { defaultBannerForCode, isDefaultBannerUrl } from './_default-banners.js'
+import { examSessionError } from './_course-sessions.js'
 import {
   CONFERENCE_MODES,
   PLANS as ROOM_PLANS,
@@ -3330,6 +3331,9 @@ async function saveCourseEdits(
   const subject = clean(body.subject, 60)
   const level = clean(body.level, 60)
   if (!name || !subject || !level) return { ok: false, status: 400, error: 'Name, subject and level are required.' }
+  const examSession = clean(body.examSession, 40) || null
+  const sessionError = examSessionError(body.board, examSession)
+  if (sessionError) return { ok: false, status: 400, error: sessionError }
   const terms = parseCoursePaymentTerms(body.price, body.installments, body.installmentIntervalDays, body.installmentAmounts)
   if (terms.error) return { ok: false, status: 400, error: terms.error }
   if (terms.price && !teacher.hasInstapay)
@@ -3346,7 +3350,7 @@ async function saveCourseEdits(
     clean(body.subjectCode, 30) || null,
     clean(body.board, 40) || null,
     level,
-    clean(body.examSession, 40) || null,
+    examSession,
     terms.price,
     terms.installments,
     terms.intervalDays,
@@ -4495,6 +4499,9 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       const level = clean(body.level, 60)
       if (!name || !subject || !level)
         return json({ error: 'Name, subject and level are required.' }, 400)
+      const examSession = clean(body.examSession, 40) || null
+      const sessionError = examSessionError(board, examSession)
+      if (sessionError) return json({ error: sessionError }, 400)
       const terms = parseCoursePaymentTerms(
         body.price,
         body.installments,
@@ -4527,7 +4534,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           subjectCode || null,
           board || null,
           level,
-          clean(body.examSession, 40) || null,
+          examSession,
           terms.price,
           terms.installments,
           terms.intervalDays,
@@ -7837,6 +7844,9 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       const board = clean(body.board, 40)
       const level = clean(body.level, 60)
       if (!name || !subject || !level) return json({ error: 'Name, subject and level are required.' }, 400)
+      const examSession = clean(body.examSession, 40) || null
+      const sessionError = examSessionError(board, examSession)
+      if (sessionError) return json({ error: sessionError }, 400)
       const terms = parseCoursePaymentTerms(
         body.price,
         body.installments,
@@ -7872,7 +7882,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           subjectCode || null,
           board || null,
           level,
-          clean(body.examSession, 40) || null,
+          examSession,
           terms.price,
           terms.installments,
           terms.intervalDays,

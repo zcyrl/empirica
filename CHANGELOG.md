@@ -2,6 +2,13 @@
 
 ## Unreleased — 2026-12-15
 
+### Teacher Room course cards & floating Add/Edit course studio
+
+- **Your courses at a glance.** The Teacher Room now lists the room's current courses as themed cards (subject category icon, name, subject/code, exam session, lesson count, price or Free, board and level badges, verification status and admin note when rejected) with an **Edit** button on every card. **Add course** sits in the same panel; both open a floating, animated Course Studio dialog.
+- **Subject picker in the Past Paper Tracker style.** Step 1 searches the full 140-subject catalogue by name or code, has a filter icon opening a board/level panel with live per-option counts, shows how many subjects are currently available, and renders subjects as cards (category icon, syllabus topic count, code/board/level badges, official specification link) with a selected state and Continue button.
+- **Details, cover and calendar exam-session picker.** Step 2 shows the chosen subject strip, cover preview (click to zoom, upload, default banner picker, remove), course name, price, installment split, description and an **exam session** field that opens a floating calendar window grouped by year. New courses default to **May/Jun 2027**; past sessions are disabled and **January is disabled for Cambridge, AQA and OCR** (Edexcel qualifications offer January) with an explanation on each option and in the popup.
+- **Board-aware validation everywhere.** The teacher create/edit and admin create/edit routes share a server-side `examSessionError` guard (valid session label; January only for Edexcel), and the Overview/Admin course form uses the same upcoming-session and board-availability helpers.
+
 ### Course separation, verification workflow & catalogue updates
 
 - **Courses are now separated across the Teacher Portal.** Live Sessions, Upload Lessons, Assign Homework, My Students and History each carry a course selector/filter and show the course name badge, so teachers running several courses no longer see one mixed list. Live/board session creation (scheduled and instant) accepts an optional `courseId` owned by the teacher's room and defaults to their first course; existing sessions stay as general sessions. Migration: `2026-12-15-course-approval-and-session-course.sql` (`npm run db:migrate:course-approval`).

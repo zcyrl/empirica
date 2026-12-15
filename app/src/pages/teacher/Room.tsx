@@ -4,7 +4,7 @@ import { api } from '../../lib/api'
 import { useAuthStore } from '../../store/authStore'
 import { useToastStore } from '../../store/toastStore'
 import Splash from '../../components/Splash'
-import CourseCreateForm from '../../components/CourseCreateForm'
+import RoomCoursesPanel from '../../components/RoomCoursesPanel'
 import InstaPayLogo from '../../components/InstaPayLogo'
 import PlanIcon, { type PlanTier } from '../../components/PlanIcon'
 import OnboardingTour, { type TourStep } from '../../components/OnboardingTour'
@@ -22,6 +22,7 @@ import {
   type InstapayState,
 } from '../../components/InstapaySetup'
 import { formatCairoDate, formatCairoDateTime, statusLabel, statusTone } from '../../lib/payments'
+import type { Course } from '../../lib/types'
 import { cn } from '../../lib/cn'
 import {
   ArrowRight,
@@ -117,7 +118,7 @@ export default function TeacherRoom() {
   const [tourOpen, setTourOpen] = useState(false)
   const markedWelcomeKeyRef = useRef<string | null>(null)
   const [busyPlan, setBusyPlan] = useState<string | null>(null)
-  const [showCourse, setShowCourse] = useState(false)
+  const [myCourses, setMyCourses] = useState<Course[]>([])
   const [showUpgrade, setShowUpgrade] = useState(false)
   const [instapayOpen, setInstapayOpen] = useState(false)
   const [extUrlInput, setExtUrlInput] = useState('')
@@ -152,6 +153,9 @@ export default function TeacherRoom() {
     api<RoomPaymentSummary[]>('/api/teacher/room/payments')
       .then(setPayments)
       .catch(() => setPayments([]))
+    api<Course[]>('/api/teacher/my-courses')
+      .then(setMyCourses)
+      .catch(() => setMyCourses([]))
   }, [push])
 
   useEffect(() => {
@@ -282,7 +286,7 @@ export default function TeacherRoom() {
         body: 'Create courses inside your private room with full syllabus structure, encrypted HLS video lessons, and flexible student installments.',
         painting: 'scriptorium',
         preferredSide: 'left',
-        interactiveHint: 'Tap + New course or click Next',
+        interactiveHint: 'Tap + Add course or click Next',
         onTargetInteract: 'advance',
         badge: 'Step 2 · Courses',
       },
@@ -611,38 +615,12 @@ export default function TeacherRoom() {
             </div>
           </div>
 
-          {/* Full-width course creation base directly under the current subscription */}
-          <div
-            data-tour="room-add-course"
-            className="rounded-card border-border bg-surface/80 border p-6"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0">
-                <h3 className="text-[18px] font-semibold">Add a course</h3>
-                <p className="font-ui mt-1 max-w-2xl text-[12.5px] text-muted">
-                  Courses live inside your room — no other teacher can see or edit them. New courses are sent to the
-                  admin for verification before they appear in the public catalogue.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowCourse((v) => !v)}
-                className="bg-accent hover:bg-accent-hover font-ui inline-flex shrink-0 items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-[13px] font-semibold text-white dark:text-bg cursor-pointer"
-              >
-                <Plus size={15} /> {showCourse ? 'Close' : 'New course'}
-              </button>
-            </div>
-            {showCourse && (
-              <div className="mt-4">
-                <CourseCreateForm
-                  onCreated={() => {
-                    setShowCourse(false)
-                    reload()
-                  }}
-                />
-              </div>
-            )}
-          </div>
+          {/* Teacher course cards + floating Add/Edit course studio */}
+          <RoomCoursesPanel
+            courses={myCourses}
+            maxCourses={state.plan.maxCourses}
+            onReload={reload}
+          />
 
           {/* Upgrade / renew prices stay collapsed until requested */}
           <section className="space-y-0">

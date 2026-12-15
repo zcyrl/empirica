@@ -21,6 +21,11 @@ import {
   type Board,
   type LevelTag,
 } from '../data/syllabusSeeds'
+import {
+  defaultExamSession,
+  examSessionIssue,
+  examSessionsForBoard,
+} from '../lib/examSessions'
 import { ImagePlus, LayoutTemplate, Loader2, Trash2, X, ZoomIn } from 'lucide-react'
 
 export interface CourseTeacherOption {
@@ -56,31 +61,6 @@ interface Props {
   /** PUT endpoint for edit mode, e.g. /api/teacher/courses/12 or /api/admin/courses/12 */
   editEndpoint?: string
   onCancel?: () => void
-}
-
-/** Exam session label plus the month it finishes (0-based). */
-const SESSION_MONTHS = [
-  { label: 'Jan', endMonth: 0 },
-  { label: 'May/Jun', endMonth: 5 },
-  { label: 'Oct/Nov', endMonth: 10 },
-] as const
-
-/** Current and upcoming exam sessions only — past sessions are meaningless. */
-function examSessionOptions(now = new Date()): string[] {
-  const year = now.getFullYear()
-  const month = now.getMonth()
-  const options: string[] = []
-  for (let y = year; y <= year + 2; y++) {
-    for (const { label, endMonth } of SESSION_MONTHS) {
-      if (y === year && endMonth < month) continue
-      options.push(`${label} ${y}`)
-    }
-  }
-  return options
-}
-
-function defaultExamSession(): string {
-  return examSessionOptions()[0] ?? `Jan ${new Date().getFullYear() + 1}`
 }
 
 const firstLevel = (board: Board) => levelsForBoard(board)[0] ?? 'IGCSE'
@@ -124,11 +104,14 @@ export default function CourseCreateForm({
     editCustom ? [0, 1, 2].map((i) => (editAmounts[i] ? String(editAmounts[i] / 100) : '')) : ['', '', ''],
   )
   const bannerInput = useRef<HTMLInputElement>(null)
+  const editInitialBoard: Board | null = editCourse
+    ? (CATALOGUE_BOARDS as string[]).includes(editCourse.board ?? '')
+      ? (editCourse.board as Board)
+      : CATALOGUE_BOARDS[0]
+    : null
   const [form, setForm] = useState(() => {
     if (editCourse) {
-      const board = (CATALOGUE_BOARDS as string[]).includes(editCourse.board ?? '')
-        ? (editCourse.board as Board)
-        : CATALOGUE_BOARDS[0]
+      const board = editInitialBoard ?? CATALOGUE_BOARDS[0]
       const level = (levelsForBoard(board) as string[]).includes(editCourse.level)
         ? (editCourse.level as LevelTag)
         : firstLevel(board)
@@ -168,7 +151,15 @@ export default function CourseCreateForm({
       ? [{ ...(catalogueSubjects[0] ?? {}), code: form.subjectCode, name: editCourse.subject } as (typeof catalogueSubjects)[number], ...catalogueSubjects]
       : catalogueSubjects
   const selectedSubject = subjects.find((s) => s.code === form.subjectCode) ?? subjects[0] ?? null
-  const upcomingSessions = examSessionOptions()
+  const upcomingSessions = examSessionsForBoard(form.board)
+  const sessionIssue = examSessionIssue(form.board, form.examSession)
+  const keepingSavedPastSession = Boolean(
+    editing &&
+      editCourse &&
+      form.board === editInitialBoard &&
+      form.examSession === editCourse.examSession &&
+      sessionIssue?.code === 'past',
+  )
   const sessionOptions =
     editing && form.examSession && !upcomingSessions.includes(form.examSession)
       ? [form.examSession, ...upcomingSessions]
@@ -262,7 +253,10 @@ export default function CourseCreateForm({
       const subjectCode = nextSubjects.some((s) => s.code === f.subjectCode)
         ? f.subjectCode
         : firstSubjectCode(nextBoard, level as LevelTag)
-      return { ...f, board: nextBoard, level, subjectCode }
+      const examSession = examSessionIssue(nextBoard, f.examSession)
+        ? defaultExamSession()
+        : f.examSession
+      return { ...f, board: nextBoard, level, subjectCode, examSession }
     })
   }
 
@@ -306,6 +300,10 @@ export default function CourseCreateForm({
     }
     if (adminMode && !teacherId) {
       push('Choose the teacher who owns this course.', 'err')
+      return
+    }
+    if (sessionIssue && !keepingSavedPastSession) {
+      push(sessionIssue.message, 'err')
       return
     }
     if (Number(form.price) > 0 && form.installments > 1 && scheduleError) {
@@ -618,6 +616,11 @@ export default function CourseCreateForm({
               </option>
             ))}
           </select>
+          {sessionIssue && !keepingSavedPastSession && (
+            <span className="font-ui text-[10.5px] font-medium text-red-600 dark:text-red-400">
+              {sessionIssue.message}
+            </span>
+          )}
         </label>
         <label className={label}>
           Price (EGP, 0 = free)
