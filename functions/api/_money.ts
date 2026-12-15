@@ -1122,6 +1122,8 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
           `SELECT teacher_id,
                   SUM(CASE WHEN kind = 'live_ping' THEN duration_sec * participants ELSE 0 END) AS live_psec,
                   SUM(CASE WHEN kind = 'live_ping' THEN bytes_estimated ELSE 0 END) AS live_bytes,
+                  SUM(CASE WHEN kind = 'live_rt_ping' THEN duration_sec * participants ELSE 0 END) AS live_rt_psec,
+                  SUM(CASE WHEN kind = 'live_rt_ping' THEN bytes_estimated ELSE 0 END) AS live_rt_bytes,
                   SUM(CASE WHEN kind = 'board_ping' THEN duration_sec * participants ELSE 0 END) AS board_psec,
                   SUM(CASE WHEN kind = 'board_ping' THEN bytes_estimated ELSE 0 END) AS board_bytes,
                   SUM(CASE WHEN kind = 'board_rt_ping' THEN duration_sec * participants ELSE 0 END) AS rt_psec,
@@ -1138,6 +1140,8 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
             teacher_id: number
             live_psec: number
             live_bytes: number
+            live_rt_psec: number
+            live_rt_bytes: number
             board_psec: number
             board_bytes: number
             rt_psec: number
@@ -1153,7 +1157,7 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
              COALESCE(SUM(CASE WHEN kind IN ('live_ping', 'board_ping') THEN bytes_estimated ELSE 0 END), 0) AS bytes,
              COALESCE(SUM(CASE WHEN kind = 'email_sent' THEN 1 ELSE 0 END), 0) AS emails,
              COALESCE(SUM(CASE WHEN kind IN ('board_ping', 'board_rt_ping') THEN 1 ELSE 0 END), 0) AS board_pings,
-             COALESCE(SUM(CASE WHEN kind = 'board_rt_ping' THEN bytes_estimated ELSE 0 END), 0) AS rt_bytes
+             COALESCE(SUM(CASE WHEN kind IN ('board_rt_ping', 'live_rt_ping') THEN bytes_estimated ELSE 0 END), 0) AS rt_bytes
            FROM room_usage_logs WHERE created_at >= ?1`,
         )
           .bind(monthStart)
@@ -1201,6 +1205,8 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
         teacher_id: number
         live_psec: number
         live_bytes: number
+        live_rt_psec: number
+        live_rt_bytes: number
         board_psec: number
         board_bytes: number
         rt_psec: number
@@ -1244,6 +1250,9 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
       const boardSessions = sessRow?.board_sessions ?? 0
       const liveMins = Math.round(((useRow?.live_psec ?? 0) / 60) * 10) / 10
       const liveGb = Number(((useRow?.live_bytes ?? 0) / (1024 * 1024 * 1024)).toFixed(3))
+      // Live classes on Cloudflare Realtime (`live_rt_ping`): egress GB only.
+      const liveRtMins = Math.round(((useRow?.live_rt_psec ?? 0) / 60) * 10) / 10
+      const liveRtGb = Number(((useRow?.live_rt_bytes ?? 0) / (1024 * 1024 * 1024)).toFixed(3))
       // Board voice: LiveKit (fallback, `board_ping`) or Cloudflare Realtime (`board_rt_ping`).
       const lkBoardMins = Math.round(((useRow?.board_psec ?? 0) / 60) * 10) / 10
       const lkBoardGb = Number(((useRow?.board_bytes ?? 0) / (1024 * 1024 * 1024)).toFixed(3))
@@ -1258,7 +1267,7 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
       const lkCostUsd =
         totalLkMins * INFRA_UNIT_RATES.livekitPerMinUsd +
         totalLkGb * INFRA_UNIT_RATES.livekitPerGbDownUsd +
-        rtBoardGb * INFRA_UNIT_RATES.realtimePerGbEgressUsd
+        (rtBoardGb + liveRtGb) * INFRA_UNIT_RATES.realtimePerGbEgressUsd
       const r2CostUsd = storageGb * INFRA_UNIT_RATES.r2StoragePerGbMonthUsd + (useRow ? 0.02 : 0)
       const doCostUsd = boardSessions * 0.0045
       const opsCostUsd = (useRow?.emails ?? 0) * 0.001 + (t.plan && t.plan !== 'free' ? 0.15 : 0.05)
@@ -1301,6 +1310,8 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
         boardSessions,
         liveMins,
         liveGb,
+        liveRtMins,
+        liveRtGb,
         boardMins,
         boardGb,
         downscaleEvents: useRow?.downscales ?? 0,
@@ -1334,6 +1345,8 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
         acc.meteredCostEgp += x.meteredCostEgp
         acc.storageGb += x.storageGb
         acc.liveMins += x.liveMins
+        acc.liveRtMins += x.liveRtMins
+        acc.liveRtGb += x.liveRtGb
         acc.boardMins += x.boardMins
         acc.liveGb += x.liveGb
         acc.boardGb += x.boardGb
@@ -1354,6 +1367,8 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
         meteredCostEgp: 0,
         storageGb: 0,
         liveMins: 0,
+        liveRtMins: 0,
+        liveRtGb: 0,
         boardMins: 0,
         liveGb: 0,
         boardGb: 0,
@@ -1439,6 +1454,8 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
         enrolledStudents: totals.enrolledStudents,
         storageGb: Number(totals.storageGb.toFixed(3)),
         liveMins: totals.liveMins,
+        liveRtMins: totals.liveRtMins,
+        liveRtGb: totals.liveRtGb,
         boardMins: totals.boardMins,
         downscaleEvents: totals.downscaleEvents,
         limitBlocks: totals.limitBlocks,

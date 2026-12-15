@@ -40,6 +40,9 @@ interface TelemetryTeacher {
   boardSessions: number
   liveMins: number
   liveGb: number
+  /** Live classes on Cloudflare Realtime (`live_rt_ping`), when present. */
+  liveRtMins?: number
+  liveRtGb?: number
   boardMins: number
   boardGb: number
   downscaleEvents: number
@@ -89,6 +92,8 @@ interface TelemetryResponse {
     enrolledStudents: number
     storageGb: number
     liveMins: number
+    liveRtMins?: number
+    liveRtGb?: number
     boardMins: number
     downscaleEvents: number
     limitBlocks: number
@@ -426,7 +431,8 @@ const RoomCashflowPanel = memo(function RoomCashflowPanel({
             {totals.enrolledStudents} students
           </p>
           <p className="font-ui text-muted mt-1 text-[11px]">
-            {totals.liveMins}m live · {totals.boardMins}m board · {totals.downscaleEvents} downscales ·{' '}
+            {totals.liveMins}m live · {(totals.liveRtMins ?? 0) > 0 ? `${totals.liveRtMins}m RT live · ` : ''}
+            {totals.boardMins}m board · {totals.downscaleEvents} downscales ·{' '}
             {totals.limitBlocks} cap blocks
           </p>
         </div>
@@ -590,6 +596,9 @@ const RoomCashflowPanel = memo(function RoomCashflowPanel({
                         <div>
                           {row.liveMins}m · {row.liveGb} GB{' '}
                           <span className="text-muted">({row.liveSessions} live)</span>
+                          {(row.liveRtMins ?? 0) > 0 && (
+                            <span className="text-muted"> · {row.liveRtMins}m RT · {row.liveRtGb} GB</span>
+                          )}
                         </div>
                       )}
                       <div className="text-muted text-[11px]">
