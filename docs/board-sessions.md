@@ -281,7 +281,7 @@ A teacher can press **Record** (board header, live-class toolbar) to record the 
 
 ### Limits
 
-24 tabs, 200 pages per tab, 60 MB per imported file, 50,000 strokes per board,
+24 tabs, 800 pages per tab, 60 MB per imported file, 50,000 strokes per board,
 40,000 points per stroke.
 
 ## Deploy

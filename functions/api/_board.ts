@@ -141,7 +141,7 @@ const ASSET_HEADERS = {
  * by deleting sessions. Keep in sync with BOARD_STORAGE_LIMIT_BYTES in
  * app/src/pages/teacher/LiveSessions.tsx.
  */
-export const BOARD_STORAGE_LIMIT_BYTES = 100 * 1024 * 1024
+export const BOARD_STORAGE_LIMIT_BYTES = 500 * 1024 * 1024
 
 /** Live byte count from a board's Durable Object (null when unavailable). */
 export async function boardDoBytes(env: Env, id: number): Promise<number | null> {
@@ -455,7 +455,7 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
         return json(
           {
             error:
-              'Board storage limit reached (100 MB across all your board sessions). Please delete board sessions you no longer need to free up space, then upload again.',
+              'Board storage limit reached (500 MB across all your board sessions). Please delete board sessions you no longer need to free up space, then upload again.',
           },
           413,
         )

@@ -2,6 +2,10 @@
 
 ## Unreleased — 2026-12-16
 
+### Board tabs hold up to 800 pages
+
+- A board tab now accepts up to 800 imported pages (previously 200), so long papers and notes can be shared in one tab. Each page image is still capped at 2 MB; the per-teacher board storage total is now 500 MB (previously 100 MB).
+
 ### Teacher History rows fit on every screen
 
 - Long session titles now shorten with "…" on one line, with the time on the right (under the row on phones). The session type, course name, status and duration sit on their own line below, and a long course name is shortened instead of overlapping (hover shows it in full).

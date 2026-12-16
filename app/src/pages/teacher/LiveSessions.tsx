@@ -49,7 +49,7 @@ interface RoomInfo {
 
 /** Per-teacher board storage cap across all board sessions. Keep in sync with
  *  BOARD_STORAGE_LIMIT_BYTES in functions/api/_board.ts (enforced at upload). */
-const BOARD_STORAGE_LIMIT_BYTES = 100 * 1024 * 1024
+const BOARD_STORAGE_LIMIT_BYTES = 500 * 1024 * 1024
 
 const fmtMb = (bytes: number) => {
   const mb = bytes / (1024 * 1024)
@@ -646,7 +646,8 @@ export default function TeacherLiveSessions() {
             />
           </div>
           <p className="font-ui text-muted mt-1.5 text-[12px]">
-            Board storage: <span className="font-semibold">{fmtMb(boardStorageUsed)}</span> of 100 MB used
+            Board storage: <span className="font-semibold">{fmtMb(boardStorageUsed)}</span> of{' '}
+            {BOARD_STORAGE_LIMIT_BYTES / (1024 * 1024)} MB used
           </p>
           <div className="bg-border mt-1.5 h-1.5 w-full overflow-hidden rounded-full">
             <div
@@ -655,7 +656,8 @@ export default function TeacherLiveSessions() {
             />
           </div>
           <p className="font-ui text-muted mt-1.5 text-[11.5px] leading-relaxed">
-            Please delete board sessions you no longer need to free up space. If you go over the 100 MB limit, your
+            Please delete board sessions you no longer need to free up space. If you go over the{' '}
+            {BOARD_STORAGE_LIMIT_BYTES / (1024 * 1024)} MB limit, your
             oldest ended boards are removed automatically to make room — export a board first if you want to keep it.
           </p>
           <div className="divide-border/60 mt-3 divide-y">
