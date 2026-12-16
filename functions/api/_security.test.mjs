@@ -11,6 +11,7 @@ import {
   normalizeWhatsapp,
   publicSessionKey,
   shouldAlertNewSignIn,
+  shouldTouchLastActive,
 } from './_security.js'
 
 test('constants', () => {
@@ -191,6 +192,13 @@ test('shouldAlertNewSignIn: only untrusted devices on accounts that signed in be
   assert.equal(shouldAlertNewSignIn({ trusted: true, hadPriorSignIn: true, isAnonymous: false }), false)
   assert.equal(shouldAlertNewSignIn({ trusted: false, hadPriorSignIn: false, isAnonymous: false }), false)
   assert.equal(shouldAlertNewSignIn({ trusted: false, hadPriorSignIn: true, isAnonymous: true }), false)
+})
+
+test('shouldTouchLastActive: activity counts, invisible admin browsing does not (except on admin accounts)', () => {
+  assert.equal(shouldTouchLastActive({ adminDevice: false, isAdmin: false }), true)
+  assert.equal(shouldTouchLastActive({ adminDevice: false, isAdmin: true }), true)
+  assert.equal(shouldTouchLastActive({ adminDevice: true, isAdmin: false }), false, 'admin browser on a holder account stays invisible')
+  assert.equal(shouldTouchLastActive({ adminDevice: true, isAdmin: true }), true, "the owner's own admin account still records activity")
 })
 
 test('findSessionConflict: another running session blocks, the same one does not', () => {

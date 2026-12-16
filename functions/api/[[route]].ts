@@ -57,6 +57,7 @@ import {
   normalizeWhatsapp,
   publicSessionKey,
   shouldAlertNewSignIn,
+  shouldTouchLastActive,
 } from './_security.js'
 import {
   CONFERENCE_MODES,
@@ -1169,7 +1170,7 @@ async function createSession(
       .bind(id, user.id, now + SESSION_TTL * 1000, now, ua, deviceId, city, country)
       .run()
     try {
-      await env.DB.batch([
+      const stmts = [
         env.DB.prepare('UPDATE admin_devices SET last_used_at = ?1 WHERE device_id = ?2').bind(now, deviceId),
         env.DB.prepare(
           'INSERT INTO admin_audit_log (actor_id, action, target, detail, created_at) VALUES (NULL, ?1, ?2, ?3, ?4)',
@@ -1179,7 +1180,16 @@ async function createSession(
           `${user.email ?? ''} via ${opts?.method ?? 'password'} · ${describeUserAgent(ua).label}`.trim(),
           now,
         ),
-      ])
+      ]
+      // Invisible on a holder's account, but an admin signing into their OWN
+      // account still counts as activity (no active_session change: admins
+      // may keep several devices, and this must not disturb the others).
+      if (shouldTouchLastActive({ adminDevice: true, isAdmin: user.is_admin === 1 })) {
+        stmts.push(
+          env.DB.prepare('UPDATE users SET last_active = ?1 WHERE id = ?2 AND (last_active IS NULL OR last_active < ?1)').bind(now, user.id),
+        )
+      }
+      await env.DB.batch(stmts)
     } catch (err) {
       console.error('admin_browser.audit', err)
     }
@@ -1358,6 +1368,23 @@ async function resolveUser(env: Env, request: Request): Promise<UserRow | null> 
   } else if (bumpSeen) {
     await env.DB.prepare('UPDATE sessions SET last_seen_at = ?1 WHERE id = ?2')
       .bind(now, row.session_id)
+      .run()
+  }
+
+  // "Last active" tracks activity, not just fresh sign-ins: move it with the
+  // same throttled bump as last_seen_at. Invisible admin-browser sessions on
+  // a holder's account never count (see shouldTouchLastActive); an admin's
+  // own account does. Without this a signed-in user who never re-enters
+  // their password looks inactive since their last interactive login.
+  if (
+    bumpSeen &&
+    shouldTouchLastActive({
+      adminDevice: await isAdminDevice(env, row.session_device_id),
+      isAdmin: row.is_admin === 1,
+    })
+  ) {
+    await env.DB.prepare('UPDATE users SET last_active = ?1 WHERE id = ?2 AND (last_active IS NULL OR last_active < ?1)')
+      .bind(now, row.id)
       .run()
   }
 

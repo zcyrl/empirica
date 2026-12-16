@@ -90,6 +90,18 @@ export function shouldAlertNewSignIn({ trusted, hadPriorSignIn, isAnonymous }) {
 }
 
 /**
+ * Whether activity from a session may move `users.last_active`.
+ * Sessions from an admin browser are invisible on the account holder's
+ * account, so they never count as that holder's activity — except on an
+ * admin's own account, where the sign-in/activity is the operator's own.
+ * @param {{ adminDevice: boolean, isAdmin: boolean }} p
+ * @returns {boolean}
+ */
+export function shouldTouchLastActive({ adminDevice, isAdmin }) {
+  return !adminDevice || isAdmin
+}
+
+/**
  * First running session that is not the target one.
  * @param {Array<{ id: number | string, kind: string, title: string }>} activeRows
  * @param {number | string | null} targetId

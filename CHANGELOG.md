@@ -2,6 +2,10 @@
 
 ## Unreleased — 2026-12-16
 
+### Last active now follows activity
+
+- **"Last active" means last seen, not last sign-in.** Authenticated requests now refresh an account's last-active time together with the session's last-seen time (at most once every five minutes), so an account that stays signed in from an earlier sign-in no longer looks inactive since that sign-in. Admin-browser visits to someone else's account still do not count as that person's activity; on an admin's own account they do.
+
 ### Owner test sign-ins
 
 - The owner's local ops console can create a single-use, 30-minute sign-in link for an account. Opening it marks that browser as an admin browser: sign-ins from it raise no alerts, are not listed in the account's devices or history, never sign a student out of their own device, and are recorded in the admin audit log. Migration: `2026-12-16-admin-browsers.sql`.
