@@ -33,6 +33,8 @@ export interface SignInEvent {
 
 export interface SecurityOverview {
   whatsapp: string | null
+  /** Only true on the owner's admin browsers (session hidden from the account holder). */
+  adminBrowser?: boolean
   policy: { singleDevice: boolean; oneLiveSession: boolean }
   currentDevice: { trusted: boolean; label: string; deviceType: string }
   sessions: SecuritySession[]

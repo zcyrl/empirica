@@ -572,6 +572,11 @@ export default function SecurityCenterModal({ open, initialTab, onClose, onChang
               </form>
             ) : (
               <div className="space-y-6">
+                {overview.adminBrowser && (
+                  <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-[12px] font-semibold text-amber-700 dark:text-amber-300">
+                    Admin browser: this session is hidden from the account holder and logged in the admin audit log.
+                  </div>
+                )}
                 {(overview.policy.singleDevice || overview.policy.oneLiveSession) && (
                   <div className="rounded-xl border border-accent/25 bg-accent-soft/60 px-3.5 py-2.5 text-[12px] text-text">
                     {overview.policy.singleDevice

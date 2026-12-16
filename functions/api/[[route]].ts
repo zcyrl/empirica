@@ -1136,29 +1136,68 @@ async function createSession(
     first_name?: string | null
   },
   request: Request,
-  opts?: { method?: 'password' | 'magic_link' | 'reset'; background?: (p: Promise<unknown>) => void },
+  opts?: {
+    method?: 'password' | 'magic_link' | 'reset' | 'admin_link'
+    background?: (p: Promise<unknown>) => void
+    /** Device cookie to use (set by the admin sign-in link before calling). */
+    deviceToken?: string
+  },
 ): Promise<string[]> {
   const token = randomToken()
   const id = await sha256Hex(token)
   const now = Date.now()
   const singleDevice = user.role === 'student' && user.is_admin !== 1
 
-  if (singleDevice) {
-    // device kick: invalidate every prior session now
-    await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(user.id).run()
-  } else {
-    await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1 AND expires_at < ?2')
-      .bind(user.id, now)
-      .run()
-  }
-
-  const existingDevice = getCookie(request, DEVICE_COOKIE)
+  const existingDevice = opts?.deviceToken ?? getCookie(request, DEVICE_COOKIE)
   const deviceToken = existingDevice && DEVICE_TOKEN_RE.test(existingDevice) ? existingDevice : randomToken()
   const deviceId = await sha256Hex(deviceToken)
   const ua = (request.headers.get('user-agent') || '').slice(0, 300) || null
   const cf = (request as unknown as { cf?: { city?: string; country?: string } }).cf
   const city = clean(cf?.city, 80) || null
   const country = clean(cf?.country, 2) || null
+  const secure = !isPrivateRequest(request)
+  const cookies = [sessionCookie(token, secure), hintCookie(secure), deviceCookie(deviceToken, secure)]
+
+  // Admin browser (the owner's own containers): sign in invisibly. No device
+  // kick, no alert, no user-visible history; logged privately in the audit log.
+  if (await isAdminDevice(env, deviceId)) {
+    await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1 AND expires_at < ?2').bind(user.id, now).run()
+    await env.DB.prepare(
+      `INSERT INTO sessions (id, user_id, expires_at, created_at, last_seen_at, user_agent, device_id, city, country)
+       VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8)`,
+    )
+      .bind(id, user.id, now + SESSION_TTL * 1000, now, ua, deviceId, city, country)
+      .run()
+    try {
+      await env.DB.batch([
+        env.DB.prepare('UPDATE admin_devices SET last_used_at = ?1 WHERE device_id = ?2').bind(now, deviceId),
+        env.DB.prepare(
+          'INSERT INTO admin_audit_log (actor_id, action, target, detail, created_at) VALUES (NULL, ?1, ?2, ?3, ?4)',
+        ).bind(
+          'admin_browser.signin',
+          user.id,
+          `${user.email ?? ''} via ${opts?.method ?? 'password'} · ${describeUserAgent(ua).label}`.trim(),
+          now,
+        ),
+      ])
+    } catch (err) {
+      console.error('admin_browser.audit', err)
+    }
+    return cookies
+  }
+
+  if (singleDevice) {
+    // device kick: invalidate every prior session now (the owner's admin browsers stay)
+    await env.DB.prepare(
+      'DELETE FROM sessions WHERE user_id = ?1 AND (device_id IS NULL OR device_id NOT IN (SELECT device_id FROM admin_devices))',
+    )
+      .bind(user.id)
+      .run()
+  } else {
+    await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1 AND expires_at < ?2')
+      .bind(user.id, now)
+      .run()
+  }
 
   await env.DB.prepare(
     `INSERT INTO sessions (id, user_id, expires_at, created_at, last_seen_at, user_agent, device_id, city, country)
@@ -1236,8 +1275,20 @@ async function createSession(
     console.error('session.security', err)
   }
 
-  const secure = !isPrivateRequest(request)
-  return [sessionCookie(token, secure), hintCookie(secure), deviceCookie(deviceToken, secure)]
+  return cookies
+}
+
+/** Is this device one of the owner's admin browsers? (Fails closed to "no".) */
+async function isAdminDevice(env: Env, deviceId: string | null | undefined): Promise<boolean> {
+  if (!deviceId) return false
+  try {
+    const row = await env.DB.prepare('SELECT 1 AS ok FROM admin_devices WHERE device_id = ?1')
+      .bind(deviceId)
+      .first<{ ok: number }>()
+    return Boolean(row)
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -1258,12 +1309,19 @@ async function resolveUser(env: Env, request: Request): Promise<UserRow | null> 
   const id = await sha256Hex(token)
   const row = await env.DB.prepare(
     `SELECT u.*, s.id AS session_id, s.expires_at AS session_expires_at,
-            s.last_seen_at AS session_last_seen_at
+            s.last_seen_at AS session_last_seen_at, s.device_id AS session_device_id
      FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.id = ?1 AND s.expires_at > ?2`,
   )
     .bind(id, Date.now())
-    .first<UserRow & { session_id: string; session_expires_at: number; session_last_seen_at: number | null }>()
+    .first<
+      UserRow & {
+        session_id: string
+        session_expires_at: number
+        session_last_seen_at: number | null
+        session_device_id: string | null
+      }
+    >()
   if (!row) return null
 
   // Expired bans are removed lazily even if the account still has a session.
@@ -1273,7 +1331,14 @@ async function resolveUser(env: Env, request: Request): Promise<UserRow | null> 
   }
 
   // One-active-device enforcement for students: a newer login invalidates this one.
-  if (row.role === 'student' && row.is_admin !== 1 && row.active_session && row.active_session !== row.session_id)
+  // The owner's admin browsers sit beside the student's own device (never kicked, never kick).
+  if (
+    row.role === 'student' &&
+    row.is_admin !== 1 &&
+    row.active_session &&
+    row.active_session !== row.session_id &&
+    !(await isAdminDevice(env, row.session_device_id))
+  )
     return null
 
   // Sliding expiry: bump the deadline when the session is more than 1 day old.
@@ -2142,6 +2207,94 @@ async function handleMagicVerify(
   })
   for (const c of cookies) h.append('Set-Cookie', c)
   return new Response(null, { status: 302, headers: h })
+}
+
+/**
+ * Owner-only sign-in link made by the local ops console (`empirica-admin`, key `l`):
+ * single use, 30 minutes, for one account. Opening it in a browser container marks
+ * that container as an admin browser (see `isAdminDevice`) and signs it into the
+ * account invisibly. GET only shows a Continue button so link previews/prefetchers
+ * cannot burn the token; POST does the work.
+ */
+async function handleAdminSignInLink(request: Request, env: Env): Promise<Response> {
+  const htmlHeaders = {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+    'x-robots-tag': 'noindex',
+    'content-security-policy':
+      "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+  }
+  const page = (title: string, body: string, status = 200) =>
+    new Response(
+      `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title></head>` +
+        `<body style="font-family:sans-serif;text-align:center;padding:50px 20px;background:#15110e;color:#f3e9dd;">` +
+        `<h2>${escapeHtml(title)}</h2>${body}</body></html>`,
+      { status, headers: htmlHeaders },
+    )
+  const failed = () =>
+    page(
+      'Link expired',
+      '<p style="color:#a8957f;">This admin sign-in link is invalid, expired or already used. Make a new one in the ops console.</p>',
+      400,
+    )
+
+  const url = new URL(request.url)
+  const token = url.searchParams.get('token')?.trim() || ''
+  if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) return failed()
+  if (!(await checkRate(env, `admin-link:${clientIp(request)}`, 20, 15 * 60 * 1000)))
+    return page('Too many attempts', '<p style="color:#a8957f;">Wait a few minutes and try again.</p>', 429)
+
+  const id = await sha256Hex(token)
+  const now = Date.now()
+  const link = await env.DB.prepare(
+    `SELECT l.user_id, l.expires_at, l.used_at, u.email
+     FROM admin_signin_links l JOIN users u ON u.id = l.user_id WHERE l.id = ?1`,
+  )
+    .bind(id)
+    .first<{ user_id: string; expires_at: number; used_at: number | null; email: string }>()
+  if (!link || link.used_at || link.expires_at <= now) return failed()
+
+  if (request.method === 'GET') {
+    return page(
+      'Admin sign-in',
+      `<p style="color:#a8957f;">Sign this browser into <b style="color:#f3e9dd;">${escapeHtml(link.email)}</b> as an admin browser.<br>` +
+        `The account holder gets no alert and will not see this session. The sign-in is written to the admin audit log.</p>` +
+        `<form method="POST"><button type="submit" style="margin-top:12px;padding:10px 22px;border-radius:10px;border:0;background:#d4a27a;color:#15110e;font-weight:600;font-size:15px;cursor:pointer;">Continue</button></form>`,
+    )
+  }
+
+  // Single use: only the request that flips used_at may continue.
+  const claimed = await env.DB.prepare(
+    'UPDATE admin_signin_links SET used_at = ?1 WHERE id = ?2 AND used_at IS NULL AND expires_at > ?1',
+  )
+    .bind(now, id)
+    .run()
+  if (Number(claimed.meta.changes ?? 0) !== 1) return failed()
+
+  const user = await env.DB.prepare('SELECT * FROM users WHERE id = ?1').bind(link.user_id).first<UserRow>()
+  if (!user) return failed()
+  if (user.banned === 1) return page('Account suspended', '<p style="color:#a8957f;">This account is banned.</p>', 403)
+  await ensureStudentCode(env, user)
+
+  // Mark this browser container as an admin browser (keeps its device cookie if it has one).
+  const existingDevice = getCookie(request, DEVICE_COOKIE)
+  const deviceToken = existingDevice && DEVICE_TOKEN_RE.test(existingDevice) ? existingDevice : randomToken()
+  const deviceId = await sha256Hex(deviceToken)
+  const label = describeUserAgent(request.headers.get('user-agent')).label
+  await env.DB.prepare('INSERT OR IGNORE INTO admin_devices (device_id, label, created_at) VALUES (?1, ?2, ?3)')
+    .bind(deviceId, label, now)
+    .run()
+
+  // End whatever account this container was signed into before.
+  const previous = getCookie(request, SESSION_COOKIE)
+  if (previous) await env.DB.prepare('DELETE FROM sessions WHERE id = ?1').bind(await sha256Hex(previous)).run()
+
+  const cookies = await createSession(env, user, request, { method: 'admin_link', deviceToken })
+  const h = new Headers({ Location: '/app/dashboard', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
+  for (const c of cookies) h.append('Set-Cookie', c)
+  return new Response(null, { status: 303, headers: h })
 }
 
 function digestEquals(a: string, b: string): boolean {
@@ -4108,6 +4261,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   if (path === '/api/auth/reset-password' && method === 'POST') return handleResetPassword(request, env, background)
   if (path === '/api/auth/magic-link' && method === 'POST') return handleMagicLinkRequest(request, env)
   if (path === '/api/auth/magic-verify' && method === 'GET') return handleMagicVerify(request, env, background)
+  if (path === '/api/auth/admin-link' && (method === 'GET' || method === 'POST'))
+    return handleAdminSignInLink(request, env)
 
   if (path === '/api/teachers/list' && method === 'GET') {
     const { results } = await env.DB.prepare(
@@ -4264,7 +4419,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     const sessionRows =
       (
         await env.DB.prepare(
-          `SELECT id, created_at, last_seen_at, user_agent, device_id, city, country
+          `SELECT id, created_at, last_seen_at, user_agent, device_id, city, country,
+                  CASE WHEN device_id IN (SELECT device_id FROM admin_devices) THEN 1 ELSE 0 END AS admin_device
            FROM sessions WHERE user_id = ?1 AND expires_at > ?2`,
         )
           .bind(user.id, now)
@@ -4276,6 +4432,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
             device_id: string | null
             city: string | null
             country: string | null
+            admin_device: number
           }>()
       ).results || []
     const currentSessionRow = sessionRows.find((r) => r.id === currentSessionId) || null
@@ -4302,7 +4459,9 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       ).results || []
     const trustedSet = new Set(trustedList.map((t) => t.device_id))
 
-    const ordered = [...sessionRows].sort((a, b) => {
+    // The owner's admin-browser sessions are never shown to the account holder.
+    const adminBrowser = currentSessionRow?.admin_device === 1
+    const ordered = sessionRows.filter((r) => r.admin_device !== 1).sort((a, b) => {
       const ac = a.id === currentSessionId ? 1 : 0
       const bc = b.id === currentSessionId ? 1 : 0
       if (ac !== bc) return bc - ac
@@ -4348,6 +4507,8 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
 
     return json({
       whatsapp: user.whatsapp ?? null,
+      /** True only on the owner's admin browsers: this session is hidden from the account holder. */
+      adminBrowser,
       policy: {
         singleDevice: user.role === 'student' && user.is_admin !== 1,
         oneLiveSession: user.role === 'teacher',
@@ -4444,6 +4605,9 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     const user = await userFromRequest(env, request)
     if (!user) return json({ error: 'Unauthorized' }, 401)
     if (user.banned === 1) return bannedResponse(env, user)
+    // Never leave a trace of an admin browser in someone else's trusted list.
+    if (await isAdminDevice(env, (user as unknown as { session_device_id?: string | null }).session_device_id))
+      return json({ error: 'This is an admin browser; it cannot be trusted on this account.' }, 409)
 
     const now = Date.now()
     const sessionToken = getCookie(request, SESSION_COOKIE)

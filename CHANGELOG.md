@@ -2,6 +2,10 @@
 
 ## Unreleased — 2026-12-16
 
+### Owner test sign-ins
+
+- The owner's local ops console can create a single-use, 30-minute sign-in link for an account. Opening it marks that browser as an admin browser: sign-ins from it raise no alerts, are not listed in the account's devices or history, never sign a student out of their own device, and are recorded in the admin audit log. Migration: `2026-12-16-admin-browsers.sql`.
+
 ### Profile Security centre: password, WhatsApp & devices
 
 - **New Security card in Profile.** It replaces the old inline Password card and opens a Security centre dialog with three tabs: Password, Contact and Devices.

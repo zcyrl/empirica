@@ -41,6 +41,49 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 
+-- Account security centre (migration 2026-12-16-account-security.sql)
+CREATE TABLE IF NOT EXISTS trusted_devices (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device_id    TEXT NOT NULL,                           -- SHA-256 of the empr_device cookie
+  label        TEXT,                                    -- e.g. 'Chrome on Windows'
+  user_agent   TEXT,
+  created_at   INTEGER NOT NULL,
+  last_used_at INTEGER,
+  UNIQUE (user_id, device_id)
+);
+CREATE INDEX IF NOT EXISTS idx_trusted_devices_user ON trusted_devices(user_id);
+
+CREATE TABLE IF NOT EXISTS login_events (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device_id  TEXT,
+  user_agent TEXT,
+  city       TEXT,
+  country    TEXT,
+  method     TEXT NOT NULL,                             -- 'password' | 'magic_link' | 'reset'
+  trusted    INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_login_events_user ON login_events(user_id, created_at);
+
+-- Owner's admin browsers + single-use ops-console sign-in links (migration 2026-12-16-admin-browsers.sql)
+CREATE TABLE IF NOT EXISTS admin_devices (
+  device_id    TEXT PRIMARY KEY,
+  label        TEXT,
+  created_at   INTEGER NOT NULL,
+  last_used_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS admin_signin_links (
+  id         TEXT PRIMARY KEY,                              -- SHA-256 of the link token
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_by TEXT,
+  expires_at INTEGER NOT NULL,
+  used_at    INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_admin_signin_links_user ON admin_signin_links(user_id);
+
 CREATE TABLE IF NOT EXISTS password_resets (
   id         TEXT PRIMARY KEY,          -- SHA-256 of the reset token
   user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
