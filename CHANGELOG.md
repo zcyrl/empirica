@@ -2,6 +2,10 @@
 
 ## Unreleased — 2026-12-16
 
+### Teacher History rows fit on every screen
+
+- Long session titles now shorten with "…" on one line, with the time on the right (under the row on phones). The session type, course name, status and duration sit on their own line below, and a long course name is shortened instead of overlapping (hover shows it in full).
+
 ### iPad board recording stops and saves
 
 - **Stop now always stops.** On iPad the board recording could keep running after Stop: the sound mix never started, so the recorder had nothing to finish. The mix now carries a silent signal from the start, Stop gives up waiting after a few seconds and saves what was captured, and the button shows "Saving…" meanwhile.

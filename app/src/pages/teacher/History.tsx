@@ -191,31 +191,40 @@ export default function TeacherHistory() {
                 : formatCairoDateTime(startTs)
 
             return (
-              <div key={r.id} className="flex flex-wrap items-center gap-3 p-4">
-                <span className="border-border bg-bg flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border text-accent">
+              <div key={r.id} className="flex items-start gap-3 p-4">
+                <span className="border-border bg-bg flex mt-0.5 h-9 w-9 shrink-0 items-center justify-center rounded-xl border text-accent">
                   {r.status === 'live' ? <Radio size={15} className="text-emerald-500 animate-pulse" /> : <Icon size={15} />}
                 </span>
 
                 <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
+                  {/* line 1: title row */}
+                  <div className="flex min-w-0 items-center gap-2">
+                    <p className="min-w-0 flex-1 truncate text-[14.5px] font-semibold" title={r.title}>{r.title}</p>
+                    {/* time: right side on sm+ only */}
+                    <span className="font-ui hidden shrink-0 whitespace-nowrap text-right text-[12px] text-muted sm:inline">{timeRange}</span>
+                  </div>
+                  {/* line 2: meta chips, wrap freely, every chip bounded */}
+                  <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1.5">
                     <span
                       className={cn(
-                        'font-ui rounded-full px-2 py-0.5 text-[10.5px] font-bold tracking-wide uppercase',
+                        'font-ui shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10.5px] font-bold tracking-wide uppercase',
                         badge.tone,
                       )}
                     >
                       {badge.label}
                     </span>
-                    <p className="truncate text-[14.5px] font-semibold">{r.title}</p>
                     {r.courseName && (
-                      <span className="font-ui max-w-[180px] truncate rounded-md bg-accent/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-accent">
+                      <span
+                        className="font-ui inline-block max-w-full truncate rounded-md bg-accent/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-accent sm:max-w-[260px]"
+                        title={r.courseName}
+                      >
                         {r.courseName}
                       </span>
                     )}
                     {status && (
                       <span
                         className={cn(
-                          'font-ui rounded-full border px-2 py-0.5 text-[10.5px] font-semibold',
+                          'font-ui whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-semibold',
                           status.tone,
                         )}
                       >
@@ -223,20 +232,18 @@ export default function TeacherHistory() {
                       </span>
                     )}
                     {dur && (
-                      <span className="font-ui border-border bg-bg inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold text-text">
+                      <span className="font-ui border-border bg-bg inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-semibold text-text">
                         <Clock size={10} className="text-accent" />
                         {dur}
                       </span>
                     )}
                   </div>
                   {r.detail && (
-                    <p className="font-ui mt-1 text-[12px] text-muted">{r.detail}</p>
+                    <p className="font-ui mt-1 break-words text-[12px] text-muted">{r.detail}</p>
                   )}
+                  {/* time on phones: under everything */}
+                  <p className="font-ui mt-1 text-[12px] text-muted sm:hidden">{timeRange}</p>
                 </div>
-
-                <span className="font-ui shrink-0 text-[12px] text-muted">
-                  {timeRange}
-                </span>
               </div>
             )
           })
