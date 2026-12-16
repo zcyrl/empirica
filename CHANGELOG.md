@@ -2,6 +2,12 @@
 
 ## Unreleased — 2026-12-16
 
+### iPad board recording stops and saves
+
+- **Stop now always stops.** On iPad the board recording could keep running after Stop: the sound mix never started, so the recorder had nothing to finish. The mix now carries a silent signal from the start, Stop gives up waiting after a few seconds and saves what was captured, and the button shows "Saving…" meanwhile.
+- If the iPad blocks mixing sound, recording switches to the board plus your microphone (or the board only) within 5 seconds and says so, instead of recording nothing.
+- Board recordings on iPad keep to memory and save in 20-minute parts; desktop recording is unchanged.
+
 ### Last active now follows activity
 
 - **"Last active" means last seen, not last sign-in.** Authenticated requests now refresh an account's last-active time together with the session's last-seen time (at most once every five minutes), so an account that stays signed in from an earlier sign-in no longer looks inactive since that sign-in. Admin-browser visits to someone else's account still do not count as that person's activity; on an admin's own account they do.

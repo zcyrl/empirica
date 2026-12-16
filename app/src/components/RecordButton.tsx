@@ -57,6 +57,7 @@ export default function RecordButton({
 }) {
   const push = useToastStore((s) => s.push)
   const [on, setOn] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [now, setNow] = useState(Date.now())
   const [leftovers, setLeftovers] = useState(0)
   const changeRef = useRef(onRecordingChange)
@@ -127,7 +128,9 @@ export default function RecordButton({
 
   const toggle = () => {
     if (on) {
-      void rec.stop()
+      if (saving) return
+      setSaving(true)
+      void rec.stop().finally(() => setSaving(false))
     } else {
       void rec.start().then((ok) => {
         if (!ok) boardRef.current?.stop()
@@ -166,7 +169,9 @@ export default function RecordButton({
         )}
       >
         {on ? <Square size={12} fill="currentColor" /> : <Circle size={12} className="text-red-500" fill="currentColor" />}
-        {on ? (
+        {on && saving ? (
+          <span>Saving…</span>
+        ) : on ? (
           <>
             <span className="hidden sm:inline">Stop · {fmt(now - rec.startedAt)}</span>
             <span className="sm:hidden">{fmt(now - rec.startedAt)}</span>

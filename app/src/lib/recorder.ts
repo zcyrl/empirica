@@ -134,15 +134,51 @@ export interface RecorderOptions {
   onPartSaved?: (part: number) => void
 }
 
+/**
+ * Resolve with the promise, or after `ms` regardless. Safari (iPad) can leave
+ * MediaRecorder 'stop' and OPFS write/close promises pending forever; the
+ * Stop button must still stop and save what was captured.
+ */
+function settleWithin<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+  return new Promise<T | undefined>((resolve) => {
+    const t = setTimeout(() => resolve(undefined), ms)
+    p.then(
+      (v) => {
+        clearTimeout(t)
+        resolve(v)
+      },
+      () => {
+        clearTimeout(t)
+        resolve(undefined)
+      },
+    )
+  })
+}
+
+const STOP_EVENT_TIMEOUT_MS = 4000
+const DISK_TIMEOUT_MS = 5000
+const STALL_CHECK_MS = 5000
+
 function stopMediaRecorder(mr: MediaRecorder | null): Promise<void> {
   if (!mr || mr.state === 'inactive') return Promise.resolve()
-  return new Promise<void>((resolve) => {
-    mr.addEventListener('stop', () => resolve(), { once: true })
+  const stopped = new Promise<boolean>((resolve) => {
+    mr.addEventListener('stop', () => resolve(true), { once: true })
     try {
       mr.stop()
     } catch {
-      resolve()
+      resolve(true)
     }
+  })
+  return settleWithin(stopped, STOP_EVENT_TIMEOUT_MS).then(async (done) => {
+    if (done || mr.state === 'inactive') return
+    // 'stop' never came: ask for whatever is buffered so it can still be saved.
+    const flushed = new Promise<void>((resolve) => mr.addEventListener('dataavailable', () => resolve(), { once: true }))
+    try {
+      mr.requestData()
+    } catch {
+      return
+    }
+    await settleWithin(flushed, 1500)
   })
 }
 
@@ -171,6 +207,9 @@ export class SessionRecorder {
   private part = 0
   private splitTimer: number | null = null
   private splitting: Promise<void> | null = null
+  /** Bytes received from MediaRecorder (0 after a few seconds = stalled audio). */
+  private bytes = 0
+  private watchdog: number | null = null
 
   constructor(opts: RecorderOptions) {
     this.opts = opts
@@ -191,6 +230,7 @@ export class SessionRecorder {
   private attachRecorder(mr: MediaRecorder, bucket: Blob[]) {
     mr.ondataavailable = (ev) => {
       if (!ev.data || ev.data.size === 0) return
+      this.bytes += ev.data.size
       if (this.writable && !this.splitMode) {
         const w = this.writable
         this.writeChain = this.writeChain.then(() => w.write(ev.data)).catch(() => {
@@ -251,6 +291,19 @@ export class SessionRecorder {
     // + the teacher's microphone.
     const ctx = new AudioContext()
     const dest = ctx.createMediaStreamDestination()
+    // Silent keep-alive: with no mic or voices connected yet (board mode, mic
+    // off) the mixed audio track carries no samples and MediaRecorder waits on
+    // it forever: no data, and Stop never finishes. A muted constant source
+    // keeps the track ticking.
+    try {
+      const silence = ctx.createGain()
+      silence.gain.value = 0
+      const keepAlive = ctx.createConstantSource()
+      keepAlive.connect(silence).connect(dest)
+      keepAlive.start()
+    } catch {
+      /* very old browser: mic/voices still connect below */
+    }
     for (const t of display.getAudioTracks()) ctx.createMediaStreamSource(new MediaStream([t])).connect(dest)
     this.ctx = ctx
     this.dest = dest
@@ -273,18 +326,25 @@ export class SessionRecorder {
       return false
     }
 
-    // Disk-backed when possible (private storage), memory otherwise.
+    // Disk-backed when possible (private storage), memory otherwise. Board
+    // mode (iPad Safari) stays in memory and saves in parts: Safari's OPFS
+    // writable streams can stall, which left Stop hanging.
     this.writable = null
     this.chunks = []
-    try {
-      const dir = await recordingsDir()
-      if (dir) {
-        const fh = await dir.getFileHandle(this.fileName, { create: true })
-        this.writable = await (fh as FileSystemFileHandle & { createWritable: () => Promise<FileSystemWritableFileStream> }).createWritable()
+    if (!boardMode) {
+      try {
+        const dir = await recordingsDir()
+        if (dir) {
+          const fh = await dir.getFileHandle(this.fileName, { create: true })
+          this.writable = await (fh as FileSystemFileHandle & { createWritable: () => Promise<FileSystemWritableFileStream> }).createWritable()
+        }
+      } catch {
+        this.writable = null
       }
-    } catch {
-      this.writable = null
     }
+    // iOS can start the mixing AudioContext suspended; a silent, stalled audio
+    // track can keep MediaRecorder from finishing.
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => {})
     this.splitMode = boardMode && !this.writable
     this.part = 0
     this.mr = mr
@@ -295,9 +355,45 @@ export class SessionRecorder {
     mr.start(2000)
     this.recording = true
     this.startedAt = Date.now()
+    this.bytes = 0
     if (this.splitMode) this.scheduleSplit()
+    // If the mixed audio never runs (iPad can keep the AudioContext suspended
+    // or interrupted during a call), MediaRecorder records nothing at all.
+    this.watchdog = window.setTimeout(() => {
+      this.watchdog = null
+      this.recoverStalledAudio()
+    }, STALL_CHECK_MS)
     this.opts.onChange?.(true)
     return true
+  }
+
+  /** No data after a few seconds: record the video with the raw mic instead of the mix. */
+  private recoverStalledAudio() {
+    if (!this.boardMode || !this.recording || this.stopping || this.splitting || this.bytes > 0 || !this.display) return
+    if (this.ctx?.state === 'running') return
+    const old = this.mr
+    const mic = (this.opts.micTracks?.() ?? []).filter((t) => t.readyState === 'live').slice(0, 1)
+    this.recordStream = new MediaStream([...this.display.getVideoTracks(), ...mic])
+    let next: MediaRecorder
+    try {
+      next = this.makeRecorder()
+    } catch {
+      return
+    }
+    if (old) {
+      old.ondataavailable = null
+      old.onerror = null
+      void stopMediaRecorder(old)
+    }
+    this.chunks.length = 0
+    this.mr = next
+    this.attachRecorder(next, this.chunks)
+    next.start(2000)
+    this.opts.onError?.(
+      mic.length
+        ? "This device blocked mixing students' voices, so the recording has the board and your microphone only."
+        : "This device blocked recording sound, so the recording has the board only.",
+    )
   }
 
   private clearSplitTimer() {
@@ -374,7 +470,7 @@ export class SessionRecorder {
         if (this.splitting) await this.splitting
         const mr = this.mr
         await stopMediaRecorder(mr)
-        await this.writeChain
+        await settleWithin(this.writeChain, DISK_TIMEOUT_MS)
         if (this.splitMode) {
           if (mr) {
             this.part += 1
@@ -386,7 +482,8 @@ export class SessionRecorder {
           let file: Blob | null = null
           try {
             if (this.writable) {
-              await this.writable.close()
+              const closed = await settleWithin(this.writable.close().then(() => true), DISK_TIMEOUT_MS)
+              if (!closed) throw new Error('close timed out')
               const dir = await recordingsDir()
               const fh = dir ? await dir.getFileHandle(this.fileName) : null
               const onDisk = fh ? await fh.getFile() : null
@@ -410,6 +507,9 @@ export class SessionRecorder {
 
   private cleanup() {
     this.clearSplitTimer()
+    if (this.watchdog !== null) clearTimeout(this.watchdog)
+    this.watchdog = null
+    this.bytes = 0
     if (this.poll !== null) clearInterval(this.poll)
     this.poll = null
     // Stops the display track (desktop) or the canvas stream's tracks (board).
