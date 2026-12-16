@@ -591,13 +591,18 @@ const BoardCanvas = forwardRef<BoardCanvasHandle, Props>(function BoardCanvas(pr
   useEffect(() => {
     const wrap = wrapRef.current!
     const resize = () => {
+      // The observer can fire once more after React has detached the canvases
+      // (e.g. the board just ended and the page switched to the ended notice).
+      const base = baseRef.current
+      const live = liveRef.current
+      if (!base || !live || !wrap.isConnected) return
       const r = wrap.getBoundingClientRect()
       const dpr = Math.min(window.devicePixelRatio || 1, 2.5)
       const prevW = st.current.w
       st.current.w = r.width
       st.current.h = r.height
       st.current.dpr = dpr
-      for (const c of [baseRef.current!, liveRef.current!]) {
+      for (const c of [base, live]) {
         c.width = Math.round(r.width * dpr)
         c.height = Math.round(r.height * dpr)
         c.style.width = `${r.width}px`

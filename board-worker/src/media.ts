@@ -118,6 +118,8 @@ interface PullRow {
 
 export const REALTIME_BASE = 'https://rtc.live.cloudflare.com/v1'
 const API_TIMEOUT_MS = 8_000
+/** Closing tracks is best effort; never let a slow SFU close hold a session lock longer than this. */
+const CLOSE_TIMEOUT_MS = 2_000
 const MAX_SDP = 64 * 1024
 const MID_RE = /^[A-Za-z0-9_-]{1,16}$/
 const SID_RE = /^[A-Za-z0-9_-]{8,128}$/
@@ -294,12 +296,25 @@ export class BoardMedia {
   private readonly sql: SqlLike
   private readonly room: RoomFacts
   private readonly policy: MediaPolicy
+  private readonly deferFn: ((p: Promise<unknown>, label: string) => void) | null
+  private readonly logFn: ((ev: string, fields: Record<string, unknown>) => void) | null
+  private readonly closeTimeoutMs: number
 
   constructor(
     sql: SqlLike,
     env: MediaEnv,
     room: RoomFacts,
-    opts: { fetch?: FetchLike; now?: () => number; policy?: MediaPolicy } = {},
+    opts: {
+      fetch?: FetchLike
+      now?: () => number
+      policy?: MediaPolicy
+      /** Run SFU clean-up after the response (the Durable Object passes ctx.waitUntil-backed mediaTask). */
+      defer?: (p: Promise<unknown>, label: string) => void
+      /** Structured log line (the Durable Object passes its this.log). */
+      log?: (ev: string, fields: Record<string, unknown>) => void
+      /** Override CLOSE_TIMEOUT_MS (tests). */
+      closeTimeoutMs?: number
+    } = {},
   ) {
     this.sql = sql
     this.room = room
@@ -310,6 +325,9 @@ export class BoardMedia {
     this.turnToken = clean(env.CF_TURN_KEY_API_TOKEN)
     this.fetcher = opts.fetch ?? ((input, init) => fetch(input, init))
     this.now = opts.now ?? Date.now
+    this.deferFn = opts.defer ?? null
+    this.logFn = opts.log ?? null
+    this.closeTimeoutMs = opts.closeTimeoutMs ?? CLOSE_TIMEOUT_MS
     for (const q of MEDIA_SCHEMA) this.sql.exec(q)
   }
 
@@ -504,7 +522,19 @@ export class BoardMedia {
 
   /** The browser turned a device off: close it on the SFU and forget the session. */
   private async unpush(s: SessionRow): Promise<MediaResult> {
-    await this.dropSession(s.sid, true)
+    if (!this.deferFn) {
+      await this.dropSession(s.sid, true)
+      return { ok: true, body: { ok: true } }
+    }
+    const { pubs, own, dependants } = this.forgetSession(s.sid)
+    if (pubs.some((p) => p.role === 'teacher')) this.room.nudge('students')
+    if (pubs.some((p) => p.role === 'viewer')) this.room.nudge('teacher')
+    const jobs: Promise<unknown>[] = []
+    const mids = [...pubs.map((p) => p.mid), ...own.map((p) => p.mid)]
+    if (mids.length) jobs.push(this.closeLocked(s.sid, mids))
+    for (const [psid, list] of groupBy(dependants, (p) => p.sid)) jobs.push(this.closeLocked(psid, list.map((p) => p.mid)))
+    const closeAll = Promise.all(jobs).catch(() => {})
+    this.deferFn(closeAll, 'media.unpush_close')
     return { ok: true, body: { ok: true } }
   }
 
@@ -705,11 +735,8 @@ export class BoardMedia {
     return r.n <= RATE_LIMIT
   }
 
-  /**
-   * Close a session's tracks and every pull that depends on them, then forget
-   * it. `ownLockHeld`: the caller already holds this session's lock.
-   */
-  private async dropSession(sid: string, ownLockHeld = false) {
+  /** Forget a session and everything that depends on it (sync). Returns what still has to be closed on the SFU. */
+  private forgetSession(sid: string): { pubs: PubRow[]; own: PullRow[]; dependants: PullRow[] } {
     const pubs = this.sql.exec<PubRow>(`SELECT sid, mid, uid, role, kind, name FROM media_pubs WHERE sid = ?`, sid).toArray()
     const own = this.sql.exec<PullRow>(`SELECT sid, mid, src_sid, src_name, owner, kind FROM media_pulls WHERE sid = ?`, sid).toArray()
     const dependants = this.sql
@@ -718,6 +745,15 @@ export class BoardMedia {
     this.sql.exec(`DELETE FROM media_pubs WHERE sid = ?`, sid)
     this.sql.exec(`DELETE FROM media_pulls WHERE sid = ? OR src_sid = ?`, sid, sid)
     this.sql.exec(`DELETE FROM media_sessions WHERE sid = ?`, sid)
+    return { pubs, own, dependants }
+  }
+
+  /**
+   * Close a session's tracks and every pull that depends on them, then forget
+   * it. `ownLockHeld`: the caller already holds this session's lock.
+   */
+  private async dropSession(sid: string, ownLockHeld = false) {
+    const { pubs, own, dependants } = this.forgetSession(sid)
     const jobs: Promise<unknown>[] = []
     const mids = [...pubs.map((p) => p.mid), ...own.map((p) => p.mid)]
     if (mids.length) jobs.push(ownLockHeld ? this.closeNow(sid, mids) : this.closeLocked(sid, mids))
@@ -754,17 +790,23 @@ export class BoardMedia {
 
   /**
    * Stop forwarding without SDP, immediately. Use inside a held lock, or to cut
-   * a source that must stop now (mute). Retries once: closing twice is harmless.
+   * a source that must stop now (mute). Retries once on a busy service: closing
+   * twice is harmless.
    */
   private async closeNow(sid: string, mids: string[]) {
     const list = [...new Set(mids)].filter((m) => MID_RE.test(m))
     if (!list.length || !this.configured) return
+    const started = this.now()
     const body = { tracks: list.map((mid) => ({ mid })), force: true }
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const res = await this.api('PUT', `/sessions/${sid}/tracks/close`, body)
-      // Only a timeout or a busy service is worth a second try.
-      if (res.ok || (res.code !== 'timeout' && res.status !== 503)) return
-    }
+    const call = () => this.api('PUT', `/sessions/${sid}/tracks/close`, body, this.closeTimeoutMs)
+    let res = await call()
+    if (!res.ok && res.status === 503) res = await call()
+    this.logFn?.('media.close', {
+      ms: this.now() - started,
+      n: list.length,
+      ok: res.ok,
+      ...(res.ok ? {} : { code: res.code ?? null }),
+    })
   }
 
   async iceServers(): Promise<IceServer[]> {
@@ -804,6 +846,7 @@ export class BoardMedia {
     method: 'GET' | 'POST' | 'PUT',
     path: string,
     body?: unknown,
+    timeoutMs = API_TIMEOUT_MS,
   ): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; status: number; error: string; code?: string }> {
     const url = `${REALTIME_BASE}/apps/${encodeURIComponent(this.appId)}${path}`
     let res: Response
@@ -815,7 +858,7 @@ export class BoardMedia {
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(API_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       })
     } catch {
       return { ok: false, status: 504, error: 'The voice service did not respond. Please try again.', code: 'timeout' }

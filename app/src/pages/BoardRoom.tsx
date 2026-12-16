@@ -636,7 +636,7 @@ function LiveBoard({
               failed = true
             }),
           )
-          if (uploads.length >= 3) await uploads.shift()
+          if (uploads.length >= 5) await uploads.shift()
         } catch {
           failed = true
         }

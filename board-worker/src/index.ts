@@ -217,6 +217,9 @@ export class BoardRoom extends DurableObject<Env> {
         this.socketsOf(uid).some((ws) => ws.readyState === WebSocket.OPEN && this.att(ws)?.ok === true),
       ended: () => this.ended,
       nudge: (target) => this.nudge(target),
+    }, {
+      defer: (p, label) => void this.mediaTask(p, label),
+      log: (ev, fields) => this.log(ev, fields),
     })
     for (const row of this.sql.exec<{ k: string; v: string }>(`SELECT k, v FROM meta`)) {
       if (row.k === 'tabs') {

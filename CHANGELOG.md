@@ -2,6 +2,12 @@
 
 ## Unreleased — 2026-12-16
 
+### Smoother board sessions
+
+- Ending a board no longer throws an error in students' browsers as the page switches to "This board session has ended".
+- Turning a microphone or camera off on the board answers at once; the voice service clean-up happens in the background and can no longer hold up everyone else's audio for several seconds.
+- Page imports upload faster: while a teacher is well below the board storage limit, each page skips two extra storage checks, and five pages upload at a time instead of three.
+
 ### Board tabs hold up to 800 pages
 
 - A board tab now accepts up to 800 imported pages (previously 200), so long papers and notes can be shared in one tab. Each page image is still capped at 2 MB; the per-teacher board storage total is now 500 MB (previously 100 MB).

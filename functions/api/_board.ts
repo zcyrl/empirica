@@ -35,6 +35,7 @@ import type { Env } from './[[route]]'
 import { accessToTeacher } from './_access'
 import { PLAN_ORDER, calculatePlanQuote, normalizeConferenceMode, normalizeStudentTier } from './_room-plans.js'
 import { pickMediaProvider } from './_board-media.js'
+import { storageCheckMode } from './_board-storage.js'
 import { BOARD_INVITE_TTL_MS, dropInvite, hasInviteGrant, inviteNonce, inviteSecret, resetInvite, shareSig, signInvite } from './_invites.js'
 
 type Json = (data: unknown, status?: number, headers?: Record<string, string>) => Response
@@ -443,22 +444,38 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
       return json({ error: 'Too many page uploads. Please wait a moment.' }, 429)
     const declared = Number(request.headers.get('content-length') || 0)
     if (declared > 2_000_000) return json({ error: 'Page image is too large.' }, 413)
-    // Per-teacher storage cap across all their boards (see BOARD_STORAGE_LIMIT_BYTES).
-    // Over the cap: auto-expire oldest ended boards first; refuse only if still over.
-    const doBytesBefore = (await boardDoBytes(env, id)) || 0
-    const totalBytes = await teacherBoardBytes(env, board.teacher_id, id, doBytesBefore)
+    // Cheap check first: the D1 counter over all the teacher's boards (this one included).
+    // Only near the cap (or when the counter is unavailable) do the exact Durable Object check.
+    let counterTotal: number | null = null
+    try {
+      const row = await env.DB.prepare(
+        `SELECT COALESCE(SUM(board_bytes), 0) AS b FROM teacher_sessions WHERE teacher_id = ?1 AND kind = 'board'`,
+      )
+        .bind(board.teacher_id)
+        .first<{ b: number }>()
+      counterTotal = row ? Number(row.b) : null
+    } catch {
+      counterTotal = null
+    }
+    const fast = storageCheckMode(counterTotal, declared, BOARD_STORAGE_LIMIT_BYTES) === 'fast'
+    let doBytesBefore = 0
     let evicted = 0
-    if (declared > 0 && totalBytes + declared > BOARD_STORAGE_LIMIT_BYTES) {
-      const ev = await evictOldestBoards(env, board.teacher_id, id, totalBytes, declared)
-      evicted = ev.evicted
-      if (ev.totalBytes + declared > BOARD_STORAGE_LIMIT_BYTES)
-        return json(
-          {
-            error:
-              'Board storage limit reached (500 MB across all your board sessions). Please delete board sessions you no longer need to free up space, then upload again.',
-          },
-          413,
-        )
+    if (!fast) {
+      // ---- the existing exact path, unchanged ----
+      doBytesBefore = (await boardDoBytes(env, id)) || 0
+      const totalBytes = await teacherBoardBytes(env, board.teacher_id, id, doBytesBefore)
+      if (declared > 0 && totalBytes + declared > BOARD_STORAGE_LIMIT_BYTES) {
+        const ev = await evictOldestBoards(env, board.teacher_id, id, totalBytes, declared)
+        evicted = ev.evicted
+        if (ev.totalBytes + declared > BOARD_STORAGE_LIMIT_BYTES)
+          return json(
+            {
+              error:
+                'Board storage limit reached (500 MB across all your board sessions). Please delete board sessions you no longer need to free up space, then upload again.',
+            },
+            413,
+          )
+      }
     }
     const res = await boardStub(env, id).fetch('https://board/assets', {
       method: 'POST',
@@ -469,20 +486,28 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
       const addedHeader = Number(res.headers.get('x-board-asset-bytes') || 0)
       const added = Number.isFinite(addedHeader) ? addedHeader : 0
       try {
-        // Parallel page uploads race on doBytesBefore: increment atomically when the
-        // column is already caught up, heal to the DO figure when it is stale.
-        const cur = await env.DB.prepare('SELECT COALESCE(board_bytes, 0) AS b FROM teacher_sessions WHERE id = ?1')
-          .bind(id)
-          .first<{ b: number }>()
-        const col = cur?.b ?? 0
-        if (col >= doBytesBefore) {
-          await env.DB.prepare('UPDATE teacher_sessions SET board_bytes = COALESCE(board_bytes, 0) + ?1 WHERE id = ?2')
-            .bind(added, id)
-            .run()
+        if (fast) {
+          // One atomic increment; nothing to heal on the fast path.
+          if (added > 0)
+            await env.DB.prepare('UPDATE teacher_sessions SET board_bytes = COALESCE(board_bytes, 0) + ?1 WHERE id = ?2')
+              .bind(added, id)
+              .run()
         } else {
-          await env.DB.prepare('UPDATE teacher_sessions SET board_bytes = ?1 WHERE id = ?2')
-            .bind(doBytesBefore + added, id)
-            .run()
+          // Parallel page uploads race on doBytesBefore: increment atomically when the
+          // column is already caught up, heal to the DO figure when it is stale.
+          const cur = await env.DB.prepare('SELECT COALESCE(board_bytes, 0) AS b FROM teacher_sessions WHERE id = ?1')
+            .bind(id)
+            .first<{ b: number }>()
+          const col = cur?.b ?? 0
+          if (col >= doBytesBefore) {
+            await env.DB.prepare('UPDATE teacher_sessions SET board_bytes = COALESCE(board_bytes, 0) + ?1 WHERE id = ?2')
+              .bind(added, id)
+              .run()
+          } else {
+            await env.DB.prepare('UPDATE teacher_sessions SET board_bytes = ?1 WHERE id = ?2')
+              .bind(doBytesBefore + added, id)
+              .run()
+          }
         }
       } catch {
         /* accounting column unavailable — the DO figure still gates via doBytesBefore */
