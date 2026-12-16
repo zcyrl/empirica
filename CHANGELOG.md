@@ -28,7 +28,7 @@
 
 ### Owner test sign-ins
 
-- The owner's local ops console can create a single-use, 30-minute sign-in link for an account. Opening it marks that browser as an admin browser: sign-ins from it raise no alerts, are not listed in the account's devices or history, never sign a student out of their own device, and are recorded in the admin audit log. Migration: `2026-12-16-admin-browsers.sql`.
+- The owner's local ops console can create a single-use, 30-minute sign-in link for an account. Opening it marks that browser as an admin browser: sign-ins from it raise no alerts, are not listed in the account's devices or history, never sign a student out of their own device, and are recorded in the admin audit log. Pressing Continue in Firefox/Zen now works (same-origin form posts with `Origin: null` are accepted when the browser marks them same-origin). Migration: `2026-12-16-admin-browsers.sql`.
 
 ### Profile Security centre: password, WhatsApp & devices
 

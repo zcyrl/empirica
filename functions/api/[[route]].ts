@@ -318,6 +318,13 @@ const isPrivateRequest = (request: Request) =>
 function sameOrigin(request: Request): boolean {
   if (isPrivateRequest(request)) return true
   const origin = request.headers.get('Origin')
+  const fetchSite = request.headers.get('Sec-Fetch-Site')
+  if (origin === 'null') {
+    // Firefox sends `Origin: null` on a same-origin form POST when the page has
+    // Referrer-Policy: no-referrer (the admin sign-in link page does). Trust it
+    // only when the browser also says the request is same-origin.
+    return fetchSite === 'same-origin'
+  }
   if (origin) {
     try {
       return new URL(origin).host === new URL(request.url).host
@@ -328,7 +335,6 @@ function sameOrigin(request: Request): boolean {
   // Browsers send Sec-Fetch-Site on modern cross-site requests even when they
   // omit Origin (e.g. some form/navigation cases). Reject anything that is not
   // same-origin or a direct user navigation; non-browser clients send neither.
-  const fetchSite = request.headers.get('Sec-Fetch-Site')
   if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') return false
   return true
 }
