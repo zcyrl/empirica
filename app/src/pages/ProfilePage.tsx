@@ -1,10 +1,11 @@
 import { useState, useRef, useEffect, type ChangeEvent, type FormEvent } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
   User,
   Mail,
-  Lock,
   Trash2,
   Camera,
+  ChevronRight,
   Edit2,
   X,
   Calendar,
@@ -30,16 +31,25 @@ import { maskEmail } from '../lib/maskEmail'
 import { api } from '../lib/api'
 import { cn } from '../lib/cn'
 import DefaultBannerPicker from '../components/DefaultBannerPicker'
+import SecurityCenterModal from '../components/SecurityCenterModal'
+import { getSecurity, type SecurityOverview } from '../lib/security'
 import type { DefaultBanner } from '../data/defaultBanners'
 import type { Overview } from '../lib/types'
 
 export default function ProfilePage() {
-  const { user, updateProfile, changePassword, deleteAccount } = useAuthStore()
+  const { user, updateProfile, deleteAccount } = useAuthStore()
   const canBanner = isTeacher(user) || isTherapist(user)
   const push = useToastStore((s) => s.push)
+  const [searchParams, setSearchParams] = useSearchParams()
 
   const [overview, setOverview] = useState<Overview | null>(null)
   const { hideEmail, setHideEmail, toggleHideEmail } = useHideEmail()
+
+  // Security centre state
+  const [securityOpen, setSecurityOpen] = useState(false)
+  const [securityTab, setSecurityTab] = useState<'password' | 'contact' | 'devices'>('password')
+  const [securitySummary, setSecuritySummary] = useState<SecurityOverview | null>(null)
+  const [securityLoading, setSecurityLoading] = useState(true)
 
   // File refs
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -70,14 +80,6 @@ export default function ProfilePage() {
   const [displayName, setDisplayName] = useState(user?.displayName || '')
   const [savingInfo, setSavingInfo] = useState(false)
 
-  // Password change state
-  const [isChangingPass, setIsChangingPass] = useState(false)
-  const [currentPassword, setCurrentPassword] = useState('')
-  const [newPassword, setNewPassword] = useState('')
-  const [confirmPassword, setConfirmPassword] = useState('')
-  const [savingPass, setSavingPass] = useState(false)
-  const [passError, setPassError] = useState('')
-
   // Delete account modal state
   const [showDeleteModal, setShowDeleteModal] = useState(false)
   const [deletePass, setDeletePass] = useState('')
@@ -94,6 +96,43 @@ export default function ProfilePage() {
       .then(setOverview)
       .catch(() => {})
   }, [])
+
+  // Security summary for the Security card
+  const refreshSecuritySummary = async () => {
+    try {
+      setSecuritySummary(await getSecurity())
+    } catch {
+      /* summary is best-effort */
+    } finally {
+      setSecurityLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void refreshSecuritySummary()
+  }, [])
+
+  // Deep link: /profile?security=devices opens the Security centre on that tab.
+  useEffect(() => {
+    const param = searchParams.get('security')
+    if (!param) return
+    setSecurityTab(param === 'password' || param === 'contact' || param === 'devices' ? param : 'devices')
+    setSecurityOpen(true)
+  }, [searchParams])
+
+  const openSecurity = (tab: 'password' | 'contact' | 'devices' = 'password') => {
+    setSecurityTab(tab)
+    setSecurityOpen(true)
+  }
+
+  const closeSecurity = () => {
+    setSecurityOpen(false)
+    if (searchParams.has('security')) {
+      const next = new URLSearchParams(searchParams)
+      next.delete('security')
+      setSearchParams(next, { replace: true })
+    }
+  }
 
   useEffect(() => {
     if (user) {
@@ -229,36 +268,6 @@ export default function ProfilePage() {
       push(msg, 'err')
     } finally {
       setSavingInfo(false)
-    }
-  }
-
-  // Password change
-  const handleChangePassword = async (e: FormEvent) => {
-    e.preventDefault()
-    setPassError('')
-
-    if (newPassword.length < 8) {
-      setPassError('New password must be at least 8 characters long.')
-      return
-    }
-    if (newPassword !== confirmPassword) {
-      setPassError('Passwords do not match.')
-      return
-    }
-
-    try {
-      setSavingPass(true)
-      await changePassword(currentPassword, newPassword)
-      push('Password updated successfully ✓')
-      setIsChangingPass(false)
-      setCurrentPassword('')
-      setNewPassword('')
-      setConfirmPassword('')
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to update password'
-      setPassError(msg)
-    } finally {
-      setSavingPass(false)
     }
   }
 
@@ -709,94 +718,66 @@ export default function ProfilePage() {
           </p>
         </section>
 
-        {/* Card 3: Password & Security */}
-        <section className="rounded-2xl border border-border bg-surface p-5 shadow-xs">
-          <div className="flex items-start justify-between gap-3 mb-4">
-            <div className="flex items-start gap-3">
+        {/* Card 3: Security centre */}
+        <section
+          role="button"
+          tabIndex={0}
+          onClick={() => openSecurity('password')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              openSecurity('password')
+            }
+          }}
+          className="cursor-pointer rounded-2xl border border-border bg-surface p-5 shadow-xs transition-colors hover:border-accent/60 flex flex-col justify-between"
+        >
+          <div>
+            <div className="flex items-start gap-3 mb-4">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400">
-                <Lock size={18} />
+                <ShieldCheck size={18} />
               </div>
               <div>
-                <h3 className="font-semibold text-[15px] text-text">Password</h3>
-                <p className="font-ui text-[12px] text-muted">Keep your account secure with a strong password</p>
+                <h3 className="font-semibold text-[15px] text-text">Security</h3>
+                <p className="font-ui text-[12px] text-muted">Password, WhatsApp number and signed-in devices</p>
               </div>
             </div>
 
-            {!isChangingPass && (
-              <button
-                type="button"
-                onClick={() => {
-                  setPassError('')
-                  setIsChangingPass(true)
-                }}
-                className="font-ui inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-[12px] font-semibold text-accent hover:bg-accent-soft transition-colors cursor-pointer"
-              >
-                Change
-              </button>
-            )}
+            <div className="space-y-3 font-ui text-[13px] pt-1">
+              <div className="flex items-center justify-between gap-3 py-1.5 border-b border-border/50">
+                <span className="text-muted">Password</span>
+                <span className="font-mono text-muted tracking-widest">••••••••</span>
+              </div>
+              <div className="flex items-center justify-between gap-3 py-1.5 border-b border-border/50">
+                <span className="shrink-0 text-muted">WhatsApp</span>
+                <span className="truncate font-mono text-[12.5px] font-semibold text-text">
+                  {securitySummary?.whatsapp ?? 'Not added'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3 py-1.5">
+                <span className="shrink-0 text-muted">Devices</span>
+                <span className="truncate font-semibold text-text">
+                  {securityLoading && !securitySummary
+                    ? '—'
+                    : securitySummary
+                      ? `${securitySummary.sessions.length} active · ${securitySummary.trustedDevices.length} trusted`
+                      : '—'}
+                </span>
+              </div>
+            </div>
           </div>
 
-          {isChangingPass ? (
-            <form onSubmit={handleChangePassword} className="space-y-3 font-ui text-[13px]">
-              {passError && (
-                <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-[12px] text-red-400">
-                  {passError}
-                </div>
-              )}
-              <div>
-                <label className="block text-[11.5px] font-semibold text-muted mb-1">Current Password</label>
-                <input
-                  type="password"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  required
-                  autoFocus
-                  className="w-full rounded-lg border border-border bg-bg px-3 py-1.5 text-text outline-none focus:border-accent"
-                />
-              </div>
-              <div>
-                <label className="block text-[11.5px] font-semibold text-muted mb-1">New Password (min 8 chars)</label>
-                <input
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  required
-                  className="w-full rounded-lg border border-border bg-bg px-3 py-1.5 text-text outline-none focus:border-accent"
-                />
-              </div>
-              <div>
-                <label className="block text-[11.5px] font-semibold text-muted mb-1">Confirm New Password</label>
-                <input
-                  type="password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  required
-                  className="w-full rounded-lg border border-border bg-bg px-3 py-1.5 text-text outline-none focus:border-accent"
-                />
-              </div>
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsChangingPass(false)}
-                  className="rounded-lg px-3 py-1.5 text-[12px] font-semibold text-muted hover:bg-accent-soft cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingPass}
-                  className="rounded-lg bg-accent px-4 py-1.5 text-[12px] font-semibold text-bg hover:bg-accent-hover transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  {savingPass ? 'Updating...' : 'Update Password'}
-                </button>
-              </div>
-            </form>
-          ) : (
-            <div className="flex items-center justify-between py-1.5 font-ui text-[13px]">
-              <span className="text-muted">Password</span>
-              <span className="font-mono text-muted tracking-widest">••••••••••••</span>
-            </div>
-          )}
+          <div className="mt-4 pt-3 border-t border-border/60 flex justify-end">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                openSecurity('password')
+              }}
+              className="font-ui inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-[12px] font-semibold text-accent transition-colors hover:bg-accent-soft cursor-pointer"
+            >
+              Manage security <ChevronRight size={13} />
+            </button>
+          </div>
         </section>
 
         {/* Card 4: Data Backup & Portability */}
@@ -955,6 +936,15 @@ export default function ProfilePage() {
           </div>
         </section>
       </div>
+
+      <SecurityCenterModal
+        open={securityOpen}
+        initialTab={securityTab}
+        onClose={closeSecurity}
+        onChanged={() => {
+          void refreshSecuritySummary()
+        }}
+      />
 
       {/* Delete Account Confirmation Modal */}
       {showDeleteModal && (

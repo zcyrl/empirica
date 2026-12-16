@@ -11,6 +11,7 @@ interface StudentRow {
   id: string
   email: string
   studentCode: string | null
+  whatsapp: string | null
   displayName: string | null
   courseName: string
   courseId: number
@@ -103,6 +104,16 @@ export default function Students() {
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[14px] font-semibold">{s.displayName || s.email.split('@')[0]}</p>
                 <p className="font-ui truncate text-[12px] text-muted">{s.email}</p>
+                {s.whatsapp && (
+                  <a
+                    href={`https://wa.me/${s.whatsapp.replace(/\D/g, '')}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-ui inline-block text-[11.5px] font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+                  >
+                    WhatsApp {s.whatsapp}
+                  </a>
+                )}
                 {s.studentCode && (
                   <p className="font-mono text-[11px] tracking-wide text-muted/80">{s.studentCode}</p>
                 )}

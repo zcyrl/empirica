@@ -621,6 +621,17 @@ export default function UsersPage() {
                 >
                   {u.isAdmin ? 'Admin' : u.role === 'teacher' ? 'Teacher' : u.role === 'therapist' ? 'Therapist' : 'Student'}
                 </span>
+                {u.whatsapp && (
+                  <a
+                    href={`https://wa.me/${u.whatsapp.replace(/\D/g, '')}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={`WhatsApp ${u.whatsapp}`}
+                    className="font-ui rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                  >
+                    {u.whatsapp}
+                  </a>
+                )}
                 {u.banned && (
                   <span
                     title={

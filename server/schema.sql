@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS users (
   student_code  TEXT,                              -- stable public ID for support & video watermarks
   avatar_url    TEXT,
   banner_url    TEXT,
+  whatsapp      TEXT,                              -- E.164 contact number (unverified), e.g. '+201001234567'
   newsletter_opt_in INTEGER NOT NULL DEFAULT 1,
   role          TEXT NOT NULL DEFAULT 'student',   -- 'student' | 'teacher'
   is_admin      INTEGER NOT NULL DEFAULT 0,
@@ -28,9 +29,15 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
-  id         TEXT PRIMARY KEY,          -- SHA-256 of the cookie token
-  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  expires_at INTEGER NOT NULL
+  id           TEXT PRIMARY KEY,          -- SHA-256 of the cookie token
+  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at   INTEGER NOT NULL,
+  created_at   INTEGER,                   -- ms; NULL for sessions made before this migration
+  last_seen_at INTEGER,                   -- ms; bumped at most every 5 minutes
+  user_agent   TEXT,                      -- truncated to 300 chars
+  device_id    TEXT,                      -- SHA-256 of the empr_device cookie
+  city         TEXT,                      -- Cloudflare request.cf.city (coarse)
+  country      TEXT                       -- Cloudflare request.cf.country (ISO-2)
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 

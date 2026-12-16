@@ -47,6 +47,18 @@ import { scanPaymentReminders } from './_payment-reminders.js'
 import { defaultBannerForCode, isDefaultBannerUrl } from './_default-banners.js'
 import { examSessionError } from './_course-sessions.js'
 import {
+  DEVICE_COOKIE,
+  DEVICE_TTL_SECONDS,
+  LAST_SEEN_WRITE_MS,
+  LOGIN_HISTORY_KEEP,
+  describeUserAgent,
+  findSessionConflict,
+  formatSignInPlace,
+  normalizeWhatsapp,
+  publicSessionKey,
+  shouldAlertNewSignIn,
+} from './_security.js'
+import {
   CONFERENCE_MODES,
   PLANS as ROOM_PLANS,
   PLAN_ORDER,
@@ -566,6 +578,39 @@ async function sendPaymentEmail(
   }
 }
 
+/** Alert email for a sign-in from a device the user has not trusted yet. */
+async function sendSecurityAlertEmail(
+  env: Env,
+  to: string,
+  name: string,
+  label: string,
+  place: string | null,
+  when: number,
+): Promise<boolean> {
+  const time = new Date(when).toLocaleString('en-GB', {
+    timeZone: 'Africa/Cairo',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+  const where = place ? ` (${place})` : ''
+  const link = 'https://empirica.pages.dev/app/profile?security=devices'
+  const text =
+    `Hi ${name},\n\n` +
+    `We noticed a new sign-in to your Empirica account from ${label}${where} on ${time} (Cairo time).\n\n` +
+    `If this was not you, change your password and sign out other devices from Profile → Security:\n${link}\n\n` +
+    `If this was you, you can ignore this email or mark this device as trusted.`
+  const html =
+    `<p>Hi ${escapeHtml(name)},</p>` +
+    `<p>We noticed a new sign-in to your Empirica account from <strong>${escapeHtml(label)}</strong>${place ? ` (${escapeHtml(place)})` : ''} on ${escapeHtml(time)} (Cairo time).</p>` +
+    `<p>If this was not you, change your password and sign out other devices from Profile → Security.</p>` +
+    `<p><a href="${link}" style="display:inline-block;padding:10px 18px;border-radius:10px;background:#d4a27a;color:#15110e;text-decoration:none;font-weight:600;">Review security</a></p>` +
+    `<p style="color:#8a7a6a;font-size:12px;">If this was you, you can ignore this email or mark this device as trusted.</p>`
+  return sendPaymentEmail(env, to, 'New sign-in to your Empirica account', text, html)
+}
+
 
 /**
  * Course verification request to the platform admin. Uses the configured Resend
@@ -1026,6 +1071,7 @@ interface UserRow {
   student_code: string | null
   avatar_url: string | null
   banner_url: string | null
+  whatsapp: string | null
   newsletter_opt_in: number
   role: string
   is_admin: number
@@ -1071,10 +1117,27 @@ const sessionCookie = (token: string, secure: boolean, maxAge = SESSION_TTL) =>
 const hintCookie = (secure: boolean, maxAge = SESSION_TTL) =>
   `${HINT_COOKIE}=1; Path=/; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`
 
+const deviceCookie = (token: string, secure: boolean) =>
+  `${DEVICE_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${DEVICE_TTL_SECONDS}${secure ? '; Secure' : ''}`
+
+const DEVICE_TOKEN_RE = /^[A-Za-z0-9_-]{20,128}$/
+
 /** Issues a fresh session. Students get exactly ONE active device: any prior
  *  session row is deleted immediately and the active session hash is stored on
  *  the user record (admins may keep multiple devices). */
-async function createSession(env: Env, user: { id: string; role: string; is_admin: number }, request: Request): Promise<string[]> {
+async function createSession(
+  env: Env,
+  user: {
+    id: string
+    role: string
+    is_admin: number
+    is_anonymous?: number
+    email?: string
+    first_name?: string | null
+  },
+  request: Request,
+  opts?: { method?: 'password' | 'magic_link' | 'reset'; background?: (p: Promise<unknown>) => void },
+): Promise<string[]> {
   const token = randomToken()
   const id = await sha256Hex(token)
   const now = Date.now()
@@ -1089,15 +1152,92 @@ async function createSession(env: Env, user: { id: string; role: string; is_admi
       .run()
   }
 
-  await env.DB.prepare('INSERT INTO sessions (id, user_id, expires_at) VALUES (?1, ?2, ?3)')
-    .bind(id, user.id, now + SESSION_TTL * 1000)
+  const existingDevice = getCookie(request, DEVICE_COOKIE)
+  const deviceToken = existingDevice && DEVICE_TOKEN_RE.test(existingDevice) ? existingDevice : randomToken()
+  const deviceId = await sha256Hex(deviceToken)
+  const ua = (request.headers.get('user-agent') || '').slice(0, 300) || null
+  const cf = (request as unknown as { cf?: { city?: string; country?: string } }).cf
+  const city = clean(cf?.city, 80) || null
+  const country = clean(cf?.country, 2) || null
+
+  await env.DB.prepare(
+    `INSERT INTO sessions (id, user_id, expires_at, created_at, last_seen_at, user_agent, device_id, city, country)
+     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8)`,
+  )
+    .bind(id, user.id, now + SESSION_TTL * 1000, now, ua, deviceId, city, country)
     .run()
   await env.DB.prepare('UPDATE users SET active_session = ?1, last_active = ?2 WHERE id = ?3')
     .bind(id, now, user.id)
     .run()
 
+  try {
+    const trustedRow = await env.DB.prepare(
+      'SELECT id FROM trusted_devices WHERE user_id = ?1 AND device_id = ?2',
+    )
+      .bind(user.id, deviceId)
+      .first<{ id: number }>()
+    const trusted = Boolean(trustedRow)
+    if (trustedRow) {
+      await env.DB.prepare('UPDATE trusted_devices SET last_used_at = ?1 WHERE id = ?2')
+        .bind(now, trustedRow.id)
+        .run()
+    }
+    const priorRow = await env.DB.prepare('SELECT 1 AS ok FROM login_events WHERE user_id = ?1 LIMIT 1')
+      .bind(user.id)
+      .first<{ ok: number }>()
+    const hadPriorSignIn = Boolean(priorRow)
+    await env.DB.prepare(
+      `INSERT INTO login_events (user_id, device_id, user_agent, city, country, method, trusted, created_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
+    )
+      .bind(user.id, deviceId, ua, city, country, opts?.method ?? 'password', trusted ? 1 : 0, now)
+      .run()
+    await env.DB.prepare(
+      `DELETE FROM login_events WHERE user_id = ?1 AND id NOT IN (
+         SELECT id FROM login_events WHERE user_id = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2
+       )`,
+    )
+      .bind(user.id, LOGIN_HISTORY_KEEP)
+      .run()
+    if (
+      shouldAlertNewSignIn({
+        trusted,
+        hadPriorSignIn,
+        isAnonymous: user.is_anonymous === 1,
+      })
+    ) {
+      const info = describeUserAgent(ua)
+      const place = formatSignInPlace(city, country)
+      const body = `${info.label}${place ? ' · ' + place : ''}. Not you? Change your password and sign out other devices.`
+      await createNotification(
+        env,
+        user.id,
+        'security',
+        'New sign-in to your account',
+        body,
+        '/profile?security=devices',
+      )
+      let to = user.email
+      let firstName = user.first_name ?? null
+      if (!to) {
+        const account = await env.DB.prepare('SELECT email, first_name FROM users WHERE id = ?1')
+          .bind(user.id)
+          .first<{ email: string; first_name: string | null }>()
+        to = account?.email
+        if (firstName == null) firstName = account?.first_name ?? null
+      }
+      if (to) {
+        const p = sendSecurityAlertEmail(env, to, firstName || 'there', info.label, place, now)
+        if (opts?.background) opts.background(p)
+        else await p.catch(() => {})
+      }
+    }
+  } catch (err) {
+    console.error('session.security', err)
+  }
+
   const secure = !isPrivateRequest(request)
-  return [sessionCookie(token, secure), hintCookie(secure)]
+  return [sessionCookie(token, secure), hintCookie(secure), deviceCookie(deviceToken, secure)]
 }
 
 /**
@@ -1117,12 +1257,13 @@ async function resolveUser(env: Env, request: Request): Promise<UserRow | null> 
   if (!token) return null
   const id = await sha256Hex(token)
   const row = await env.DB.prepare(
-    `SELECT u.*, s.id AS session_id, s.expires_at AS session_expires_at
+    `SELECT u.*, s.id AS session_id, s.expires_at AS session_expires_at,
+            s.last_seen_at AS session_last_seen_at
      FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.id = ?1 AND s.expires_at > ?2`,
   )
     .bind(id, Date.now())
-    .first<UserRow & { session_id: string; session_expires_at: number }>()
+    .first<UserRow & { session_id: string; session_expires_at: number; session_last_seen_at: number | null }>()
   if (!row) return null
 
   // Expired bans are removed lazily even if the account still has a session.
@@ -1136,10 +1277,22 @@ async function resolveUser(env: Env, request: Request): Promise<UserRow | null> 
     return null
 
   // Sliding expiry: bump the deadline when the session is more than 1 day old.
-  const msLeft = row.session_expires_at - Date.now()
-  if (msLeft < SESSION_TTL * 1000 - 24 * 60 * 60 * 1000) {
+  // Also record "last seen" at most every 5 minutes, in the same single UPDATE.
+  const now = Date.now()
+  const msLeft = row.session_expires_at - now
+  const bumpExpiry = msLeft < SESSION_TTL * 1000 - 24 * 60 * 60 * 1000
+  const bumpSeen = !row.session_last_seen_at || now - row.session_last_seen_at > LAST_SEEN_WRITE_MS
+  if (bumpExpiry && bumpSeen) {
+    await env.DB.prepare('UPDATE sessions SET last_seen_at = ?1, expires_at = ?2 WHERE id = ?3')
+      .bind(now, now + SESSION_TTL * 1000, row.session_id)
+      .run()
+  } else if (bumpExpiry) {
     await env.DB.prepare('UPDATE sessions SET expires_at = ?1 WHERE id = ?2')
-      .bind(Date.now() + SESSION_TTL * 1000, row.session_id)
+      .bind(now + SESSION_TTL * 1000, row.session_id)
+      .run()
+  } else if (bumpSeen) {
+    await env.DB.prepare('UPDATE sessions SET last_seen_at = ?1 WHERE id = ?2')
+      .bind(now, row.session_id)
       .run()
   }
 
@@ -1342,6 +1495,8 @@ async function deleteUserPermanently(env: Env, user: { id: string; email: string
     env.DB.prepare('DELETE FROM users WHERE id = ?1').bind(user.id),
   ])
   await env.DB.prepare('DELETE FROM session_invite_grants WHERE user_id = ?1').bind(user.id).run().catch(() => {})
+  await env.DB.prepare('DELETE FROM trusted_devices WHERE user_id = ?1').bind(user.id).run().catch(() => {})
+  await env.DB.prepare('DELETE FROM login_events WHERE user_id = ?1').bind(user.id).run().catch(() => {})
 }
 
 /** Lazy cleanup: called when the admin user list loads. */
@@ -1644,7 +1799,13 @@ async function handleSignup(
   return genericSignupOk()
 }
 
-async function handleLogin(request: Request, env: Env): Promise<Response> {
+async function handleLogin(
+  request: Request,
+  env: Env,
+  background: (promise: Promise<unknown>) => void = (promise) => {
+    void promise
+  },
+): Promise<Response> {
   const body = await readJson<{ email?: string; password?: string }>(request)
   const email = clean(body.email, 200).toLowerCase()
   const password = typeof body.password === 'string' ? body.password : ''
@@ -1696,7 +1857,12 @@ async function handleLogin(request: Request, env: Env): Promise<Response> {
   // "By continuing you agree…" — record consent for this Terms version.
   await recordTermsAcceptance(env, row.id)
 
-  return json(await publicUserWithPlan(env, row), 200, {}, await createSession(env, row, request))
+  return json(
+    await publicUserWithPlan(env, row),
+    200,
+    {},
+    await createSession(env, row, request, { method: 'password', background }),
+  )
 }
 
 async function handleLogout(request: Request, env: Env): Promise<Response> {
@@ -1761,7 +1927,13 @@ async function handleForgotPassword(request: Request, env: Env): Promise<Respons
   })
 }
 
-async function handleResetPassword(request: Request, env: Env): Promise<Response> {
+async function handleResetPassword(
+  request: Request,
+  env: Env,
+  background: (promise: Promise<unknown>) => void = (promise) => {
+    void promise
+  },
+): Promise<Response> {
   const ip = clientIp(request)
   const allowed = await checkRate(env, `reset:${ip}`, 10, 15 * 60 * 1000)
   if (!allowed) return json({ error: 'Too many attempts. Please wait a few minutes.' }, 429)
@@ -1813,7 +1985,7 @@ async function handleResetPassword(request: Request, env: Env): Promise<Response
   await recordTermsAcceptance(env, user.id)
 
   // Create new session
-  const cookies = await createSession(env, user, request)
+  const cookies = await createSession(env, user, request, { method: 'reset', background })
   return json({ ok: true, user: await publicUserWithPlan(env, user) }, 200, {}, cookies)
 }
 
@@ -1895,7 +2067,13 @@ async function handleMagicLinkRequest(request: Request, env: Env): Promise<Respo
   })
 }
 
-async function handleMagicVerify(request: Request, env: Env): Promise<Response> {
+async function handleMagicVerify(
+  request: Request,
+  env: Env,
+  background: (promise: Promise<unknown>) => void = (promise) => {
+    void promise
+  },
+): Promise<Response> {
   const url = new URL(request.url)
   const token = url.searchParams.get('token')?.trim() || ''
   const htmlHeaders = {
@@ -1954,7 +2132,7 @@ async function handleMagicVerify(request: Request, env: Env): Promise<Response> 
   await recordTermsAcceptance(env, user.id)
 
   // Create session cookies
-  const cookies = await createSession(env, user, request)
+  const cookies = await createSession(env, user, request, { method: 'magic_link', background })
 
   // Redirect to /app/dashboard
   const h = new Headers({
@@ -2184,6 +2362,26 @@ async function reapAbandonedSessions(env: Env, teacherId?: number): Promise<void
     /* Non-blocking safety sweep on older schemas without host_* columns */
   }
 }
+
+/** Running teacher sessions (live class or board) for the one-at-a-time rule. */
+async function runningTeacherSessions(env: Env, teacherId: number) {
+  const { results } = await env.DB.prepare(
+    "SELECT id, COALESCE(kind, 'live') AS kind, COALESCE(title, 'Session') AS title FROM teacher_sessions WHERE teacher_id = ?1 AND started_at IS NOT NULL AND ended_at IS NULL ORDER BY started_at DESC",
+  )
+    .bind(teacherId)
+    .all<{ id: number; kind: string; title: string }>()
+  return results || []
+}
+
+const sessionConflictResponse = (c: { id: number | string; kind: string; title: string }) =>
+  json(
+    {
+      error: `"${c.title}" is still running (maybe on another device). End it before starting another session.`,
+      code: 'session_conflict',
+      activeSession: { id: Number(c.id), kind: c.kind, title: c.title },
+    },
+    409,
+  )
 
 const googleMeetConfigured = (env: Env): boolean =>
   Boolean(
@@ -3904,12 +4102,12 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     return json({ emailVerification: emailVerificationRequired(env), emailDelivery: emailDeliverable(env) })
   if (path === '/api/auth/send-code' && method === 'POST') return handleSendVerificationCode(request, env, background)
   if (path === '/api/auth/verify-code' && method === 'POST') return handleVerifyCode(request, env)
-  if (path === '/api/auth/login' && method === 'POST') return handleLogin(request, env)
+  if (path === '/api/auth/login' && method === 'POST') return handleLogin(request, env, background)
   if (path === '/api/auth/logout' && method === 'POST') return handleLogout(request, env)
   if (path === '/api/auth/forgot-password' && method === 'POST') return handleForgotPassword(request, env)
-  if (path === '/api/auth/reset-password' && method === 'POST') return handleResetPassword(request, env)
+  if (path === '/api/auth/reset-password' && method === 'POST') return handleResetPassword(request, env, background)
   if (path === '/api/auth/magic-link' && method === 'POST') return handleMagicLinkRequest(request, env)
-  if (path === '/api/auth/magic-verify' && method === 'GET') return handleMagicVerify(request, env)
+  if (path === '/api/auth/magic-verify' && method === 'GET') return handleMagicVerify(request, env, background)
 
   if (path === '/api/teachers/list' && method === 'GET') {
     const { results } = await env.DB.prepare(
@@ -4016,6 +4214,9 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     if (!currentPassword || !newPassword) return json({ error: 'Both current and new password are required.' }, 400)
     if (newPassword.length < 8) return json({ error: 'New password must be at least 8 characters long.' }, 400)
     if (newPassword.length > 200) return json({ error: 'New password must be 200 characters or fewer.' }, 400)
+    if (newPassword === currentPassword) {
+      return json({ error: 'Choose a new password that is different from the current one.' }, 400)
+    }
 
     const { ok } = await verifyPassword(currentPassword, user.password_hash, user.salt)
     if (!ok) return json({ error: 'Current password is incorrect.' }, 401)
@@ -4027,14 +4228,311 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     // Invalidate all other devices, keep the current session that made the change.
     const currentToken = getCookie(request, SESSION_COOKIE)
     const currentId = currentToken ? await sha256Hex(currentToken) : null
+    let signedOut = 0
     if (currentId) {
-      await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1 AND id != ?2')
+      const res = await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1 AND id != ?2')
         .bind(user.id, currentId)
         .run()
+      signedOut = Number(res.meta.changes ?? 0)
     } else {
-      await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(user.id).run()
+      const res = await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(user.id).run()
+      signedOut = Number(res.meta.changes ?? 0)
     }
+    try {
+      await createNotification(
+        env,
+        user.id,
+        'security',
+        'Your password was changed',
+        'If this was not you, reset your password now from the sign-in page.',
+        '/profile?security=devices',
+      )
+    } catch (err) {
+      console.error('password change notification', err)
+    }
+    return json({ ok: true, signedOut })
+  }
+
+  if (path === '/api/auth/security' && method === 'GET') {
+    const user = await userFromRequest(env, request)
+    if (!user) return json({ error: 'Unauthorized' }, 401)
+    if (user.banned === 1) return bannedResponse(env, user)
+
+    const now = Date.now()
+    const sessionToken = getCookie(request, SESSION_COOKIE)
+    const currentSessionId = sessionToken ? await sha256Hex(sessionToken) : null
+    const sessionRows =
+      (
+        await env.DB.prepare(
+          `SELECT id, created_at, last_seen_at, user_agent, device_id, city, country
+           FROM sessions WHERE user_id = ?1 AND expires_at > ?2`,
+        )
+          .bind(user.id, now)
+          .all<{
+            id: string
+            created_at: number | null
+            last_seen_at: number | null
+            user_agent: string | null
+            device_id: string | null
+            city: string | null
+            country: string | null
+          }>()
+      ).results || []
+    const currentSessionRow = sessionRows.find((r) => r.id === currentSessionId) || null
+
+    const rawDevice = getCookie(request, DEVICE_COOKIE)
+    let currentDeviceId: string | null =
+      rawDevice && DEVICE_TOKEN_RE.test(rawDevice) ? await sha256Hex(rawDevice) : null
+    if (!currentDeviceId) currentDeviceId = currentSessionRow?.device_id ?? null
+
+    const trustedList =
+      (
+        await env.DB.prepare(
+          `SELECT id, device_id, label, created_at, last_used_at FROM trusted_devices
+           WHERE user_id = ?1 ORDER BY COALESCE(last_used_at, created_at) DESC`,
+        )
+          .bind(user.id)
+          .all<{
+            id: number
+            device_id: string
+            label: string | null
+            created_at: number
+            last_used_at: number | null
+          }>()
+      ).results || []
+    const trustedSet = new Set(trustedList.map((t) => t.device_id))
+
+    const ordered = [...sessionRows].sort((a, b) => {
+      const ac = a.id === currentSessionId ? 1 : 0
+      const bc = b.id === currentSessionId ? 1 : 0
+      if (ac !== bc) return bc - ac
+      return (b.last_seen_at ?? b.created_at ?? 0) - (a.last_seen_at ?? a.created_at ?? 0)
+    })
+    const sessions = await Promise.all(
+      ordered.map(async (r) => {
+        const d = describeUserAgent(r.user_agent)
+        return {
+          key: await publicSessionKey(r.id),
+          current: r.id === currentSessionId,
+          label: d.label,
+          browser: d.browser,
+          os: d.os,
+          deviceType: d.deviceType,
+          place: formatSignInPlace(r.city, r.country),
+          createdAt: r.created_at ?? null,
+          lastSeenAt: r.last_seen_at ?? null,
+          trusted: Boolean(r.device_id && trustedSet.has(r.device_id)),
+        }
+      }),
+    )
+
+    const currentInfo = describeUserAgent(currentSessionRow?.user_agent ?? request.headers.get('user-agent'))
+
+    const signInRows =
+      (
+        await env.DB.prepare(
+          `SELECT device_id, user_agent, city, country, method, trusted, created_at
+           FROM login_events WHERE user_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 10`,
+        )
+          .bind(user.id)
+          .all<{
+            device_id: string | null
+            user_agent: string | null
+            city: string | null
+            country: string | null
+            method: string
+            trusted: number
+            created_at: number
+          }>()
+      ).results || []
+
+    return json({
+      whatsapp: user.whatsapp ?? null,
+      policy: {
+        singleDevice: user.role === 'student' && user.is_admin !== 1,
+        oneLiveSession: user.role === 'teacher',
+      },
+      currentDevice: {
+        trusted: Boolean(currentDeviceId && trustedSet.has(currentDeviceId)),
+        label: currentInfo.label,
+        deviceType: currentInfo.deviceType,
+      },
+      sessions,
+      trustedDevices: trustedList.map((t) => ({
+        id: t.id,
+        label: t.label ?? null,
+        createdAt: t.created_at,
+        lastUsedAt: t.last_used_at ?? null,
+        current: Boolean(currentDeviceId && t.device_id === currentDeviceId),
+      })),
+      recentSignIns: signInRows.map((r) => {
+        const d = describeUserAgent(r.user_agent)
+        return {
+          at: r.created_at,
+          label: d.label,
+          deviceType: d.deviceType,
+          place: formatSignInPlace(r.city, r.country),
+          method: r.method,
+          trusted: r.trusted === 1,
+          current: Boolean(currentDeviceId && r.device_id === currentDeviceId),
+        }
+      }),
+    })
+  }
+
+  if (path === '/api/auth/whatsapp' && method === 'PUT') {
+    const user = await userFromRequest(env, request)
+    if (!user) return json({ error: 'Unauthorized' }, 401)
+    if (user.banned === 1) return bannedResponse(env, user)
+    if (user.is_anonymous === 1) return json({ error: 'Guest accounts cannot add contact details.' }, 403)
+    if (!(await checkRate(env, `whatsapp:${user.id}`, 20, 15 * 60 * 1000))) {
+      return json({ error: 'Too many attempts. Please wait a few minutes.' }, 429)
+    }
+    const body = await readJson<{ whatsapp?: unknown }>(request)
+    const result = normalizeWhatsapp(body.whatsapp)
+    if ('error' in result) return json({ error: result.error }, 400)
+    await env.DB.prepare('UPDATE users SET whatsapp = ?1 WHERE id = ?2')
+      .bind(result.value, user.id)
+      .run()
+    return json({ whatsapp: result.value })
+  }
+
+  if (path === '/api/auth/sessions/revoke' && method === 'POST') {
+    const user = await userFromRequest(env, request)
+    if (!user) return json({ error: 'Unauthorized' }, 401)
+    if (user.banned === 1) return bannedResponse(env, user)
+    if (!(await checkRate(env, `session-revoke:${user.id}`, 30, 15 * 60 * 1000))) {
+      return json({ error: 'Too many attempts. Please wait a few minutes.' }, 429)
+    }
+    const body = await readJson<{ key?: unknown }>(request)
+    const key = typeof body.key === 'string' ? body.key.trim() : ''
+    if (!key) return json({ error: 'Session not found.' }, 404)
+    const sessionRows =
+      (await env.DB.prepare('SELECT id FROM sessions WHERE user_id = ?1').bind(user.id).all<{ id: string }>()).results ||
+      []
+    let targetId: string | null = null
+    for (const row of sessionRows) {
+      if ((await publicSessionKey(row.id)) === key) {
+        targetId = row.id
+        break
+      }
+    }
+    if (!targetId) return json({ error: 'Session not found.' }, 404)
+    const currentToken = getCookie(request, SESSION_COOKIE)
+    const currentId = currentToken ? await sha256Hex(currentToken) : null
+    if (targetId === currentId) return json({ error: 'Use Sign out to end this session.' }, 400)
+    await env.DB.prepare('DELETE FROM sessions WHERE id = ?1 AND user_id = ?2').bind(targetId, user.id).run()
     return json({ ok: true })
+  }
+
+  if (path === '/api/auth/sessions/revoke-others' && method === 'POST') {
+    const user = await userFromRequest(env, request)
+    if (!user) return json({ error: 'Unauthorized' }, 401)
+    if (user.banned === 1) return bannedResponse(env, user)
+    if (!(await checkRate(env, `session-revoke-others:${user.id}`, 30, 15 * 60 * 1000))) {
+      return json({ error: 'Too many attempts. Please wait a few minutes.' }, 429)
+    }
+    const currentToken = getCookie(request, SESSION_COOKIE)
+    const currentId = currentToken ? await sha256Hex(currentToken) : null
+    const res = currentId
+      ? await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1 AND id != ?2').bind(user.id, currentId).run()
+      : await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(user.id).run()
+    return json({ ok: true, revoked: Number(res.meta.changes ?? 0) })
+  }
+
+  if (path === '/api/auth/devices/trust' && method === 'POST') {
+    const user = await userFromRequest(env, request)
+    if (!user) return json({ error: 'Unauthorized' }, 401)
+    if (user.banned === 1) return bannedResponse(env, user)
+
+    const now = Date.now()
+    const sessionToken = getCookie(request, SESSION_COOKIE)
+    const currentSessionId = sessionToken ? await sha256Hex(sessionToken) : null
+    const existingDevice = getCookie(request, DEVICE_COOKIE)
+    let deviceToken: string | null = null
+    let deviceId: string
+    if (existingDevice && DEVICE_TOKEN_RE.test(existingDevice)) {
+      deviceId = await sha256Hex(existingDevice)
+    } else {
+      deviceToken = randomToken()
+      deviceId = await sha256Hex(deviceToken)
+    }
+
+    const existingTrust = await env.DB.prepare(
+      'SELECT id FROM trusted_devices WHERE user_id = ?1 AND device_id = ?2',
+    )
+      .bind(user.id, deviceId)
+      .first<{ id: number }>()
+    if (!existingTrust) {
+      const countRow = await env.DB.prepare('SELECT COUNT(*) AS n FROM trusted_devices WHERE user_id = ?1')
+        .bind(user.id)
+        .first<{ n: number }>()
+      if ((countRow?.n ?? 0) >= 10) {
+        return json({ error: 'You can trust up to 10 devices. Remove one first.' }, 409)
+      }
+    }
+    if (deviceToken && currentSessionId) {
+      await env.DB.prepare('UPDATE sessions SET device_id = ?1 WHERE id = ?2 AND user_id = ?3')
+        .bind(deviceId, currentSessionId, user.id)
+        .run()
+    }
+
+    const ua = (request.headers.get('user-agent') || '').slice(0, 300) || null
+    let labelUa = ua
+    if (!labelUa && currentSessionId) {
+      const s = await env.DB.prepare('SELECT user_agent FROM sessions WHERE id = ?1')
+        .bind(currentSessionId)
+        .first<{ user_agent: string | null }>()
+      labelUa = s?.user_agent ?? null
+    }
+    const label = describeUserAgent(labelUa).label
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO trusted_devices (user_id, device_id, label, user_agent, created_at, last_used_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?5)`,
+    )
+      .bind(user.id, deviceId, label, labelUa ?? null, now)
+      .run()
+
+    const secure = !isPrivateRequest(request)
+    const cookies = deviceToken ? [deviceCookie(deviceToken, secure)] : []
+    return json({ ok: true }, 200, {}, cookies)
+  }
+
+  const deviceDeleteMatch = path.match(/^\/api\/auth\/devices\/(\d+)$/)
+  if (deviceDeleteMatch && method === 'DELETE') {
+    const user = await userFromRequest(env, request)
+    if (!user) return json({ error: 'Unauthorized' }, 401)
+    if (user.banned === 1) return bannedResponse(env, user)
+    const row = await env.DB.prepare(
+      'SELECT id, device_id FROM trusted_devices WHERE id = ?1 AND user_id = ?2',
+    )
+      .bind(Number(deviceDeleteMatch[1]), user.id)
+      .first<{ id: number; device_id: string }>()
+    if (!row) return json({ error: 'Device not found.' }, 404)
+
+    const sessionToken = getCookie(request, SESSION_COOKIE)
+    const currentSessionId = sessionToken ? await sha256Hex(sessionToken) : null
+    const rawDevice = getCookie(request, DEVICE_COOKIE)
+    let currentDeviceId: string | null =
+      rawDevice && DEVICE_TOKEN_RE.test(rawDevice) ? await sha256Hex(rawDevice) : null
+    if (!currentDeviceId && currentSessionId) {
+      const s = await env.DB.prepare('SELECT device_id FROM sessions WHERE id = ?1')
+        .bind(currentSessionId)
+        .first<{ device_id: string | null }>()
+      currentDeviceId = s?.device_id ?? null
+    }
+
+    await env.DB.prepare('DELETE FROM trusted_devices WHERE id = ?1 AND user_id = ?2')
+      .bind(row.id, user.id)
+      .run()
+    let signedOut = 0
+    if (row.device_id !== currentDeviceId) {
+      const res = await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1 AND device_id = ?2')
+        .bind(user.id, row.device_id)
+        .run()
+      signedOut = Number(res.meta.changes ?? 0)
+    }
+    return json({ ok: true, signedOut })
   }
 
   if (path === '/api/auth/delete-account' && method === 'POST') {
@@ -4108,6 +4606,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       exportedAt: new Date().toISOString(),
       user: {
         ...publicUser(user),
+        whatsapp: user.whatsapp ?? null,
         termsAcceptedAt: user.terms_accepted_at ?? null,
         termsVersion: user.terms_version ?? null,
       },
@@ -4148,7 +4647,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       const { results } = await env.DB.prepare(
         `SELECT u.id, u.email, u.first_name, u.last_name, u.display_name, u.student_code, u.role, u.is_admin,
                 u.banned, u.ban_reason, u.banned_at, u.created_at, u.last_active, u.avatar_url, u.banner_url,
-                u.newsletter_opt_in,
+                u.newsletter_opt_in, u.whatsapp,
                 t.id AS teacher_id, t.plan, t.plan_started_at, t.plan_expires_at, t.room_status, t.override_unlimited
          FROM users u LEFT JOIN teachers t ON t.user_id = u.id
          ORDER BY u.created_at DESC LIMIT 1000`,
@@ -4166,6 +4665,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
             !!planDef && u.room_status === 'active' && (!expiresAt || expiresAt > Date.now())
           return {
             ...publicUser(u as unknown as UserRow),
+            whatsapp: (u.whatsapp as string | null) ?? null,
             teacherRoom: u.teacher_id
               ? {
                   id: u.teacher_id,
@@ -5464,6 +5964,13 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           : Math.min(LIVEKIT_TOKEN_TTL, plan!.maxSessionMinutes * 60)
 
         // Ensure an active or instant teacher_sessions row exists for History & 15m auto-stop
+        // One running class or board at a time: a running board blocks a new live class.
+        {
+          const running = await runningTeacherSessions(env, room.id)
+          if (running.length > 0 && !running.some((r) => r.kind === 'live')) {
+            return sessionConflictResponse(running[0])
+          }
+        }
         let sessionId: number | null = null
         try {
           const activeRow = await env.DB.prepare(
@@ -8423,6 +8930,10 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         return json({ error: 'Encryption is not configured on this server (TOKEN_ENC_KEY).' }, 503)
       }
       const provider = kind === 'board' ? 'board' : (parsedExternal?.provider ?? 'empirica')
+      if (instant) {
+        const conflict = findSessionConflict(await runningTeacherSessions(env, room.id), null)
+        if (conflict) return sessionConflictResponse(conflict)
+      }
       const created = await env.DB.prepare(
         `INSERT INTO teacher_sessions
            (teacher_id, course_id, title, starts_at, ends_at, meet_url_enc, created_at, kind, provider, started_at, host_last_seen_at)
@@ -8457,6 +8968,9 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       const now = Date.now()
       let res
       if (action === 'start') {
+        await reapAbandonedSessions(env, room.id)
+        const conflict = findSessionConflict(await runningTeacherSessions(env, room.id), sessionId)
+        if (conflict) return sessionConflictResponse(conflict)
         res = await env.DB.prepare(
           'UPDATE teacher_sessions SET started_at = ?1, host_last_seen_at = ?1, host_left_at = NULL, ended_at = NULL, ended_reason = NULL WHERE id = ?2 AND teacher_id = ?3',
         )
@@ -8975,7 +9489,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       // D1's 50-query free-plan limit.
       const { results } = await env.DB.prepare(
         `SELECT e.id AS enrollment_id, u.id, u.email, u.display_name, u.first_name, u.last_name,
-                u.student_code, c.name AS course_name, e.course_id, e.created_at AS enrolled_at,
+                u.student_code, u.whatsapp, c.name AS course_name, e.course_id, e.created_at AS enrolled_at,
                 (SELECT COUNT(*) FROM lesson_progress p
                  JOIN lessons l ON l.id = p.lesson_id
                  WHERE p.user_id = u.id AND l.course_id = e.course_id) AS lessons_done
@@ -8994,6 +9508,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           first_name: string | null
           last_name: string | null
           student_code: string | null
+          whatsapp: string | null
           course_name: string
           course_id: number
           enrolled_at: number
@@ -9005,6 +9520,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           id: r.id,
           email: r.email,
           studentCode: r.student_code,
+          whatsapp: r.whatsapp ?? null,
           displayName: r.display_name || [r.first_name, r.last_name].filter(Boolean).join(' ') || null,
           courseName: r.course_name,
           courseId: r.course_id,

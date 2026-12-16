@@ -131,6 +131,7 @@ export interface UserRow {
   lastName: string | null
   avatarUrl?: string | null
   bannerUrl?: string | null
+  whatsapp?: string | null
   newsletterOptIn?: boolean
   role: 'student' | 'teacher' | 'therapist'
   isAdmin: boolean

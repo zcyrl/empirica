@@ -184,6 +184,20 @@ async function ensureTeacherSession(
         .run()
       return { sessionId: activeRow.id }
     }
+    const running = await env.DB.prepare(
+      "SELECT id, COALESCE(kind, 'live') AS kind, COALESCE(title, 'Session') AS title FROM teacher_sessions WHERE teacher_id = ?1 AND started_at IS NOT NULL AND ended_at IS NULL ORDER BY started_at DESC",
+    )
+      .bind(room.id)
+      .all<{ id: number; kind: string; title: string }>()
+    const runningRows = running.results || []
+    if (runningRows.length > 0 && !runningRows.some((r) => r.kind === 'live')) {
+      const conflict = runningRows[0]
+      return {
+        sessionId: null,
+        status: 409,
+        error: `"${conflict.title}" is still running (maybe on another device). End it before starting another session.`,
+      }
+    }
     const scheduled = await env.DB.prepare(
       "SELECT id FROM teacher_sessions WHERE teacher_id = ?1 AND COALESCE(kind, 'live') = 'live' AND started_at IS NULL AND ended_at IS NULL AND starts_at <= ?2 AND ends_at >= ?3 ORDER BY starts_at ASC LIMIT 1",
     )

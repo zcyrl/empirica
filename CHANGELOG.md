@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — 2026-12-16
+
+### Profile Security centre: password, WhatsApp & devices
+
+- **New Security card in Profile.** It replaces the old inline Password card and opens a Security centre dialog with three tabs: Password, Contact and Devices.
+  - **Password:** change your password with a strength meter; all other devices are signed out. A notification (and email when enabled) confirms the change.
+  - **Contact:** add, change or remove a WhatsApp number. The number is format-checked, labelled Unverified, and only visible to you, platform admins and the teachers of courses you are enrolled in.
+  - **Devices:** see where you are signed in, sign out one device or all other devices, trust this device, and remove a trusted device (which also signs it out). Recent sign-ins are listed with browser, place, time and method.
+- **New sign-in alerts.** A sign-in from a device you have not trusted creates an in-app notification and, when email delivery is configured, an email with a link to review your security — except on a brand-new account, anonymous accounts, and trusted devices.
+- **Teacher classes: one running session at a time.** Teachers can stay signed in on several devices, but only one live class or board can run at once; starting another returns a clear message naming the running session. Student accounts keep their one-device rule.
+- **WhatsApp links for admins and teachers.** Admins see each user's WhatsApp number in the Users list, and teachers see it under each student in My Students.
+- Migration: `2026-12-16-account-security.sql` (`npm run db:migrate:account-security`).
+
 ## Unreleased — 2026-12-15
 
 ### Board recording on iPad
