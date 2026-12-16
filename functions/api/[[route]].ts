@@ -1100,7 +1100,19 @@ async function createSession(env: Env, user: { id: string; role: string; is_admi
   return [sessionCookie(token, secure), hintCookie(secure)]
 }
 
+/**
+ * Who made each request, for the operator's session recorder (`ev: 'req.user'`
+ * log line in `onRequest`). Filled by `userFromRequest`; costs no extra query.
+ */
+const requestUsers = new WeakMap<Request, { id: string; role: string | null }>()
+
 async function userFromRequest(env: Env, request: Request): Promise<UserRow | null> {
+  const row = await resolveUser(env, request)
+  if (row) requestUsers.set(request, { id: row.id, role: row.is_admin === 1 ? 'admin' : row.role })
+  return row
+}
+
+async function resolveUser(env: Env, request: Request): Promise<UserRow | null> {
   const token = getCookie(request, SESSION_COOKIE)
   if (!token) return null
   const id = await sha256Hex(token)
@@ -10282,5 +10294,10 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     if (err instanceof HttpError) return json({ error: err.message }, err.status)
     console.error('Unhandled API error:', err)
     return json({ error: 'Something went wrong. Please try again.' }, 500)
+  } finally {
+    // Attribute this request to its signed-in user (8-char id prefix only) so
+    // `empirica-logs record --user …` can follow one person. Log only.
+    const who = requestUsers.get(context.request)
+    if (who) console.log(JSON.stringify({ ev: 'req.user', user: who.id.slice(0, 8), role: who.role }))
   }
 }
