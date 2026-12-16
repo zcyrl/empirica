@@ -436,7 +436,7 @@ export default function CourseStudioModal({ mode, editCourse, onClose, onSaved }
         aria-modal="true"
         aria-labelledby="course-studio-title"
         className={cn(
-          'border-border bg-surface relative flex h-[94dvh] w-full flex-col overflow-hidden rounded-t-3xl border shadow-2xl transition-all duration-200 ease-out sm:h-[min(88dvh,840px)] sm:max-w-4xl sm:rounded-2xl',
+          'border-border bg-surface relative flex h-[94dvh] max-h-[94dvh] w-full flex-col overflow-hidden rounded-t-3xl border shadow-2xl transition-all duration-200 ease-out sm:h-[88dvh] sm:max-h-[840px] sm:max-w-4xl sm:rounded-2xl',
           leaving
             ? 'translate-y-4 scale-[0.97] opacity-0 sm:translate-y-2'
             : 'animate-studio-panel translate-y-0 scale-100 opacity-100',
@@ -514,21 +514,23 @@ export default function CourseStudioModal({ mode, editCourse, onClose, onSaved }
         </header>
 
         {step === 'subject' ? (
-          <div
-            key="subject-step"
-            className={cn(
-              'flex min-h-0 flex-1 flex-col',
-              direction === 'forward' ? 'animate-studio-step-in' : 'animate-studio-step-back',
-            )}
-          >
-            <div className="flex min-h-0 flex-1 flex-col px-4 pt-4 sm:px-5">
-              <CourseSubjectPicker
-                value={pickerSelection?.code ?? null}
-                onSelect={setPickerSelection}
-                autoFocus={!editing}
-              />
+          <>
+            <div
+              key="subject-step"
+              className={cn(
+                'flex min-h-0 flex-1 flex-col overflow-hidden',
+                direction === 'forward' ? 'animate-studio-step-in' : 'animate-studio-step-back',
+              )}
+            >
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 pt-4 sm:px-5">
+                <CourseSubjectPicker
+                  value={pickerSelection?.code ?? null}
+                  onSelect={setPickerSelection}
+                  autoFocus={!editing}
+                />
+              </div>
             </div>
-            <footer className="border-border/70 bg-surface/95 flex shrink-0 flex-wrap items-center justify-between gap-3 border-t px-4 py-3 sm:px-5">
+            <footer className="border-border/70 bg-surface/95 relative z-10 flex shrink-0 flex-wrap items-center justify-between gap-3 border-t px-4 py-3 sm:px-5">
               <div className="font-ui text-muted min-w-0 text-[12px]">
                 {pickerSelection ? (
                   <span className="inline-flex min-w-0 items-center gap-2">
@@ -562,7 +564,7 @@ export default function CourseStudioModal({ mode, editCourse, onClose, onSaved }
                 </button>
               </div>
             </footer>
-          </div>
+          </>
         ) : (
           <form
             key="details-step"

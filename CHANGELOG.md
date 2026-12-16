@@ -2,6 +2,11 @@
 
 ## Unreleased — 2026-12-16
 
+### Course studio and session list polish
+
+- The Add a course studio keeps its Continue / Cancel bar visible at the bottom of the subject step on every screen height, and the selected subject card no longer has its ring or shadow clipped by the scroll area.
+- Removed the redundant green "Board" chip from teacher session rows — the row already shows a pen icon, "Board session", and the board export/open actions.
+
 ### Smoother board sessions
 
 - Ending a board no longer throws an error in students' browsers as the page switches to "This board session has ended".

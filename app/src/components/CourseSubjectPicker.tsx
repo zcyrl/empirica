@@ -93,7 +93,7 @@ export default function CourseSubjectPicker({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Search + filter toolbar */}
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
         <div className="relative min-w-0 flex-1">
@@ -268,7 +268,7 @@ export default function CourseSubjectPicker({
       </div>
 
       {/* Subject cards — Past Paper Tracker style */}
-      <div className="mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pb-1">
+      <div className="-mx-1.5 mt-1.5 min-h-0 flex-1 overflow-y-auto px-1.5 pt-1.5 pb-2">
         {seeds.length === 0 ? (
           <div className="border-border bg-bg/40 flex h-full min-h-[220px] flex-col items-center justify-center rounded-2xl border border-dashed p-8 text-center">
             <Search size={28} className="text-muted/60 mb-2" />

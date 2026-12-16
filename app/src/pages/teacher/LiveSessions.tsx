@@ -714,19 +714,16 @@ export default function TeacherLiveSessions() {
                             {s.courseName}
                           </span>
                         )}
-                        {board ? (
-                          <span className="font-ui shrink-0 whitespace-nowrap rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300">
-                            Board
-                          </span>
-                        ) : s.provider === 'zoom' ? (
-                          <span className="font-ui shrink-0 whitespace-nowrap rounded-md bg-blue-500/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-blue-600 dark:text-blue-300">
-                            Zoom
-                          </span>
-                        ) : s.provider === 'google_meet' || s.meetUrl ? (
-                          <span className="font-ui shrink-0 whitespace-nowrap rounded-md bg-amber-500/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
-                            Google Meet
-                          </span>
-                        ) : null}
+                        {!board &&
+                          (s.provider === 'zoom' ? (
+                            <span className="font-ui shrink-0 whitespace-nowrap rounded-md bg-blue-500/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-blue-600 dark:text-blue-300">
+                              Zoom
+                            </span>
+                          ) : s.provider === 'google_meet' || s.meetUrl ? (
+                            <span className="font-ui shrink-0 whitespace-nowrap rounded-md bg-amber-500/12 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
+                              Google Meet
+                            </span>
+                          ) : null)}
                         <SessionTimeBadge startsAt={actualStart} endsAt={actualEnd} now={now} />
                         {s.endedReason === 'host_absent' && (
                           <span className="font-ui shrink-0 whitespace-nowrap rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
