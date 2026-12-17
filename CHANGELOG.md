@@ -4,7 +4,7 @@
 
 ### Board controls on phones
 
-- The board microphone and camera controls now float in their own pill above the bottom controls, so on a phone the mic is always visible instead of being covered by the zoom buttons or scrolled off the teacher toolbar. The bottom strip is left for the toolbar and the Chat / Raise hand buttons.
+- On phones, the board microphone and camera controls float in their own pill above the bottom controls, so the mic is always visible instead of being covered by the zoom buttons or scrolled off the teacher toolbar. Desktop and tablet keep the original layout.
 - On phones the board's zoom buttons are hidden (pinch to zoom) and the teacher toolbar scrolls sideways for tools, undo/redo and page settings; Clear stays at the end.
 
 ### Board camera group

@@ -395,7 +395,43 @@ export default function BoardToolbar(p: Props) {
               <Palette size={18} />
             </IconBtn>
           )}
-          <span className="bg-border mx-1 h-6 w-px shrink-0" />
+          {(p.onToggleMic || p.onToggleCamera) && (
+            <div className="hidden items-center gap-0.5 sm:flex">
+              <span className="bg-border mx-1 h-6 w-px shrink-0" />
+              {p.onToggleMic && (
+                <IconBtn
+                  label={p.micBusy ? 'Connecting…' : p.micOn ? 'Mute your microphone' : 'Talk to your students'}
+                  onClick={p.onToggleMic}
+                  disabled={p.micBusy}
+                  active={!!p.micOn}
+                  testId="teacher-mic"
+                >
+                  {p.micOn ? <Mic size={18} /> : <MicOff size={18} />}
+                </IconBtn>
+              )}
+              {p.onToggleCamera && (
+                <IconBtn
+                  label={
+                    p.cameraLocked
+                      ? 'Board camera requires 3 Months or 1 Year plan'
+                      : p.cameraBusy
+                        ? 'Connecting…'
+                        : p.cameraOn
+                          ? 'Turn off your camera'
+                          : 'Show yourself to your students'
+                  }
+                  onClick={p.onToggleCamera}
+                  disabled={p.cameraBusy || p.cameraLocked}
+                  active={!!p.cameraOn}
+                  testId="teacher-camera"
+                >
+                  {p.cameraOn ? <Video size={18} /> : <VideoOff size={18} />}
+                </IconBtn>
+              )}
+              <span className="bg-border mx-1 h-6 w-px shrink-0" />
+            </div>
+          )}
+          <span className="bg-border mx-1 h-6 w-px shrink-0 sm:hidden" />
           <IconBtn
             label="Clear this tab"
             onClick={() => {
@@ -411,7 +447,7 @@ export default function BoardToolbar(p: Props) {
       {(p.onToggleMic || p.onToggleCamera) && (
         <div
           data-testid="teacher-voice-bar"
-          className="border-border bg-surface/95 pointer-events-auto absolute right-3 bottom-[calc(100%+8px)] z-10 flex items-center gap-0.5 rounded-2xl border p-1.5 shadow-xl backdrop-blur"
+          className="border-border bg-surface/95 pointer-events-auto absolute right-3 bottom-[calc(100%+8px)] z-10 flex items-center gap-0.5 rounded-2xl border p-1.5 shadow-xl backdrop-blur sm:hidden"
         >
           {p.onToggleMic && (
             <IconBtn

@@ -67,7 +67,7 @@ export default function CameraDock({
             aria-haspopup="dialog"
             title={`${shown.length} cameras on — open all`}
             onClick={() => setOpen(true)}
-            className="font-ui border-border bg-surface/95 hover:border-accent pointer-events-auto absolute right-3 bottom-[calc(136px+env(safe-area-inset-bottom))] z-20 flex max-w-[calc(100vw-24px)] cursor-pointer items-center gap-2 rounded-full border p-1.5 pr-3 shadow-xl backdrop-blur transition-colors"
+            className="font-ui border-border bg-surface/95 hover:border-accent pointer-events-auto absolute right-3 bottom-[calc(136px+env(safe-area-inset-bottom))] sm:bottom-[calc(84px+env(safe-area-inset-bottom))] z-20 flex max-w-[calc(100vw-24px)] cursor-pointer items-center gap-2 rounded-full border p-1.5 pr-3 shadow-xl backdrop-blur transition-colors"
           >
             <span className="flex -space-x-2.5">
               {shown.slice(0, FACE_STACK_MAX).map((tile) => (
@@ -93,7 +93,7 @@ export default function CameraDock({
             aria-haspopup="dialog"
             title="Open all cameras"
             onClick={() => setOpen(true)}
-            className="border-border bg-surface/95 hover:border-accent pointer-events-auto absolute right-3 bottom-[calc(136px+env(safe-area-inset-bottom))] z-20 flex max-w-[calc(100vw-24px)] cursor-pointer items-center gap-1.5 rounded-2xl border p-1.5 text-left shadow-xl backdrop-blur transition-colors"
+            className="border-border bg-surface/95 hover:border-accent pointer-events-auto absolute right-3 bottom-[calc(136px+env(safe-area-inset-bottom))] sm:bottom-[calc(84px+env(safe-area-inset-bottom))] z-20 flex max-w-[calc(100vw-24px)] cursor-pointer items-center gap-1.5 rounded-2xl border p-1.5 text-left shadow-xl backdrop-blur transition-colors"
           >
             {shown.map((tile) => (
               <span

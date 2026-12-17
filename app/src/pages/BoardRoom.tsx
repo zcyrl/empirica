@@ -1199,6 +1199,68 @@ function LiveBoard({
 
         {!teacher && model.ready && admitted && me && (
           <div className="absolute right-3 bottom-[calc(14px+env(safe-area-inset-bottom))] z-20 flex items-center gap-2">
+            {voice && (
+              <div
+                data-testid="student-voice-bar"
+                className="border-border bg-surface/95 absolute right-0 bottom-[60px] z-20 flex items-center gap-1 rounded-2xl border p-1 shadow-xl backdrop-blur sm:static sm:z-auto sm:items-center sm:gap-2 sm:rounded-none sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none sm:backdrop-blur-none"
+              >
+                <button
+                  type="button"
+                  data-testid="student-mic"
+                  disabled={me.m || voice.busy}
+                  onClick={() => void voice.setStudentMic(!voice.micOn)}
+                  title={me.m ? 'Raise your hand to ask to speak' : voice.micOn ? 'Mute yourself' : 'Unmute and speak'}
+                  className={cn(
+                    'font-ui flex h-11 items-center gap-1.5 rounded-xl px-3 text-[12.5px] font-semibold transition-colors disabled:cursor-not-allowed sm:shadow-lg',
+                    me.m
+                      ? 'text-muted opacity-80 sm:border sm:border-border sm:bg-surface/95'
+                      : voice.micOn
+                        ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                        : 'animate-pulse bg-emerald-600 text-white hover:bg-emerald-500',
+                    voice.speaking.has('me') && 'ring-2 ring-emerald-300',
+                  )}
+                >
+                  {voice.micOn ? <Mic size={16} /> : <MicOff size={16} />}
+                  {me.m ? 'Muted' : voice.micOn ? 'Mute' : 'Unmute'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="student-camera"
+                  disabled={me.m || voice.busy || meta.allowCamera === false}
+                  onClick={() => void voice.setStudentCamera(!voice.cameraOn)}
+                  title={
+                    meta.allowCamera === false
+                      ? 'Board camera requires 3 Months or 1 Year plan'
+                      : me.m
+                        ? 'Your teacher has muted your camera'
+                        : voice.cameraOn
+                          ? 'Turn off your camera'
+                          : 'Turn on your camera'
+                  }
+                  className={cn(
+                    'font-ui flex h-11 items-center gap-1.5 rounded-xl px-3 text-[12.5px] font-semibold transition-colors disabled:cursor-not-allowed sm:shadow-lg',
+                    me.m || meta.allowCamera === false
+                      ? 'text-muted opacity-80 sm:border sm:border-border sm:bg-surface/95'
+                      : voice.cameraOn
+                        ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                        : 'text-text hover:bg-surface-2 sm:border sm:border-border sm:bg-surface/95',
+                  )}
+                >
+                  {voice.cameraOn ? <Video size={16} /> : <VideoOff size={16} />}
+                  <span className="hidden sm:inline">
+                    {meta.allowCamera === false
+                      ? 'Cam locked'
+                      : voice.cameraBusy
+                        ? 'Connecting…'
+                        : me.m
+                          ? 'Muted'
+                          : voice.cameraOn
+                            ? 'Camera on'
+                            : 'Camera'}
+                  </span>
+                </button>
+              </div>
+            )}
             <button
               type="button"
               data-testid="student-chat-hand"
@@ -1228,69 +1290,6 @@ function LiveBoard({
             >
               {me.h ? <span className="text-[16px] leading-none">✋</span> : <Hand size={16} />}
               {me.h ? 'Lower hand' : 'Raise hand'}
-            </button>
-          </div>
-        )}
-
-        {!teacher && model.ready && admitted && me && voice && (
-          <div
-            data-testid="student-voice-bar"
-            className="border-border bg-surface/95 absolute right-3 bottom-[calc(74px+env(safe-area-inset-bottom))] z-20 flex items-center gap-1 rounded-2xl border p-1 shadow-xl backdrop-blur"
-          >
-            <button
-              type="button"
-              data-testid="student-mic"
-              disabled={me.m || voice.busy}
-              onClick={() => void voice.setStudentMic(!voice.micOn)}
-              title={me.m ? 'Raise your hand to ask to speak' : voice.micOn ? 'Mute yourself' : 'Unmute and speak'}
-              className={cn(
-                'font-ui flex h-11 items-center gap-1.5 rounded-xl px-3 text-[12.5px] font-semibold transition-colors disabled:cursor-not-allowed',
-                me.m
-                  ? 'text-muted opacity-80'
-                  : voice.micOn
-                    ? 'bg-emerald-600 text-white hover:bg-emerald-500'
-                    : 'animate-pulse bg-emerald-600 text-white hover:bg-emerald-500',
-                voice.speaking.has('me') && 'ring-2 ring-emerald-300',
-              )}
-            >
-              {voice.micOn ? <Mic size={16} /> : <MicOff size={16} />}
-              {me.m ? 'Muted' : voice.micOn ? 'Mute' : 'Unmute'}
-            </button>
-            <button
-              type="button"
-              data-testid="student-camera"
-              disabled={me.m || voice.busy || meta.allowCamera === false}
-              onClick={() => void voice.setStudentCamera(!voice.cameraOn)}
-              title={
-                meta.allowCamera === false
-                  ? 'Board camera requires 3 Months or 1 Year plan'
-                  : me.m
-                    ? 'Your teacher has muted your camera'
-                    : voice.cameraOn
-                      ? 'Turn off your camera'
-                      : 'Turn on your camera'
-              }
-              className={cn(
-                'font-ui flex h-11 items-center gap-1.5 rounded-xl px-3 text-[12.5px] font-semibold transition-colors disabled:cursor-not-allowed',
-                me.m || meta.allowCamera === false
-                  ? 'text-muted opacity-80'
-                  : voice.cameraOn
-                    ? 'bg-emerald-600 text-white hover:bg-emerald-500'
-                    : 'text-text hover:bg-surface-2',
-              )}
-            >
-              {voice.cameraOn ? <Video size={16} /> : <VideoOff size={16} />}
-              <span className="hidden sm:inline">
-                {meta.allowCamera === false
-                  ? 'Cam locked'
-                  : voice.cameraBusy
-                    ? 'Connecting…'
-                    : me.m
-                      ? 'Muted'
-                      : voice.cameraOn
-                        ? 'Camera on'
-                        : 'Camera'}
-              </span>
             </button>
           </div>
         )}

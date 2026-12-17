@@ -39,9 +39,10 @@ exactly like a live class and counts against the same plan session limit.
   - A chime and a toast announce new join requests and raised hands; the bar shows
     ✋ and waiting badges while it is closed.
 - **Mic** and **Camera** buttons: talk to the class and show yourself in a small
-  video tile (when voice is available). They float in their own pill at the
-  bottom-right, above the toolbar — the bottom edge stays free for the toolbar and
-  on phones the mic/camera never scroll out of reach.
+  video tile (when voice is available). On phones they float in their own pill at
+  the bottom-right, above the toolbar, so the bottom edge stays free and the mic/camera
+  never scroll out of reach; on tablet/desktop they stay at the right end of the
+  toolbar.
 - **Camera group** (bottom-right, above the mic/camera pill): active cameras collect in one
   compact group instead of stacking down the corner. One or two cameras show their live
   video tiles; three or more collapse into a row of overlapping profile pictures
@@ -66,9 +67,10 @@ exactly like a live class and counts against the same plan session limit.
 - **Raise hand** / **Lower hand**. When the teacher unmutes them, an **Unmute** button
   lets them speak and a **Camera** button lets them share video (the click is the
   browser's permission gesture). Unmuting also lowers their hand. Muting turns
-  both their microphone and camera off. The mic/camera pill floats above the
-  Chat / Raise hand row at the bottom-right; on phones the bottom-left zoom panel
-  is hidden so the controls never overlap (pinch to zoom).
+  both their microphone and camera off. On phones the mic/camera pill floats above
+  the Chat / Raise hand row at the bottom-right and the bottom-left zoom panel is
+  hidden so the controls never overlap (pinch to zoom); on tablet/desktop the
+  mic and camera stay in that bottom row and the zoom panel is shown.
 - The teacher appears in a small video tile when their camera is on; students see
   their own camera preview but never each other. A student's camera group can only
   contain the teacher and their own preview; the floating grid never exposes another
