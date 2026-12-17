@@ -4,7 +4,8 @@
  * - Reconnects with backoff; the server re-sends the full state on connect.
  * - The teacher's messages sent while offline are queued and replayed after
  *   the fresh state arrives, so nothing drawn during a blip is lost.
- * - Measures round-trip time with a lightweight ping.
+ * - Measures round-trip time with the keepalive, which Cloudflare answers at the
+ *   edge without waking the board room.
  */
 import type { BoardModel } from './model'
 
@@ -23,6 +24,7 @@ export class BoardSocket {
   private denied = false
   private timers: number[] = []
   private reconnectTimer: number | null = null
+  private kaSentAt: number | null = null
   private listeners = new Set<() => void>()
   private readonly url: string
   private readonly model: BoardModel
@@ -46,13 +48,8 @@ export class BoardSocket {
   start() {
     this.stopped = false
     this.connect()
-    // RTT probe (wakes the object) and a keepalive answered at the edge.
-    this.timers.push(window.setInterval(() => this.ping(), 5000))
-    this.timers.push(
-      window.setInterval(() => {
-        if (this.ws?.readyState === WebSocket.OPEN) this.ws.send('{"t":"ka"}')
-      }, 25000),
-    )
+    // Keepalive answered at the edge; also used to measure RTT without waking the object.
+    this.timers.push(window.setInterval(() => this.probe(), 20000))
   }
 
   stop() {
@@ -67,6 +64,7 @@ export class BoardSocket {
   private connect() {
     if (this.stopped) return
     this.setStatus('connecting')
+    this.kaSentAt = null
     const ws = new WebSocket(this.url)
     this.ws = ws
     let gotInit = false
@@ -86,7 +84,14 @@ export class BoardSocket {
         }
         return
       }
-      if (m.t === 'ka') return
+      if (m.t === 'ka') {
+        if (this.kaSentAt !== null) {
+          this.rtt = Math.round(performance.now() - this.kaSentAt)
+          this.kaSentAt = null
+          this.listeners.forEach((fn) => fn())
+        }
+        return
+      }
       if (m.t === 'cap') {
         const cap = Number(m.maxStudents)
         this.capNotice = Number.isFinite(cap) && cap > 0
@@ -107,7 +112,7 @@ export class BoardSocket {
           this.model.apply(JSON.parse(raw))
           ws.send(raw)
         }
-        this.ping()
+        this.probe()
       }
       if (m.t === 'end') this.setStatus('ended')
       // Declined or removed by the teacher: stop here until the student asks again.
@@ -139,8 +144,14 @@ export class BoardSocket {
     this.connect()
   }
 
-  private ping() {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ t: 'ping', n: performance.now() }))
+  private probe() {
+    if (this.ws?.readyState !== WebSocket.OPEN) return
+    if (this.kaSentAt !== null) {
+      if (performance.now() - this.kaSentAt <= 20000) return
+      this.kaSentAt = null
+    }
+    this.kaSentAt = performance.now()
+    this.ws.send('{"t":"ka"}')
   }
 
   /**

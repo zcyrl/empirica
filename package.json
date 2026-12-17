@@ -53,7 +53,7 @@
     "db:migrate:admin-browsers:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-12-16-admin-browsers.sql",
     "db:cleanup-anonymous": "npx wrangler d1 execute empirica --remote --file=server/maintenance/cleanup-anonymous.sql",
     "db:cleanup-anonymous:local": "npx wrangler d1 execute empirica --local --file=server/maintenance/cleanup-anonymous.sql",
-    "test": "node --test functions/api/*.test.mjs board-worker/src/*.test.ts",
+    "test": "node --test functions/api/*.test.mjs board-worker/src/*.test.ts app/tests/*.test.ts",
     "typecheck:api": "npx wrangler types worker-configuration.d.ts && app/node_modules/.bin/tsc -p functions/tsconfig.json && app/node_modules/.bin/tsc -p board-worker/tsconfig.json",
     "livekit:install": "npm install --prefix server/livekit-express",
     "livekit:api": "npm run dev --prefix server/livekit-express"

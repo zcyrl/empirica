@@ -230,6 +230,14 @@ export class BoardRoom extends DurableObject<Env> {
       else if (row.k === 'ended') this.ended = row.v === '1'
       else if (row.k === 'boardId') this.boardId = row.v
       else if (row.k === 'recording') this.recording = row.v === '1'
+      else if (row.k === 'view') {
+        try {
+          const v = JSON.parse(row.v)
+          if (v && typeof v.tab === 'string' && Array.isArray(v.r) && v.r.length === 4) this.view = v
+        } catch {
+          /* ignore */
+        }
+      }
     }
     const top = this.sql.exec<{ s: number | null }>(`SELECT MAX(seq) AS s FROM strokes`).one()
     this.seq = top.s ?? 0
@@ -851,6 +859,10 @@ export class BoardRoom extends DurableObject<Env> {
         this.tabOrder = this.tabOrder.filter((x) => x !== id)
         for (const [sid, s] of this.live) if (s.tab === id) this.live.delete(sid)
         this.sql.exec(`DELETE FROM strokes WHERE tab = ?`, id)
+        if (this.view?.tab === id) {
+          this.view = null
+          this.sql.exec(`DELETE FROM meta WHERE k = 'view'`)
+        }
         if (this.active === id) this.setActive(this.tabOrder[0] ?? null)
         this.saveTabs()
         return
@@ -876,6 +888,7 @@ export class BoardRoom extends DurableObject<Env> {
         const r = cleanPoints(m.r)
         if (!r || r.length !== 4) return
         this.view = { tab: m.tab, r }
+        this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('view', ?)`, JSON.stringify(this.view))
         this.relay(sender, { t: 'view', tab: m.tab, r })
         return
       }

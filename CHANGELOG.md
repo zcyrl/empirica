@@ -2,6 +2,10 @@
 
 ## Unreleased — 2026-12-16
 
+### Lighter live boards
+
+- The teacher's ink is sent to students in small bundles (25 a second) instead of one message per pen movement, and connection checks no longer wake the board server. Boards use far fewer server resources; drawing looks the same.
+
 ### Course studio and session list polish
 
 - The Add a course studio keeps its Continue / Cancel bar visible at the bottom of the subject step on every screen height, and the selected subject card no longer has its ring or shadow clipped by the scroll area.

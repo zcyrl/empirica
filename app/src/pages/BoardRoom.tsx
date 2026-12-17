@@ -340,11 +340,15 @@ function LiveBoard({
     socket.start()
     // Closing or reloading the tab releases mic/camera on the server at once
     // (keepalive requests), instead of waiting for the SFU to time them out.
-    const release = () => voice?.stop()
+    const release = () => {
+      ops?.flush()
+      voice?.stop()
+    }
     window.addEventListener('pagehide', release)
     return () => {
       window.removeEventListener('pagehide', release)
       offs.forEach((f) => f())
+      ops?.dispose()
       socket.stop()
       voice?.stop()
     }

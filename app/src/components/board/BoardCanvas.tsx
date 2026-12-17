@@ -877,7 +877,7 @@ const BoardCanvas = forwardRef<BoardCanvasHandle, Props>(function BoardCanvas(pr
           st.current.lastPt = [bx, by]
           out.push(round(bx), round(by))
         }
-        if (out.length) p.ops.op({ t: 'sp', id: st.current.strokeId, p: out })
+        if (out.length) p.ops.points(st.current.strokeId, out)
         return
       }
       if (mode === 'erase') {
