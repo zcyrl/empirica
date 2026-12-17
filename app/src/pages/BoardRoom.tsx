@@ -359,7 +359,7 @@ function LiveBoard({
     if (link.status === 'ended' && !teacher) onEnded()
   }, [link.status, teacher, onEnded])
 
-  // Keep server-side host heartbeat active while the teacher has the board open; stamp leave on unload.
+  // Keep server-side host heartbeat active every minute while the teacher has the board open; stamp leave on unload.
   useEffect(() => {
     if (!teacher) return
     const beat = () => {
@@ -374,7 +374,7 @@ function LiveBoard({
         // Ignore on unload
       }
     }
-    const id = window.setInterval(beat, 30_000)
+    const id = window.setInterval(beat, 60_000)
     window.addEventListener('pagehide', sendLeave)
     return () => {
       window.clearInterval(id)

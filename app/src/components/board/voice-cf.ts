@@ -36,8 +36,9 @@ const VIDEO = {
   teacher: { width: 1280, height: 720, fps: 24, bitrate: 900_000 },
   viewer: { width: 640, height: 360, fps: 20, bitrate: 300_000 },
 } as const
-const SAFETY_SYNC_MS = 45_000
+const SAFETY_SYNC_MS = 120_000
 const MAX_RETRY_MS = 30_000
+const USAGE_PING_SEC = 60
 /** Rebuild the receive connection once this many dead transceivers pile up. */
 const MAX_DEAD_TRANSCEIVERS = 40
 
@@ -627,7 +628,7 @@ export class BoardRealtime implements BoardMediaClient {
       let inboundBps = 0
       for (const t of this.recv?.tracks.values() ?? [])
         inboundBps += t.kind === 'audio' ? AUDIO_MAX_BITRATE : VIDEO.viewer.bitrate
-      const bytes = Math.round(((perStudentBps * students + inboundBps) / 8) * 30)
+      const bytes = Math.round(((perStudentBps * students + inboundBps) / 8) * USAGE_PING_SEC)
       void fetch('/api/teacher/room/usage-ping', {
         method: 'POST',
         credentials: 'include',
@@ -635,13 +636,13 @@ export class BoardRealtime implements BoardMediaClient {
         body: JSON.stringify({
           sessionId: this.boardId,
           kind: 'board_rt_ping',
-          durationSec: 30,
+          durationSec: USAGE_PING_SEC,
           participants: students + 1,
           bytesEstimated: bytes,
           quality: this.cameraOn ? '720p' : 'audio',
         }),
       }).catch(() => {})
-    }, 30_000)
+    }, USAGE_PING_SEC * 1000)
   }
 
   /* ───────────── teardown ───────────── */

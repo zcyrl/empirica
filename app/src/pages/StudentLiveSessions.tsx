@@ -47,7 +47,8 @@ export default function StudentLiveSessions() {
   }, [push])
 
   useEffect(reload, [reload])
-  useTabRefresh(reload)
+  // Students waiting for a class should see it start quickly.
+  useTabRefresh(reload, 30_000)
 
   if (!rows) return <Splash />
 

@@ -19,6 +19,7 @@ import { reportDiag } from '../../lib/diag'
 type LK = typeof import('livekit-client')
 let lkPromise: Promise<LK> | null = null
 const loadLk = () => (lkPromise ??= import('livekit-client'))
+const USAGE_PING_SEC = 60
 
 interface VoiceGrant {
   url: string
@@ -257,13 +258,13 @@ export class BoardVoice implements BoardMediaClient {
         body: JSON.stringify({
           sessionId: this.boardId,
           kind: 'board_ping',
-          durationSec: 30,
+          durationSec: USAGE_PING_SEC,
           participants,
-          bytesEstimated: bytesPerSecPerUser * 30 * participants,
+          bytesEstimated: bytesPerSecPerUser * USAGE_PING_SEC * participants,
           quality: this.cameraOn ? '480p' : 'audio',
         }),
       }).catch(() => {})
-    }, 30_000)
+    }, USAGE_PING_SEC * 1000)
   }
 
   private async clampCameraTrack(track?: LocalVideoTrack | null) {

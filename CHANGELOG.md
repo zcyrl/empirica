@@ -2,6 +2,11 @@
 
 ## Unreleased — 2026-12-16
 
+### Quieter background refreshes
+
+- Teacher pages, payments and the notification bell refresh in the background every 2 minutes (notifications every 5) instead of every 30–60 seconds; they still refresh immediately when you switch back to the tab. Students' live-sessions list still refreshes every 30 seconds so a starting class shows up quickly.
+- The board sends its teacher heartbeat and voice-usage report once a minute instead of twice; the voice safety check runs every 2 minutes.
+
 ### Lighter live boards
 
 - The teacher's ink is sent to students in small bundles (25 a second) instead of one message per pen movement, and connection checks no longer wake the board server. Boards use far fewer server resources; drawing looks the same.

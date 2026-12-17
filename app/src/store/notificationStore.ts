@@ -46,7 +46,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
 let started = false
 let intervalId: number | null = null
 
-/** One shared 60-second poll for the whole app, while the tab is visible. */
+/** One shared 5-minute poll for the whole app while the tab is visible; focusing or opening the tab refreshes at once. */
 export function initNotifications(): void {
   if (started || typeof window === 'undefined') return
   started = true
@@ -55,7 +55,7 @@ export function initNotifications(): void {
   }
   window.addEventListener('focus', refresh)
   document.addEventListener('visibilitychange', refresh)
-  intervalId = window.setInterval(refresh, 60_000)
+  intervalId = window.setInterval(refresh, 300_000)
   refresh()
 }
 
