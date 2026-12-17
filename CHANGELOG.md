@@ -2,6 +2,16 @@
 
 ## Unreleased — 2026-12-16
 
+### Board controls on phones
+
+- The board microphone and camera controls now float in their own pill above the bottom controls, so on a phone the mic is always visible instead of being covered by the zoom buttons or scrolled off the teacher toolbar. The bottom strip is left for the toolbar and the Chat / Raise hand buttons.
+- On phones the board's zoom buttons are hidden (pinch to zoom) and the teacher toolbar scrolls sideways for tools, undo/redo and page settings; Clear stays at the end.
+
+### Board camera group
+
+- Active cameras no longer pile down the board corner. One or two cameras show live tiles in a compact bottom-right group; three or more collapse into overlapping profile pictures (falling back to initials).
+- Pressing the group opens a floating window with all active cameras in a 6-column grid (a 6×6 grid of windows, scroll down for more). Close it with the X, Escape or the backdrop. Students still see only the teacher and their own preview, never another student.
+
 ### Chat in board sessions
 
 - Board sessions have a chat. Teachers find it as a Chat tab next to the student list; students open it from the left edge or the chat button. Messages show the sender's name and picture, and a small notification pops up when a new message arrives.

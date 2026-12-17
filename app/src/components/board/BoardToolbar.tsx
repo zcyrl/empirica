@@ -147,7 +147,7 @@ export default function BoardToolbar(p: Props) {
       ref={rootRef}
       className="pointer-events-none absolute inset-x-0 bottom-[calc(14px+env(safe-area-inset-bottom))] z-20 flex justify-center px-3"
     >
-      <div className="pointer-events-auto relative">
+      <div className="pointer-events-auto relative z-20">
         {palette && (
           <div
             role="dialog"
@@ -395,7 +395,24 @@ export default function BoardToolbar(p: Props) {
               <Palette size={18} />
             </IconBtn>
           )}
-          {(p.onToggleMic || p.onToggleCamera) && <span className="bg-border mx-1 h-6 w-px shrink-0" />}
+          <span className="bg-border mx-1 h-6 w-px shrink-0" />
+          <IconBtn
+            label="Clear this tab"
+            onClick={() => {
+              setPalette(false)
+              setPageOpen(false)
+              setConfirmClear((v) => !v)
+            }}
+          >
+            <Trash2 size={17} />
+          </IconBtn>
+        </div>
+      </div>
+      {(p.onToggleMic || p.onToggleCamera) && (
+        <div
+          data-testid="teacher-voice-bar"
+          className="border-border bg-surface/95 pointer-events-auto absolute right-3 bottom-[calc(100%+8px)] z-10 flex items-center gap-0.5 rounded-2xl border p-1.5 shadow-xl backdrop-blur"
+        >
           {p.onToggleMic && (
             <IconBtn
               label={p.micBusy ? 'Connecting…' : p.micOn ? 'Mute your microphone' : 'Talk to your students'}
@@ -426,19 +443,8 @@ export default function BoardToolbar(p: Props) {
               {p.cameraOn ? <Video size={18} /> : <VideoOff size={18} />}
             </IconBtn>
           )}
-          {(p.onToggleMic || p.onToggleCamera) && <span className="bg-border mx-1 h-6 w-px shrink-0" />}
-          <IconBtn
-            label="Clear this tab"
-            onClick={() => {
-              setPalette(false)
-              setPageOpen(false)
-              setConfirmClear((v) => !v)
-            }}
-          >
-            <Trash2 size={17} />
-          </IconBtn>
         </div>
-      </div>
+      )}
     </div>
   )
 }
@@ -479,7 +485,7 @@ function IconBtn({
 
 export function ViewerZoom({ zoom, onIn, onOut, onFit }: { zoom: number; onIn: () => void; onOut: () => void; onFit: () => void }) {
   return (
-    <div className="border-border bg-surface/95 pointer-events-auto absolute bottom-[calc(14px+env(safe-area-inset-bottom))] left-3 z-20 flex items-center gap-0.5 rounded-xl border p-1 shadow-lg backdrop-blur">
+    <div className="border-border bg-surface/95 pointer-events-auto absolute bottom-[calc(14px+env(safe-area-inset-bottom))] left-3 z-20 flex max-sm:hidden items-center gap-0.5 rounded-xl border p-1 shadow-lg backdrop-blur">
       <IconBtn label="Zoom out" onClick={onOut}>
         <Minus size={16} />
       </IconBtn>

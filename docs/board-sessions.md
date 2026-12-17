@@ -39,7 +39,17 @@ exactly like a live class and counts against the same plan session limit.
   - A chime and a toast announce new join requests and raised hands; the bar shows
     ✋ and waiting badges while it is closed.
 - **Mic** and **Camera** buttons: talk to the class and show yourself in a small
-  video tile (when voice is available).
+  video tile (when voice is available). They float in their own pill at the
+  bottom-right, above the toolbar — the bottom edge stays free for the toolbar and
+  on phones the mic/camera never scroll out of reach.
+- **Camera group** (bottom-right, above the mic/camera pill): active cameras collect in one
+  compact group instead of stacking down the corner. One or two cameras show their live
+  video tiles; three or more collapse into a row of overlapping profile pictures
+  (initials when there is no picture). Press the group to open a floating, vertically
+  scrollable window with every active camera in a 6-column grid (6×6 windows; scroll for
+  more). Close it with the X, Escape or by pressing the backdrop. A person turning their
+  camera off disappears from the group and the grid; closing the window returns the
+  group to the corner.
 - Round-trip latency, **Invite** (copies the student link), full screen, **End**.
 - Apple Pencil / stylus: once a pen is detected, finger touches pan instead of
   drawing (palm rejection). Two fingers pinch-zoom. The iPadOS copy/paste/cut
@@ -56,9 +66,13 @@ exactly like a live class and counts against the same plan session limit.
 - **Raise hand** / **Lower hand**. When the teacher unmutes them, an **Unmute** button
   lets them speak and a **Camera** button lets them share video (the click is the
   browser's permission gesture). Unmuting also lowers their hand. Muting turns
-  both their microphone and camera off.
+  both their microphone and camera off. The mic/camera pill floats above the
+  Chat / Raise hand row at the bottom-right; on phones the bottom-left zoom panel
+  is hidden so the controls never overlap (pinch to zoom).
 - The teacher appears in a small video tile when their camera is on; students see
-  their own camera preview but never each other.
+  their own camera preview but never each other. A student's camera group can only
+  contain the teacher and their own preview; the floating grid never exposes another
+  student.
 - **Following** (default): the student's screen shows the teacher's tab and
   exactly the area the teacher can see, scaled to fit their screen.
 - Students can pan, zoom or open another tab; that pauses following until
@@ -357,6 +371,11 @@ Apply `npm run db:migrate:boards:local` to an existing local database first.
     camera appears to the teacher; the teacher's own camera appears to the student.
     Mute → both buttons go away and any video stops.
 13. Palette → Chalkboard + Dots → the student sees the same board; the pen turns white.
+14. With one or two cameras on, the bottom-right group shows live tiles. With three or
+    more (teacher plus two students), it collapses to profile pictures. Press it → the
+    floating window shows every active camera in a 6-column grid, 36 tiles fit as a
+    6×6 grid and a 37th scrolls down; close with X / Escape / backdrop. Students still
+    see only the teacher and their own preview, never another student.
 
 ### Voice and camera on Cloudflare Realtime (1 teacher, 2 students)
 

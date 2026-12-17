@@ -50,6 +50,7 @@ import BoardToolbar, {
   type PageLook,
 } from '../components/board/BoardToolbar'
 import StudentsPanel from '../components/board/StudentsPanel'
+import CameraDock from '../components/board/CameraDock'
 import ChatPanel from '../components/chat/ChatPanel'
 import { CHAT_COOLDOWN_MS, type ChatMessage } from '../components/chat/types'
 import { BoardVoice } from '../components/board/voice'
@@ -1198,65 +1199,6 @@ function LiveBoard({
 
         {!teacher && model.ready && admitted && me && (
           <div className="absolute right-3 bottom-[calc(14px+env(safe-area-inset-bottom))] z-20 flex items-center gap-2">
-            {voice && (
-              <button
-                type="button"
-                data-testid="student-mic"
-                disabled={me.m || voice.busy}
-                onClick={() => void voice.setStudentMic(!voice.micOn)}
-                title={me.m ? 'Raise your hand to ask to speak' : voice.micOn ? 'Mute yourself' : 'Unmute and speak'}
-                className={cn(
-                  'font-ui flex h-11 items-center gap-1.5 rounded-xl px-3 text-[12.5px] font-semibold shadow-lg transition-colors disabled:cursor-not-allowed',
-                  me.m
-                    ? 'border-border bg-surface/95 text-muted border opacity-80'
-                    : voice.micOn
-                      ? 'bg-emerald-600 text-white hover:bg-emerald-500'
-                      : 'animate-pulse bg-emerald-600 text-white hover:bg-emerald-500',
-                  voice.speaking.has('me') && 'ring-2 ring-emerald-300',
-                )}
-              >
-                {voice.micOn ? <Mic size={16} /> : <MicOff size={16} />}
-                {me.m ? 'Muted' : voice.micOn ? 'Mute' : 'Unmute'}
-              </button>
-            )}
-            {voice && (
-              <button
-                type="button"
-                data-testid="student-camera"
-                disabled={me.m || voice.busy || meta.allowCamera === false}
-                onClick={() => void voice.setStudentCamera(!voice.cameraOn)}
-                title={
-                  meta.allowCamera === false
-                    ? 'Board camera requires 3 Months or 1 Year plan'
-                    : me.m
-                      ? 'Your teacher has muted your camera'
-                      : voice.cameraOn
-                        ? 'Turn off your camera'
-                        : 'Turn on your camera'
-                }
-                className={cn(
-                  'font-ui flex h-11 items-center gap-1.5 rounded-xl px-3 text-[12.5px] font-semibold shadow-lg transition-colors disabled:cursor-not-allowed',
-                  me.m || meta.allowCamera === false
-                    ? 'border-border bg-surface/95 text-muted border opacity-80'
-                    : voice.cameraOn
-                      ? 'bg-emerald-600 text-white hover:bg-emerald-500'
-                      : 'border-border bg-surface/95 hover:bg-surface-2 border',
-                )}
-              >
-                {voice.cameraOn ? <Video size={16} /> : <VideoOff size={16} />}
-                <span className="hidden sm:inline">
-                  {meta.allowCamera === false
-                    ? 'Cam locked'
-                    : voice.cameraBusy
-                      ? 'Connecting…'
-                      : me.m
-                        ? 'Muted'
-                        : voice.cameraOn
-                          ? 'Camera on'
-                          : 'Camera'}
-                </span>
-              </button>
-            )}
             <button
               type="button"
               data-testid="student-chat-hand"
@@ -1290,20 +1232,92 @@ function LiveBoard({
           </div>
         )}
 
+        {!teacher && model.ready && admitted && me && voice && (
+          <div
+            data-testid="student-voice-bar"
+            className="border-border bg-surface/95 absolute right-3 bottom-[calc(74px+env(safe-area-inset-bottom))] z-20 flex items-center gap-1 rounded-2xl border p-1 shadow-xl backdrop-blur"
+          >
+            <button
+              type="button"
+              data-testid="student-mic"
+              disabled={me.m || voice.busy}
+              onClick={() => void voice.setStudentMic(!voice.micOn)}
+              title={me.m ? 'Raise your hand to ask to speak' : voice.micOn ? 'Mute yourself' : 'Unmute and speak'}
+              className={cn(
+                'font-ui flex h-11 items-center gap-1.5 rounded-xl px-3 text-[12.5px] font-semibold transition-colors disabled:cursor-not-allowed',
+                me.m
+                  ? 'text-muted opacity-80'
+                  : voice.micOn
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                    : 'animate-pulse bg-emerald-600 text-white hover:bg-emerald-500',
+                voice.speaking.has('me') && 'ring-2 ring-emerald-300',
+              )}
+            >
+              {voice.micOn ? <Mic size={16} /> : <MicOff size={16} />}
+              {me.m ? 'Muted' : voice.micOn ? 'Mute' : 'Unmute'}
+            </button>
+            <button
+              type="button"
+              data-testid="student-camera"
+              disabled={me.m || voice.busy || meta.allowCamera === false}
+              onClick={() => void voice.setStudentCamera(!voice.cameraOn)}
+              title={
+                meta.allowCamera === false
+                  ? 'Board camera requires 3 Months or 1 Year plan'
+                  : me.m
+                    ? 'Your teacher has muted your camera'
+                    : voice.cameraOn
+                      ? 'Turn off your camera'
+                      : 'Turn on your camera'
+              }
+              className={cn(
+                'font-ui flex h-11 items-center gap-1.5 rounded-xl px-3 text-[12.5px] font-semibold transition-colors disabled:cursor-not-allowed',
+                me.m || meta.allowCamera === false
+                  ? 'text-muted opacity-80'
+                  : voice.cameraOn
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                    : 'text-text hover:bg-surface-2',
+              )}
+            >
+              {voice.cameraOn ? <Video size={16} /> : <VideoOff size={16} />}
+              <span className="hidden sm:inline">
+                {meta.allowCamera === false
+                  ? 'Cam locked'
+                  : voice.cameraBusy
+                    ? 'Connecting…'
+                    : me.m
+                      ? 'Muted'
+                      : voice.cameraOn
+                        ? 'Camera on'
+                        : 'Camera'}
+              </span>
+            </button>
+          </div>
+        )}
+
         {voice && admitted && (
           <CameraDock
             voice={voice}
+            title={teacher ? 'Class cameras' : 'Cameras'}
             tiles={
               teacher
                 ? [
-                    { owner: 'self', label: 'You' },
+                    { owner: 'self', label: 'You', avatarUrl: myAvatar },
                     ...model.roster
                       .filter((r) => r.s === 'approved' && r.on)
-                      .map((r) => ({ owner: `student:${r.u}`, label: r.n })),
+                      .map((r) => ({
+                        owner: `student:${r.u}`,
+                        label: r.n,
+                        avatarUrl: `/api/boards/${meta.id}/avatar/${encodeURIComponent(r.u)}`,
+                      })),
                   ]
                 : [
-                    { owner: 'teacher', label: meta.teacherName },
-                    { owner: 'self', label: 'You' },
+                    {
+                      owner: 'teacher',
+                      label: meta.teacherName,
+                      avatarUrl: `/api/boards/${meta.id}/avatar/teacher`,
+                    },
+                    { owner: 'self', label: 'You', avatarUrl: myAvatar },
                   ]
             }
           />
@@ -1460,53 +1474,6 @@ function LiveBoard({
       )}
     </div>
   )
-}
-
-function CameraDock({
-  voice,
-  tiles,
-}: {
-  voice: BoardMediaClient
-  tiles: { owner: string; label: string }[]
-}) {
-  const shown = tiles.flatMap((tile) => {
-    const el = voice.getVideo(tile.owner)
-    return el ? [{ ...tile, el }] : []
-  })
-  if (!shown.length) return null
-  return (
-    <div
-      className="pointer-events-none absolute right-3 bottom-[calc(84px+env(safe-area-inset-bottom))] z-20 flex max-w-[min(620px,calc(100vw-24px))] gap-2 overflow-x-auto pb-1 [scrollbar-width:none]"
-      data-testid="camera-dock"
-    >
-      {shown.map(({ owner, label, el }) => (
-        <div
-          key={owner}
-          className="border-border bg-surface/95 relative h-[78px] w-[122px] shrink-0 overflow-hidden rounded-xl border shadow-lg backdrop-blur sm:h-[96px] sm:w-[150px]"
-        >
-          <AttachedVideo el={el} />
-          <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-black/55 px-2 py-0.5 text-[10.5px] font-semibold text-white">
-            {label}
-          </span>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-/** Move a voice-owned <video> element into a React tile without recreating it. */
-function AttachedVideo({ el }: { el: HTMLVideoElement }) {
-  const hostRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const host = hostRef.current
-    if (!host) return
-    host.appendChild(el)
-    void el.play().catch(() => {})
-    return () => {
-      if (el.parentElement === host) host.removeChild(el)
-    }
-  }, [el])
-  return <div ref={hostRef} className="h-full w-full [&>video]:h-full [&>video]:w-full [&>video]:object-cover" />
 }
 
 function Confirm(p: { title: string; text: string; action: string; onCancel: () => void; onConfirm: () => void }) {
