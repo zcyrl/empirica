@@ -2,6 +2,12 @@
 
 ## Unreleased — 2026-12-16
 
+### Chat in board sessions
+
+- Board sessions have a chat. Teachers find it as a Chat tab next to the student list; students open it from the left edge or the chat button. Messages show the sender's name and picture, and a small notification pops up when a new message arrives.
+- Students never see each other's names or pictures — other students appear as "Student"; only the teacher sees who wrote what.
+- Messages are limited to 500 characters and students can send one every 5 seconds. Teachers can long-press (or right-click) a message to copy it or to block that student from chatting for the rest of the session. Chat history is cleared when the session ends.
+
 ### Quieter background refreshes
 
 - Teacher pages, payments and the notification bell refresh in the background every 2 minutes (notifications every 5) instead of every 30–60 seconds; they still refresh immediately when you switch back to the tab. Students' live-sessions list still refreshes every 30 seconds so a starting class shows up quickly.

@@ -1,16 +1,25 @@
 /**
- * Teacher-only student list: a small bar on the left edge that snaps open
- * (click or drag) into a panel with waiting requests, raised hands, and
- * mute / unmute controls. Students never receive this data.
+ * Left-edge slide-out panel for the board.
+ * Teacher mode: the student list (waiting requests, raised hands, mute controls)
+ * on the Students tab, plus the session Chat tab with an unread count.
+ * Student mode: Chat only, with no roster data rendered at all.
  */
 import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronLeft, Hand, Mic, MicOff, UserX, Users, X } from 'lucide-react'
+import { Check, ChevronLeft, Hand, MessageCircle, Mic, MicOff, UserX, Users, X } from 'lucide-react'
 import { cn } from '../../lib/cn'
 import type { RosterEntry } from './model'
 
 const PANEL_W = 320
 
 interface Props {
+  /** Teacher: student list + chat tabs. Student: chat only. */
+  mode: 'teacher' | 'student'
+  tab: 'students' | 'chat'
+  setTab: (tab: 'students' | 'chat') => void
+  /** Chat panel content (shared with live classes later). */
+  chat: React.ReactNode
+  /** Unread chat messages while the chat is not visible. */
+  unread: number
   roster: RosterEntry[]
   open: boolean
   setOpen: (v: boolean) => void
@@ -74,12 +83,14 @@ export default function StudentsPanel(p: Props) {
   }, [p.open])
 
   const offset = drag ?? (p.open ? PANEL_W : 0)
+  const showStudents = p.mode === 'teacher' && p.tab === 'students'
+  const unreadLabel = p.unread > 99 ? '99+' : String(p.unread)
 
   return (
     <div className="pointer-events-none absolute inset-y-0 left-0 z-30" data-testid="students-panel">
       {/* Panel */}
       <aside
-        aria-label="Students"
+        aria-label={p.mode === 'student' ? 'Chat' : p.tab === 'chat' ? 'Students and chat' : 'Students'}
         aria-hidden={offset === 0}
         className={cn(
           'border-border bg-surface/97 pointer-events-auto absolute inset-y-0 left-0 flex flex-col border-r shadow-2xl backdrop-blur',
@@ -87,22 +98,73 @@ export default function StudentsPanel(p: Props) {
         )}
         style={{ width: PANEL_W, transform: `translateX(${offset - PANEL_W}px)` }}
       >
-        <div className="border-border flex h-12 shrink-0 items-center gap-2 border-b px-3">
-          <Users size={16} className="text-accent" />
-          <p className="text-[15px] font-semibold">Students</p>
-          <span className="font-ui text-muted text-[12px]" data-testid="students-online">
-            {online} online
-          </span>
-          <button
-            type="button"
-            aria-label="Close student list"
-            onClick={() => p.setOpen(false)}
-            className="hover:bg-surface-2 ml-auto flex h-8 w-8 items-center justify-center rounded-lg"
-          >
-            <ChevronLeft size={17} />
-          </button>
-        </div>
+        {p.mode === 'teacher' ? (
+          <div className="border-border flex h-12 shrink-0 items-center gap-1 border-b px-2">
+            <div role="tablist" aria-label="Board panel" className="flex min-w-0 flex-1 items-center gap-1">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={p.tab === 'students'}
+                onClick={() => p.setTab('students')}
+                className={cn(
+                  'font-ui flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12px] font-semibold transition-colors',
+                  p.tab === 'students' ? 'bg-surface-2 text-text' : 'text-muted hover:text-text',
+                )}
+              >
+                <Users size={14} className={p.tab === 'students' ? 'text-accent' : undefined} />
+                Students
+                <span className="font-ui text-muted text-[10.5px] font-normal" data-testid="students-online">
+                  {online} online
+                </span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={p.tab === 'chat'}
+                onClick={() => p.setTab('chat')}
+                className={cn(
+                  'font-ui flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12px] font-semibold transition-colors',
+                  p.tab === 'chat' ? 'bg-surface-2 text-text' : 'text-muted hover:text-text',
+                )}
+              >
+                <MessageCircle size={14} className={p.tab === 'chat' ? 'text-accent' : undefined} />
+                Chat
+                {p.unread > 0 && (
+                  <span
+                    className="font-ui min-w-[18px] rounded-full bg-red-500 px-1 text-center text-[10px] font-bold text-white tabular-nums"
+                    data-testid="chat-unread"
+                  >
+                    {unreadLabel}
+                  </span>
+                )}
+              </button>
+            </div>
+            <button
+              type="button"
+              aria-label="Close panel"
+              onClick={() => p.setOpen(false)}
+              className="hover:bg-surface-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+            >
+              <ChevronLeft size={17} />
+            </button>
+          </div>
+        ) : (
+          <div className="border-border flex h-12 shrink-0 items-center gap-2 border-b px-3">
+            <MessageCircle size={16} className="text-accent" />
+            <p className="text-[15px] font-semibold">Chat</p>
+            <button
+              type="button"
+              aria-label="Close chat"
+              onClick={() => p.setOpen(false)}
+              className="hover:bg-surface-2 ml-auto flex h-8 w-8 items-center justify-center rounded-lg"
+            >
+              <ChevronLeft size={17} />
+            </button>
+          </div>
+        )}
 
+        {showStudents ? (
+          <>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
           {waiting.length > 0 && (
             <section className="mb-3">
@@ -304,12 +366,24 @@ export default function StudentsPanel(p: Props) {
             </p>
           )}
         </div>
+          </>
+        ) : (
+          <div className="min-h-0 flex-1 overflow-hidden">{p.chat}</div>
+        )}
       </aside>
 
       {/* Snapping handle */}
       <button
         type="button"
-        aria-label={p.open ? 'Close student list' : 'Open student list'}
+        aria-label={
+          p.mode === 'student'
+            ? p.open
+              ? 'Close chat'
+              : 'Open chat'
+            : p.open
+              ? 'Close student list'
+              : 'Open student list'
+        }
         aria-expanded={p.open}
         data-testid="students-handle"
         onPointerDown={onDown}
@@ -319,24 +393,49 @@ export default function StudentsPanel(p: Props) {
         className={cn(
           'bg-surface border-border text-text pointer-events-auto absolute top-1/2 flex w-[38px] -translate-y-1/2 touch-none flex-col items-center gap-1.5 rounded-r-2xl border border-l-0 py-3 shadow-lg',
           drag === null && 'transition-[left] duration-200 ease-out',
-          (hands > 0 || waiting.length > 0) && !p.open && 'ring-2 ring-amber-400/70',
+          p.mode === 'teacher' && (hands > 0 || waiting.length > 0) && !p.open && 'ring-2 ring-amber-400/70',
+          p.mode === 'student' && p.unread > 0 && !p.open && 'ring-2 ring-red-400/70',
         )}
         style={{ left: offset }}
       >
-        <Users size={17} />
-        <span className="font-ui text-[11px] font-bold tabular-nums">{online}</span>
-        {hands > 0 && (
-          <span className="font-ui flex items-center gap-0.5 rounded-full bg-amber-500 px-1.5 text-[10.5px] font-bold text-white">
-            ✋{hands}
-          </span>
-        )}
-        {waiting.length > 0 && (
-          <span
-            className="font-ui min-w-[18px] rounded-full bg-red-500 px-1 text-center text-[10.5px] font-bold text-white"
-            title={`${waiting.length} waiting to join`}
-          >
-            {waiting.length}
-          </span>
+        {p.mode === 'student' ? (
+          <>
+            <MessageCircle size={17} />
+            {p.unread > 0 && (
+              <span
+                className="font-ui min-w-[18px] rounded-full bg-red-500 px-1 text-center text-[10.5px] font-bold text-white tabular-nums"
+                title={`${p.unread} unread chat messages`}
+                data-testid="chat-unread"
+              >
+                {unreadLabel}
+              </span>
+            )}
+          </>
+        ) : (
+          <>
+            <Users size={17} />
+            <span className="font-ui text-[11px] font-bold tabular-nums">{online}</span>
+            {hands > 0 && (
+              <span className="font-ui flex items-center gap-0.5 rounded-full bg-amber-500 px-1.5 text-[10.5px] font-bold text-white">
+                ✋{hands}
+              </span>
+            )}
+            {waiting.length > 0 && (
+              <span
+                className="font-ui min-w-[18px] rounded-full bg-red-500 px-1 text-center text-[10.5px] font-bold text-white"
+                title={`${waiting.length} waiting to join`}
+              >
+                {waiting.length}
+              </span>
+            )}
+            {p.unread > 0 && (
+              <span
+                className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-red-500"
+                title={`${p.unread} unread chat messages`}
+                data-testid="chat-unread-dot"
+              />
+            )}
+          </>
         )}
       </button>
     </div>

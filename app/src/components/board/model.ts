@@ -8,6 +8,7 @@
  * Coordinates are "board units": every page is 1000 units wide and pages are
  * stacked vertically with PAGE_GAP between them.
  */
+import type { ChatErrorCode, ChatMessage } from '../chat/types'
 
 export const PAGE_W = 1000
 export const PAGE_GAP = 28
@@ -126,6 +127,32 @@ export type BoardEvent =
   | 'media'
   /** The teacher started or stopped recording the session on their device. */
   | 'rec'
+  /** Chat history/messages or block state changed. */
+  | 'chat'
+  /** The server refused a chat message (too long, throttled, blocked…). */
+  | 'chaterr'
+
+const CHAT_KEEP = 200
+
+function parseChatMessage(raw: unknown): ChatMessage | null {
+  if (!raw || typeof raw !== 'object') return null
+  const o = raw as Record<string, unknown>
+  if (typeof o.id !== 'string' || typeof o.text !== 'string') return null
+  if (typeof o.at !== 'number' || !Number.isFinite(o.at)) return null
+  if (!o.from || typeof o.from !== 'object') return null
+  const f = o.from as Record<string, unknown>
+  if (f.role !== 'teacher' && f.role !== 'student') return null
+  if (typeof f.name !== 'string') return null
+  const msg: ChatMessage = {
+    id: o.id,
+    at: o.at,
+    text: o.text,
+    mine: o.mine === true,
+    from: { role: f.role, name: f.name },
+  }
+  if (typeof f.uid === 'string' && f.uid) msg.from.uid = f.uid
+  return msg
+}
 
 export const uid = (n = 10) => {
   const a = crypto.getRandomValues(new Uint8Array(n))
@@ -240,6 +267,15 @@ export class BoardModel {
   ready = false
   /** The teacher is recording this session (students are always told). */
   recording = false
+  /** In-session chat, already shaped for this viewer by the server. */
+  chat: ChatMessage[] = []
+  /** Teacher only: user ids the teacher blocked from chatting. */
+  chatBlocked = new Set<string>()
+  /** This student is blocked from chatting in this session. */
+  chatMeBlocked = false
+  chatError: { code: ChatErrorCode; retryInMs: number; at: number } | null = null
+  /** What caused the last 'chat' event (history vs one new message). */
+  chatEvent: 'log' | 'msg' | 'meta' = 'meta'
   /** hash → local object URL for pages the teacher rendered on this device. */
   localAssets = new Map<string, string>()
 
@@ -469,6 +505,45 @@ export class BoardModel {
       case 'rec': {
         this.recording = m.on === true
         this.emit('rec')
+        return
+      }
+      case 'chatlog': {
+        const raw = Array.isArray(m.m) ? m.m : []
+        this.chat = raw
+          .map(parseChatMessage)
+          .filter((x): x is ChatMessage => !!x)
+          .slice(-CHAT_KEEP)
+        this.chatEvent = 'log'
+        this.emit('chat')
+        return
+      }
+      case 'chat': {
+        const msg = parseChatMessage(m.m)
+        if (!msg) return
+        this.chat = [...this.chat, msg].slice(-CHAT_KEEP)
+        this.chatEvent = 'msg'
+        this.emit('chat')
+        return
+      }
+      case 'chatblock': {
+        const uids = Array.isArray(m.uids) ? m.uids.filter((x): x is string => typeof x === 'string') : []
+        this.chatBlocked = new Set(uids)
+        this.chatEvent = 'meta'
+        this.emit('chat')
+        return
+      }
+      case 'chatme': {
+        this.chatMeBlocked = m.blocked === true
+        this.chatEvent = 'meta'
+        this.emit('chat')
+        return
+      }
+      case 'chaterr': {
+        const code = m.code
+        if (code !== 'empty' && code !== 'too_long' && code !== 'throttled' && code !== 'blocked') return
+        const retry = typeof m.retryInMs === 'number' && Number.isFinite(m.retryInMs) ? Math.max(0, m.retryInMs) : 0
+        this.chatError = { code: code as ChatErrorCode, retryInMs: retry, at: Date.now() }
+        this.emit('chaterr')
         return
       }
     }

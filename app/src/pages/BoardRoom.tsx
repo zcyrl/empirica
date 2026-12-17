@@ -15,6 +15,7 @@ import {
   Hand,
   Loader2,
   Maximize2,
+  MessageCircle,
   Mic,
   MicOff,
   Minimize2,
@@ -36,6 +37,7 @@ import { shareSessionLink } from '../lib/share'
 import { cn } from '../lib/cn'
 import { useToastStore } from '../store/toastStore'
 import { useThemeStore } from '../store/themeStore'
+import { useAuthStore } from '../store/authStore'
 import Splash from '../components/Splash'
 import BoardCanvas, { type BoardCanvasHandle } from '../components/board/BoardCanvas'
 import BoardToolbar, {
@@ -48,6 +50,8 @@ import BoardToolbar, {
   type PageLook,
 } from '../components/board/BoardToolbar'
 import StudentsPanel from '../components/board/StudentsPanel'
+import ChatPanel from '../components/chat/ChatPanel'
+import { CHAT_COOLDOWN_MS, type ChatMessage } from '../components/chat/types'
 import { BoardVoice } from '../components/board/voice'
 import { BoardRealtime } from '../components/board/voice-cf'
 import { redeemInviteFromUrl } from '../lib/invite'
@@ -222,6 +226,7 @@ function LiveBoard({
   const exportIntentRef = useRef<string | null>(null)
   const theme = useThemeStore((s) => s.resolvedTheme)
   const dark = theme === 'dark' || theme === 'midnight'
+  const myAvatar = useAuthStore((s) => s.user?.avatarUrl ?? null)
 
   const conn = useMemo(() => {
     const model = new BoardModel(meta.role)
@@ -262,9 +267,29 @@ function LiveBoard({
   const [follow, setFollow] = useState(true)
   const [localTab, setLocalTab] = useState<string | null>(null)
 
-  // Teacher: student list
-  const [panelOpen, setPanelOpen] = useState(false)
+  // Left panel: teacher has Students + Chat tabs; students only ever get Chat.
+  const [panelOpen, setPanelOpenState] = useState(false)
+  const panelOpenRef = useRef(false)
+  const setPanelOpen = useCallback((v: boolean | ((prev: boolean) => boolean)) => {
+    const next = typeof v === 'function' ? v(panelOpenRef.current) : v
+    panelOpenRef.current = next
+    setPanelOpenState(next)
+  }, [])
+  const [panelTab, setPanelTabState] = useState<'students' | 'chat'>('students')
+  const panelTabRef = useRef<'students' | 'chat'>('students')
+  const setPanelTab = useCallback((t: 'students' | 'chat') => {
+    panelTabRef.current = t
+    setPanelTabState(t)
+  }, [])
+  const [unread, setUnread] = useState(0)
+  const [cooldownUntil, setCooldownUntil] = useState(0)
   const knownWaiting = useRef<Set<string> | null>(null)
+
+  // Opening the chat clears its unread count.
+  useEffect(() => {
+    const visible = teacher ? panelOpen && panelTab === 'chat' : panelOpen
+    if (visible) setUnread(0)
+  }, [teacher, panelOpen, panelTab])
 
   /* ---- connection lifecycle ---- */
   useEffect(() => {
@@ -333,6 +358,30 @@ function LiveBoard({
             void voice?.leaveSpeaker()
             push('Your teacher muted your microphone and camera.')
           } else push(voice ? 'Your teacher unmuted you — tap “Unmute” to speak.' : 'Your teacher unmuted you.')
+        }
+        rerender()
+      }),
+      model.on('chat', () => {
+        // Only a newly posted message notifies; chatlog history stays quiet.
+        if (model.chatEvent === 'msg') {
+          const m = model.chat[model.chat.length - 1]
+          if (m && !m.mine) {
+            const visible = teacher ? panelOpenRef.current && panelTabRef.current === 'chat' : panelOpenRef.current
+            if (!visible) {
+              setUnread((n) => n + 1)
+              const preview = m.text.replace(/\s+/g, ' ').trim().slice(0, 80)
+              push(`${m.from.name}: ${preview}`)
+            }
+          }
+        }
+        rerender()
+      }),
+      model.on('chaterr', () => {
+        const err = model.chatError
+        if (err) {
+          if (err.code === 'throttled') setCooldownUntil(Date.now() + (err.retryInMs || CHAT_COOLDOWN_MS))
+          else if (err.code === 'too_long') push('That message is too long (500 characters max).', 'err')
+          else if (err.code === 'empty') push('Write a message first.', 'err')
         }
         rerender()
       }),
@@ -427,6 +476,26 @@ function LiveBoard({
       model.me = { ...model.me, h: up ? Date.now() : 0 }
       rerender()
     }
+  }
+
+  /* ---- chat ---- */
+  const sendChat = (text: string): boolean => {
+    if (socket.status !== 'open') return false
+    socket.send({ t: 'chat', text }, { volatile: true })
+    if (!teacher) setCooldownUntil(Date.now() + CHAT_COOLDOWN_MS)
+    return true
+  }
+  const blockChat = (uid: string, on: boolean) => {
+    if (!teacher) return
+    const name = model.roster.find((r) => r.u === uid)?.n || 'Student'
+    socket.send({ t: 'chatblock', u: uid, on }, { volatile: true })
+    push(on ? `Blocked ${name} from chat` : `Unblocked ${name}`)
+  }
+  const avatarFor = (m: ChatMessage): string | null => {
+    if (m.mine) return myAvatar
+    if (m.from.role === 'teacher') return `/api/boards/${meta.id}/avatar/teacher`
+    if (teacher && m.from.uid) return `/api/boards/${meta.id}/avatar/${encodeURIComponent(m.from.uid)}`
+    return null
   }
 
   /* ---- which tab is on screen ---- */
@@ -1190,6 +1259,23 @@ function LiveBoard({
             )}
             <button
               type="button"
+              data-testid="student-chat-hand"
+              onClick={() => setPanelOpen((v) => !v)}
+              aria-label="Chat"
+              aria-pressed={panelOpen}
+              title="Chat"
+              className="font-ui border-border bg-surface/95 hover:bg-surface-2 relative flex h-11 items-center gap-1.5 rounded-xl border px-3 text-[12.5px] font-semibold shadow-lg"
+            >
+              <MessageCircle size={16} />
+              <span className="hidden sm:inline">Chat</span>
+              {unread > 0 && (
+                <span className="font-ui absolute -top-1.5 -right-1.5 min-w-[18px] rounded-full bg-red-500 px-1 text-center text-[10px] leading-[18px] font-bold text-white tabular-nums">
+                  {unread > 99 ? '99+' : unread}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               data-testid="raise-hand"
               aria-pressed={me.h > 0}
               onClick={() => raiseHand(!me.h)}
@@ -1269,6 +1355,7 @@ function LiveBoard({
             />
             <RadialMenu onPick={onLaunch} busy={!!importing} />
             <StudentsPanel
+              mode="teacher"
               roster={model.roster}
               open={panelOpen}
               setOpen={setPanelOpen}
@@ -1280,6 +1367,20 @@ function LiveBoard({
               onMute={(u, m) => ops!.op(u ? { t: 'mute', u, m } : { t: 'mute', all: true, m }, { local: false })}
               onLower={(u) => ops!.op(u ? { t: 'lower', u } : { t: 'lower', all: true }, { local: false })}
               onResetInvite={links ? () => void resetInvite() : undefined}
+              tab={panelTab}
+              setTab={setPanelTab}
+              unread={unread}
+              chat={
+                <ChatPanel
+                  messages={model.chat}
+                  onSend={sendChat}
+                  avatarFor={avatarFor}
+                  canBlock
+                  blocked={model.chatBlocked}
+                  onBlock={blockChat}
+                  disabledReason={link.status !== 'open' ? 'Reconnecting…' : null}
+                />
+              }
             />
             <input
               ref={fileRef}
@@ -1293,14 +1394,49 @@ function LiveBoard({
             />
           </>
         ) : (
-          <ViewerZoom
-            zoom={zoom}
-            onIn={() => canvasRef.current?.zoomBy(1.2)}
-            onOut={() => canvasRef.current?.zoomBy(1 / 1.2)}
-            onFit={() => {
-              canvasRef.current?.fit()
-            }}
-          />
+          <>
+            <ViewerZoom
+              zoom={zoom}
+              onIn={() => canvasRef.current?.zoomBy(1.2)}
+              onOut={() => canvasRef.current?.zoomBy(1 / 1.2)}
+              onFit={() => {
+                canvasRef.current?.fit()
+              }}
+            />
+            {admitted && (
+              <StudentsPanel
+                mode="student"
+                roster={[]}
+                open={panelOpen}
+                setOpen={setPanelOpen}
+                voice={!!voice}
+                speaking={voice?.speaking ?? new Set()}
+                onAdmit={() => {}}
+                onDeny={() => {}}
+                onRemove={() => {}}
+                onMute={() => {}}
+                onLower={() => {}}
+                tab="chat"
+                setTab={() => {}}
+                unread={unread}
+                chat={
+                  <ChatPanel
+                    messages={model.chat}
+                    onSend={sendChat}
+                    avatarFor={avatarFor}
+                    disabledReason={
+                      model.chatMeBlocked
+                        ? 'Your teacher turned off chat for you in this session.'
+                        : link.status !== 'open'
+                          ? 'Reconnecting…'
+                          : null
+                    }
+                    cooldownUntil={cooldownUntil}
+                  />
+                }
+              />
+            )}
+          </>
         )}
       </div>
 

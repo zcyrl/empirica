@@ -284,6 +284,29 @@ A teacher can press **Record** (board header, live-class toolbar) to record the 
 24 tabs, 800 pages per tab, 60 MB per imported file, 50,000 strokes per board,
 40,000 points per stroke.
 
+### Chat
+
+Board sessions have an in-session text chat kept only while the session runs (late
+joiners and reloads see earlier messages; history is wiped when the session ends).
+
+- Teachers find it as a **Chat** tab next to the student list; admitted students
+  open it from the left edge or the chat button. Unread messages show a count and a
+  small notification when the chat is not open.
+- Messages show the sender's picture and first + last name. The blind classroom
+  holds: the teacher sees every student's real name and picture; a student sees the
+  teacher, their own messages as **You**, and every other student only as
+  **Student** with a generic icon. No other student's id, name or picture reaches a
+  student's browser.
+- Limits are enforced on the server: 500 characters per message, a 5-second pause
+  between a student's messages (teachers are exempt), and control/invisible
+  characters are stripped. Text is always rendered as plain text.
+- Long-press (touch, 500 ms) or right-click a message for **Copy**; the teacher also
+  gets **Block sender** / **Unblock sender** on student messages. A blocked student
+  cannot send for the rest of the session and is told chat is turned off.
+- Pictures are served by `GET /api/boards/:id/avatar/:who` (`teacher`, or a student
+  id for the teacher only); data-URL pictures are decoded with a 2 MB limit and
+  never serve SVG.
+
 ## Deploy
 
 The Durable Object worker must exist before the Pages project that binds to it.

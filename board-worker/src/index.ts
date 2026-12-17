@@ -60,6 +60,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import { BoardMedia, MEDIA_SCHEMA, type MediaEnv, type SqlLike } from './media'
 import { LiveRoomCore, type LiveOpResult, type SocketAtt } from './live'
+import { ChatCore } from './chat'
 
 export interface Env extends MediaEnv {
   BOARD: DurableObjectNamespace<BoardRoom>
@@ -74,6 +75,8 @@ interface Attachment {
   code: string
   /** Student admitted to the board (always true for the teacher). */
   ok: boolean
+  /** Chat display name (first + last name), set by the Pages API. */
+  cn?: string
 }
 
 export interface Stroke {
@@ -193,6 +196,8 @@ export class BoardRoom extends DurableObject<Env> {
   private lastHand = new Map<string, number>()
   /** Voice and camera (Cloudflare Realtime SFU); inert without its secrets. */
   private media: BoardMedia
+  /** In-session chat authority (privacy shaping + limits live in ChatCore). */
+  private chat: ChatCore
   private nudgeQueued = { teacher: false, students: false }
   /** Board (teacher_sessions) id, learnt from the `x-board-id` header. */
   private boardId: string | null = null
@@ -208,6 +213,7 @@ export class BoardRoom extends DurableObject<Env> {
       exec: <T,>(q: string, ...b: unknown[]) =>
         this.sql.exec(q, ...(b as SqlStorageValue[])) as unknown as { toArray(): T[] },
     }
+    this.chat = new ChatCore(mediaSql)
     this.media = new BoardMedia(mediaSql, env, {
       person: (uid) => {
         const p = this.person(uid)
@@ -318,6 +324,7 @@ export class BoardRoom extends DurableObject<Env> {
       }
       const name = safeHeader(request.headers.get('x-board-name'), 80) || 'Student'
       const code = safeHeader(request.headers.get('x-board-code'), 32)
+      const cn = safeHeader(request.headers.get('x-board-chat-name'), 80) || name
       const pair = new WebSocketPair()
       const [client, server] = Object.values(pair) as [WebSocket, WebSocket]
       this.ctx.acceptWebSocket(server, [role])
@@ -325,7 +332,7 @@ export class BoardRoom extends DurableObject<Env> {
       if (role === 'teacher') {
         this.sql.exec(`DELETE FROM meta WHERE k IN ('hostLeftAt', 'endedReason')`)
         void this.ctx.storage.deleteAlarm()
-        this.setAtt(server, { role, uid, name, code, ok: true })
+        this.setAtt(server, { role, uid, name, code, ok: true, cn })
         this.sendInit(server, role)
         this.sendRoster(server)
         this.broadcast({ t: 'teacher', on: true }, 'viewer')
@@ -340,7 +347,7 @@ export class BoardRoom extends DurableObject<Env> {
         }
         const person = this.upsertPerson(uid, name, code, request.headers.get('x-board-guest') === '1')
         const ok = person.status === 'approved'
-        this.setAtt(server, { role, uid, name, code, ok })
+        this.setAtt(server, { role, uid, name, code, ok, cn })
         server.send(JSON.stringify({ t: 'teacher', on: this.teacherOnline() }))
         this.sendMe(server, person)
         if (ok) this.sendInit(server, role)
@@ -463,6 +470,7 @@ export class BoardRoom extends DurableObject<Env> {
       }
       await this.ctx.storage.deleteAll()
       this.ensureSchema()
+      this.chat.ensureSchema()
       this.tabs.clear()
       this.tabOrder = []
       this.active = null
@@ -525,8 +533,9 @@ export class BoardRoom extends DurableObject<Env> {
     }
     if (!att) return
     if (att.role === 'teacher') return this.handleTeacher(ws, msg)
-    // Students may only raise or lower their own hand, once admitted.
+    // Students may only raise or lower their own hand or chat, once admitted.
     if (msg.t === 'hand' && att.ok) this.handleHand(att, msg.up === true)
+    if (msg.t === 'chat' && att.ok) return this.handleChat(ws, att, msg.text)
   }
 
   async webSocketClose(ws: WebSocket, code: number) {
@@ -785,6 +794,34 @@ export class BoardRoom extends DurableObject<Env> {
         this.setRecording(on)
         return
       }
+      case 'chat':
+        return this.handleChat(sender, this.att(sender)!, m.text)
+      case 'chatblock': {
+        const att = this.att(sender)
+        if (!att || att.role !== 'teacher') return
+        const u = m.u
+        const on = m.on
+        if (typeof u !== 'string' || !UID_RE.test(u) || typeof on !== 'boolean') return
+        this.chat.setBlocked(u, on)
+        const blockFrame = JSON.stringify({ t: 'chatblock', uids: this.chat.blocked() })
+        for (const ws of this.ctx.getWebSockets('teacher')) {
+          try {
+            ws.send(blockFrame)
+          } catch {
+            /* closing */
+          }
+        }
+        const meFrame = JSON.stringify({ t: 'chatme', blocked: on })
+        for (const ws of this.socketsOf(u)) {
+          if (this.att(ws)?.ok !== true) continue
+          try {
+            ws.send(meFrame)
+          } catch {
+            /* closing */
+          }
+        }
+        return
+      }
       case 's0': {
         const s = cleanStroke({ ...m, p: [] }, this.tabs)
         if (!s) return
@@ -901,6 +938,32 @@ export class BoardRoom extends DurableObject<Env> {
     }
   }
 
+  /* ───────────── chat ───────────── */
+
+  private handleChat(ws: WebSocket, att: Attachment, text: unknown) {
+    const r = this.chat.post({ uid: att.uid, role: att.role, name: att.cn || att.name }, text)
+    if (!r.ok) {
+      try {
+        ws.send(JSON.stringify({ t: 'chaterr', code: r.code, retryInMs: r.retryInMs ?? 0 }))
+      } catch {
+        /* closing */
+      }
+      return
+    }
+    // Each admitted receiver gets its own view; ChatCore decides who sees what.
+    for (const target of this.ctx.getWebSockets()) {
+      const a = this.att(target)
+      if (!a || a.ok !== true) continue
+      const view = this.chat.viewFor({ uid: a.uid, role: a.role }, r.msg)
+      try {
+        target.send(JSON.stringify({ t: 'chat', m: view }))
+      } catch {
+        /* closing */
+      }
+    }
+    this.log('chat.msg', { role: att.role, len: r.msg.text.length })
+  }
+
   /* ───────────── helpers ───────────── */
 
   private att(ws: WebSocket): Attachment | null {
@@ -985,6 +1048,7 @@ export class BoardRoom extends DurableObject<Env> {
     this.sql.exec(`DELETE FROM meta WHERE k = 'hostLeftAt'`)
     void this.ctx.storage.deleteAlarm()
     this.live.clear()
+    this.chat.clear()
     this.sql.exec(`UPDATE people SET hand = 0, muted = 1`)
     if (this.recording) this.setRecording(false)
     this.broadcast({ t: 'end', reason })
@@ -1032,6 +1096,11 @@ export class BoardRoom extends DurableObject<Env> {
     }
     if (batch.length) ws.send(`{"t":"sb","s":[${batch.join(',')}]}`)
     ws.send('{"t":"ready"}')
+    const att = this.att(ws)
+    const viewer = { uid: att?.uid ?? '', role }
+    ws.send(JSON.stringify({ t: 'chatlog', m: this.chat.history(viewer) }))
+    if (role === 'teacher') ws.send(JSON.stringify({ t: 'chatblock', uids: this.chat.blocked() }))
+    else ws.send(JSON.stringify({ t: 'chatme', blocked: this.chat.isBlocked(viewer.uid) }))
   }
 
   /** Send to the teacher's other tabs and to admitted students (not the sender). */

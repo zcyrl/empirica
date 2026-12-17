@@ -256,10 +256,33 @@ const statusOf = (b: BoardRow) => (b.ended_at ? 'ended' : b.started_at ? 'live' 
 const displayName = (u: BoardCtx['user']) =>
   u.display_name || [u.first_name, u.last_name].filter(Boolean).join(' ') || 'Student'
 
+const chatName = (u: BoardCtx['user']) =>
+  [u.first_name, u.last_name].filter(Boolean).join(' ') || u.display_name || 'Student'
+
+const AVATAR_DATA_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i
+const AVATAR_MAX_BYTES = 2_000_000
+
+function decodeAvatarDataUrl(raw: string): { mime: string; bytes: Uint8Array } | null {
+  const match = raw.match(AVATAR_DATA_RE)
+  if (!match) return null
+  const b64 = match[2].replace(/\s+/g, '')
+  if (b64.length > 2_700_000) return null
+  try {
+    const binary = atob(b64)
+    if (binary.length > AVATAR_MAX_BYTES) return null
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+    const type = match[1].toLowerCase() === 'jpg' ? 'jpeg' : match[1].toLowerCase()
+    return { mime: `image/${type}`, bytes }
+  } catch {
+    return null
+  }
+}
+
 export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
   const { request, env, path, method, user, json, livekit } = ctx
   const m = path.match(
-    /^\/api\/boards\/(\d+)(\/ws|\/assets(?:\/([a-f0-9]{64}))?|\/voice(?:\/(speak|listen|drop))?|\/media\/(session|push|unpush|pull|answer)|\/invite(\/reset)?)?$/,
+    /^\/api\/boards\/(\d+)(\/ws|\/assets(?:\/([a-f0-9]{64}))?|\/voice(?:\/(speak|listen|drop))?|\/media\/(session|push|unpush|pull|answer)|\/invite(\/reset)?|\/avatar\/(teacher|[A-Za-z0-9-]{1,64}))?$/,
   )
   if (!m) return json({ error: 'Not found' }, 404)
   const id = Number(m[1])
@@ -269,14 +292,15 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
   const voiceAction = m[4] || ''
   const mediaOp = m[5] || ''
   const inviteReset = !!m[6]
+  const avatarWho = m[7] || ''
 
   let board = await loadBoard(env, id)
   if (!board) return json({ error: 'Board session not found.' }, 404)
 
   // Reconcile if Durable Object alarm auto-ended the board due to 15m host absence.
-  // Media signalling skips this: the Durable Object itself refuses media once
-  // the board has ended, and this path writes to D1.
-  if (env.BOARD && board.started_at && !board.ended_at && !mediaOp) {
+  // Media signalling and avatars skip this: the Durable Object itself refuses
+  // media once the board has ended, and avatars are cheap image reads.
+  if (env.BOARD && board.started_at && !board.ended_at && !mediaOp && !avatarWho) {
     try {
       const infoRes = await boardStub(env, id).fetch('https://board/info')
       if (infoRes.ok) {
@@ -401,6 +425,49 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
     })
   }
 
+  /* ---- chat / teacher / student avatars ---- */
+  if (avatarWho) {
+    if (method !== 'GET') return json({ error: 'Method not allowed.' }, 405)
+    let targetUid: string | null = null
+    if (avatarWho === 'teacher') {
+      targetUid = board.teacher_user_id
+      if (!targetUid) return json({ error: 'Not found' }, 404)
+    } else {
+      // A student's picture is teacher-only; strangers were already 403'd above.
+      if (role !== 'teacher') return json({ error: 'Forbidden.' }, 403)
+      if (!env.BOARD) return json({ error: 'Not found' }, 404)
+      try {
+        const person = await personStatus(env, id, avatarWho)
+        if (person.status === 'none') return json({ error: 'Not found' }, 404)
+      } catch {
+        return json({ error: 'Not found' }, 404)
+      }
+      targetUid = avatarWho
+    }
+    const row = await env.DB.prepare(`SELECT avatar_url FROM users WHERE id = ?1`)
+      .bind(targetUid)
+      .first<{ avatar_url: string | null }>()
+    const raw = typeof row?.avatar_url === 'string' ? row.avatar_url.trim() : ''
+    if (!raw) return json({ error: 'Not found' }, 404)
+    if (raw.toLowerCase().startsWith('data:')) {
+      const decoded = decodeAvatarDataUrl(raw)
+      if (!decoded) return json({ error: 'Not found' }, 404)
+      return new Response(decoded.bytes as unknown as BodyInit, {
+        status: 200,
+        headers: {
+          'content-type': decoded.mime,
+          'cache-control': 'private, max-age=600',
+          'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'",
+        },
+      })
+    }
+    if ((raw.startsWith('/') && !raw.startsWith('//')) || raw.startsWith('https://')) {
+      return new Response(null, { status: 302, headers: { location: raw } })
+    }
+    return json({ error: 'Not found' }, 404)
+  }
+
   /* ---- invite links (teacher) ---- */
   if (sub.startsWith('/invite')) {
     if (role !== 'teacher') return json({ error: 'Only the teacher can manage invite links.' }, 403)
@@ -431,6 +498,7 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
     headers.set('x-board-role', role)
     headers.set('x-board-user', user.id)
     headers.set('x-board-name', encodeURIComponent(displayName(user).slice(0, 80)))
+    headers.set('x-board-chat-name', encodeURIComponent(chatName(user).slice(0, 80)))
     headers.set('x-board-code', encodeURIComponent(user.student_code || ''))
     headers.set('x-board-max-students', String(maxStudents ?? 0))
     headers.set('x-board-guest', guest ? '1' : '0')
