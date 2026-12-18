@@ -8,6 +8,7 @@
 - Add notes to the Library once per course (PDF, images or text). A board started from a Library note opens with its pages and saved writing; exiting or ending the board asks whether to save the changes back to that note, so the next lesson opens with the edits. Saved notes do not count toward the 500 MB board-session storage limit.
 - Export any page selection (e.g. `1-5, 8, 12-20`) as an annotated PDF, with the teacher's pen/highlighter marks included, from the Library preview or the board's Export menu.
 - Large PDFs are now accepted up to 200 MB and pages are compressed more efficiently (1500px wide WebP at tuned quality), cutting the 9700 Biology notes from 117 MB to roughly 30 MB while staying crisp.
+- Live Sessions layout: the Library sits full-width beneath the creation form and sessions card, and the note cards flow 3-up on wide screens.
 
 ### Board controls on phones
 

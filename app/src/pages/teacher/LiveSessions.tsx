@@ -506,7 +506,6 @@ export default function TeacherLiveSessions() {
       )}
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <div className="flex flex-col gap-5">
         <form
           onSubmit={submit}
           className="rounded-card border-border bg-surface/80 h-fit border p-6"
@@ -635,8 +634,6 @@ export default function TeacherLiveSessions() {
             </button>
           </div>
         </form>
-        <NotesLibrary courses={courses} defaultCourseId={filterCourseId ?? courseId} />
-        </div>
 
         <div className="rounded-card border-border bg-surface/80 border p-6">
           <div className="flex flex-wrap items-end justify-between gap-3">
@@ -876,6 +873,10 @@ export default function TeacherLiveSessions() {
             )}
           </div>
         </div>
+      </div>
+
+      <div className="mt-5">
+        <NotesLibrary courses={courses} defaultCourseId={filterCourseId ?? courseId} />
       </div>
     </div>
   )
