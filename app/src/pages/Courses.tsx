@@ -11,13 +11,24 @@ import Splash from '../components/Splash'
 import CourseCover from '../components/CourseCover'
 
 const SUBJECTS = ['All', 'Biology', 'Chemistry', 'Physics', 'Maths'] as const
+type SubjectFilter = (typeof SUBJECTS)[number]
+
+/** Group syllabus variants (e.g. "Chemistry (Modular)", "Further Mathematics") under a top-level subject pill. */
+function subjectGroupFor(course: Course): Exclude<SubjectFilter, 'All'> | null {
+  const subject = course.subject.trim().toLowerCase()
+  if (subject.includes('biology')) return 'Biology'
+  if (subject.includes('chemistry')) return 'Chemistry'
+  if (subject.includes('physics')) return 'Physics'
+  if (subject.includes('math')) return 'Maths'
+  return null
+}
 
 export default function Courses() {
   const push = useToastStore((s) => s.push)
   const navigate = useNavigate()
   const [courses, setCourses] = useState<Course[] | null>(null)
   const [query, setQuery] = useState('')
-  const [subject, setSubject] = useState<(typeof SUBJECTS)[number]>('All')
+  const [subject, setSubject] = useState<SubjectFilter>('All')
   const [busyId, setBusyId] = useState<number | null>(null)
   const [checkoutCourse, setCheckoutCourse] = useState<Course | null>(null)
   const [choice, setChoice] = useState(1)
@@ -33,7 +44,7 @@ export default function Courses() {
     if (!courses) return []
     const q = query.trim().toLowerCase()
     return courses.filter((c) => {
-      if (subject !== 'All' && c.subject !== subject) return false
+      if (subject !== 'All' && subjectGroupFor(c) !== subject) return false
       if (!q) return true
       return (
         c.name.toLowerCase().includes(q) ||
@@ -76,8 +87,11 @@ export default function Courses() {
 
   if (!courses) return <Splash />
 
-  const counts: Record<string, number> = { All: courses.length }
-  for (const s of SUBJECTS.slice(1)) counts[s] = courses.filter((c) => c.subject === s).length
+  const counts: Record<SubjectFilter, number> = { All: courses.length, Biology: 0, Chemistry: 0, Physics: 0, Maths: 0 }
+  for (const c of courses) {
+    const group = subjectGroupFor(c)
+    if (group) counts[group]++
+  }
 
   return (
     <div>
