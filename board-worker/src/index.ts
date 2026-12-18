@@ -61,10 +61,12 @@ import { DurableObject } from 'cloudflare:workers'
 import { BoardMedia, MEDIA_SCHEMA, type MediaEnv, type SqlLike } from './media'
 import { LiveRoomCore, type LiveOpResult, type SocketAtt } from './live'
 import { ChatCore } from './chat'
+export { NotesRoom } from './notes'
 
 export interface Env extends MediaEnv {
   BOARD: DurableObjectNamespace<BoardRoom>
   LIVE: DurableObjectNamespace<LiveRoom>
+  NOTES?: DurableObjectNamespace
 }
 
 type Role = 'teacher' | 'viewer'
@@ -203,6 +205,11 @@ export class BoardRoom extends DurableObject<Env> {
   private boardId: string | null = null
   /** The teacher is recording this session on their own device. */
   private recording = false
+  /** Saved Library note attached to this board (page assets stay in NotesRoom). */
+  private noteId: string | null = null
+  private noteTitle: string | null = null
+  private noteTabId: string | null = null
+  private noteTeacher: number | null = null
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -236,6 +243,10 @@ export class BoardRoom extends DurableObject<Env> {
       else if (row.k === 'ended') this.ended = row.v === '1'
       else if (row.k === 'boardId') this.boardId = row.v
       else if (row.k === 'recording') this.recording = row.v === '1'
+      else if (row.k === 'noteId') this.noteId = row.v
+      else if (row.k === 'noteTitle') this.noteTitle = row.v
+      else if (row.k === 'noteTabId') this.noteTabId = row.v
+      else if (row.k === 'noteTeacher') this.noteTeacher = Number(row.v) || null
       else if (row.k === 'view') {
         try {
           const v = JSON.parse(row.v)
@@ -407,6 +418,47 @@ export class BoardRoom extends DurableObject<Env> {
       return Response.json(p ? { status: p.status, muted: p.muted === 1 } : { status: 'none', muted: true })
     }
 
+    if (url.pathname === '/note/attach' && request.method === 'POST') {
+      if (role !== 'teacher') return new Response('Forbidden', { status: 403 })
+      const text = await request.text()
+      if (text.length > 14_000_000) return Response.json({ error: 'Note too large.' }, { status: 413 })
+      let body: Record<string, unknown>
+      try {
+        const parsed = JSON.parse(text)
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+          return Response.json({ error: 'Invalid request.' }, { status: 400 })
+        body = parsed as Record<string, unknown>
+      } catch {
+        return Response.json({ error: 'Invalid request.' }, { status: 400 })
+      }
+      // A new session starts empty; never overwrite an existing board's state.
+      if (this.tabs.size > 0) return Response.json({ ok: true, skipped: true })
+      const noteId = typeof body.noteId === 'string' && ID_RE.test(body.noteId) ? body.noteId : null
+      const teacherId = Number(body.teacherId)
+      const tab = cleanTab(body.tab)
+      if (!noteId || !Number.isSafeInteger(teacherId) || teacherId <= 0 || !tab)
+        return Response.json({ error: 'Invalid note data.' }, { status: 400 })
+      this.tabs.set(tab.id, tab)
+      this.tabOrder = [tab.id]
+      this.active = tab.id
+      this.saveTabs()
+      this.setActive(tab.id)
+      this.noteId = noteId
+      this.noteTitle = typeof body.noteTitle === 'string' ? body.noteTitle.slice(0, 200) : ''
+      this.noteTabId = tab.id
+      this.noteTeacher = teacherId
+      this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('noteId', ?)`, noteId)
+      this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('noteTitle', ?)`, this.noteTitle)
+      this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('noteTabId', ?)`, tab.id)
+      this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('noteTeacher', ?)`, String(teacherId))
+      const rawStrokes = Array.isArray(body.strokes) ? body.strokes : []
+      for (const raw of rawStrokes) {
+        const s = cleanStroke(raw, this.tabs)
+        if (s && s.p.length >= 2) this.persistStroke(s)
+      }
+      return Response.json({ ok: true, tabId: tab.id })
+    }
+
     if (url.pathname === '/assets' && request.method === 'POST') {
       if (role !== 'teacher') return new Response('Forbidden', { status: 403 })
       const mime = (request.headers.get('content-type') || '').split(';')[0].trim()
@@ -438,7 +490,26 @@ export class BoardRoom extends DurableObject<Env> {
       const rows = this.sql
         .exec<{ mime: string; data: ArrayBuffer }>(`SELECT mime, data FROM assets WHERE hash = ?`, assetMatch[1])
         .toArray()
-      if (!rows.length) return new Response('Not found', { status: 404 })
+      if (!rows.length) {
+        // Pages of a saved Library note live in the NotesRoom, not in the board,
+        // so they never count toward the 500 MB board-storage budget.
+        if (this.noteId && this.noteTeacher && this.env.NOTES) {
+          try {
+            const stub = this.env.NOTES.get(this.env.NOTES.idFromName(`notes-${this.noteTeacher}`))
+            const res = await stub.fetch(`https://notes/assets/${assetMatch[1]}`)
+            if (res.ok)
+              return new Response(res.body, {
+                headers: {
+                  'content-type': res.headers.get('content-type') || 'application/octet-stream',
+                  'cache-control': 'private, max-age=31536000, immutable',
+                },
+              })
+          } catch {
+            /* fall through to 404 */
+          }
+        }
+        return new Response('Not found', { status: 404 })
+      }
       return new Response(rows[0].data, {
         headers: {
           'content-type': rows[0].mime,
@@ -475,6 +546,10 @@ export class BoardRoom extends DurableObject<Env> {
       this.tabOrder = []
       this.active = null
       this.live.clear()
+      this.noteId = null
+      this.noteTitle = null
+      this.noteTabId = null
+      this.noteTeacher = null
       return Response.json({ ok: true })
     }
 
@@ -493,6 +568,9 @@ export class BoardRoom extends DurableObject<Env> {
         media: this.media.configured,
         hostLeftAt: this.metaNumber('hostLeftAt'),
         endedReason: this.metaString('endedReason'),
+        noteId: this.noteId,
+        noteTitle: this.noteTitle,
+        noteTabId: this.noteTabId,
         bytes: assetBytes + strokeBytes,
       })
     }

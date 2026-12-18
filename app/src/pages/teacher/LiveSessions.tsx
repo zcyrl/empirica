@@ -10,6 +10,7 @@ import CourseFilterSelect from '../../components/CourseFilterSelect'
 import type { Course } from '../../lib/types'
 import { Archive, CalendarPlus, Download, FileText, Layers, Video, Trash2, Lock, PlayCircle, PenLine, Share2, Link2, Zap } from 'lucide-react'
 import { shareSessionLink } from '../../lib/share'
+import NotesLibrary from '../../components/teacher/NotesLibrary'
 
 type SessionKind = 'live' | 'board'
 type SessionProvider = 'empirica_live' | 'google_meet' | 'zoom'
@@ -505,6 +506,7 @@ export default function TeacherLiveSessions() {
       )}
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <div className="flex flex-col gap-5">
         <form
           onSubmit={submit}
           className="rounded-card border-border bg-surface/80 h-fit border p-6"
@@ -633,6 +635,8 @@ export default function TeacherLiveSessions() {
             </button>
           </div>
         </form>
+        <NotesLibrary courses={courses} defaultCourseId={filterCourseId ?? courseId} />
+        </div>
 
         <div className="rounded-card border-border bg-surface/80 border p-6">
           <div className="flex flex-wrap items-end justify-between gap-3">

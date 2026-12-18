@@ -402,6 +402,22 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
         /* non-fatal if table not yet migrated */
       }
     }
+    let noteInfo: { noteId?: string | null; noteTitle?: string | null; noteTabId?: string | null } = {}
+    if (role === 'teacher' && env.BOARD) {
+      try {
+        const infoRes = await boardStub(env, id).fetch('https://board/info')
+        if (infoRes.ok) {
+          const info = (await infoRes.json()) as {
+            noteId?: string | null
+            noteTitle?: string | null
+            noteTabId?: string | null
+          }
+          noteInfo = { noteId: info.noteId ?? null, noteTitle: info.noteTitle ?? null, noteTabId: info.noteTabId ?? null }
+        }
+      } catch {
+        /* board object unavailable — no note metadata */
+      }
+    }
     return json({
       id: board.id,
       title: board.title,
@@ -422,6 +438,7 @@ export async function handleBoardRoute(ctx: BoardCtx): Promise<Response> {
       allowCamera,
       maxStudents,
       maxSessionMinutes,
+      ...noteInfo,
     })
   }
 

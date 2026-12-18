@@ -119,6 +119,29 @@ browser ──wss /api/boards/:id/ws──▶ Pages Function (auth, access check
 - Measured locally (teacher → Durable Object → student, 300 messages):
   p50 5.5 ms, p99 12.5 ms. Production adds each user's network distance to Cloudflare.
 
+## Saved course notes (Library)
+
+Teachers can save notes per course once and reuse them in board sessions.
+
+- **Library card group** on Teacher → Live Sessions (below the session creation form):
+  add PDF/images/text once per course, or open a saved note card.
+- **Note preview** (`/teacher/library/:noteId`): every page with the saved writing overlaid,
+  **Export pages** (range selection, annotated PDF) and **Start board session** (top right).
+- **Starting a board** with a note creates a normal board session seeded with the note's
+  tab and strokes. Page images are streamed from the note's own `NotesRoom` Durable Object
+  (`NOTES`, one per teacher) and never copied into the board, so notes do not count toward
+  the 500 MB board-session storage limit.
+- **Saving edits**: when the teacher leaves or ends a board opened from a Library note, a
+  dialog asks **Save changes / Don't save / Cancel**. Saving PUTs the note tab + strokes
+  back to `PUT /api/teacher/notes/:noteId` (copying any newly rendered page images from
+  the board). The next board opened from that note loads the saved writing.
+- **Page selection export**: `components/board/PageRangeDialog.tsx` accepts input like
+  `1-5, 8, 12-20`; available from the note preview and the board Export menu (current tab).
+- **Storage**: `board-worker/src/notes.ts` (`NotesRoom`, migration v3) holds note metadata,
+  tab/strokes JSON and content-addressed page images in SQLite. The Pages API
+  (`functions/api/_notes.ts`) checks teacher/course ownership; board `/assets/:hash` falls
+  back to the note's assets when an image is not stored in the board.
+
 ### Voice and video
 
 Board voice and camera run on **Cloudflare Realtime SFU** by default, with

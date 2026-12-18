@@ -15,6 +15,7 @@ import { checkRate, clientIp } from './_rate-limit.js'
 import { levelSegment, retitleStudentCode, studentCodeForId } from './_student-id.js'
 import { verifyTurnstile } from './_turnstile.js'
 import { boardDoBytes, boardStub, handleBoardRoute, isBoardAssetUpload, isBoardMediaCall, isLiveMediaCall } from './_board'
+import { fetchNote, handleNotesRoute } from './_notes'
 import { handleLiveRoute, liveStub } from './_live'
 import {
   BOARD_INVITE_TTL_MS,
@@ -116,6 +117,8 @@ export interface Env {
   GOOGLE_MEET_TIMEZONE?: string
   /* Board relay Durable Object (board-worker/, bound by script_name) */
   BOARD?: DurableObjectNamespace
+  /* Saved course notes Durable Object (NotesRoom in the same worker). */
+  NOTES?: DurableObjectNamespace
   /* Board voice/camera: "cloudflare" (Realtime SFU, default) or "livekit".
      The Realtime secrets live on the board worker, not here. */
   BOARD_MEDIA_PROVIDER?: string
@@ -8384,6 +8387,19 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       return json({ error: 'Your room is suspended. Contact the admin.' }, 403)
     const state = await roomState(env, room)
 
+    /* ---------- teacher course-notes Library (own NotesRoom Durable Object) ---------- */
+    if (path.startsWith('/api/teacher/notes')) {
+      return handleNotesRoute({
+        request,
+        env,
+        path,
+        method,
+        json,
+        checkRate,
+        teacherId: room.id,
+      })
+    }
+
     const paymentStatuses = new Set([
       'awaiting_payment',
       'submitted',
@@ -9039,13 +9055,28 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         kind?: string
         now?: boolean
         courseId?: number | string | null
+        noteId?: string
       }>(request)
       const kind = body.kind === 'board' ? 'board' : 'live'
-      const rawCourseId = Number(body.courseId)
+      let libraryNote: Awaited<ReturnType<typeof fetchNote>> = null
+      if (body.noteId !== undefined && body.noteId !== null && body.noteId !== '') {
+        if (kind !== 'board') return json({ error: 'Only a board session can open a saved note.' }, 400)
+        if (!env.NOTES) return json({ error: 'The notes library is not configured on this deployment yet.' }, 503)
+        if (typeof body.noteId !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(body.noteId))
+          return json({ error: 'Note not found in your Library.' }, 404)
+        libraryNote = await fetchNote(env, room.id, body.noteId)
+        if (!libraryNote) return json({ error: 'Note not found in your Library.' }, 404)
+      }
+      const rawCourseId =
+        body.courseId === undefined || body.courseId === null || body.courseId === ''
+          ? libraryNote?.courseId
+          : Number(body.courseId)
       let courseId: number | null = null
-      if (body.courseId !== undefined && body.courseId !== null && body.courseId !== '') {
+      if (rawCourseId !== undefined && rawCourseId !== null && !Number.isNaN(rawCourseId)) {
         if (!Number.isSafeInteger(rawCourseId) || rawCourseId <= 0 || !(await ownsCourse(env, room.id, rawCourseId)))
           return json({ error: 'Course not found in your room.' }, 403)
+        if (libraryNote && rawCourseId !== libraryNote.courseId)
+          return json({ error: 'This note belongs to a different course.' }, 400)
         courseId = rawCourseId
       }
       const isExternalLive = kind === 'live' && state.conferenceMode === 'external'
@@ -9056,7 +9087,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         body.now === true && (kind === 'board' || isExternalLive || Boolean(rawMeetInput))
       const title =
         clean(body.title, 160) ||
-        (instant ? (kind === 'board' ? 'Board session' : 'External Live Class') : '')
+        (instant ? (kind === 'board' ? (libraryNote?.title.slice(0, 160) || 'Board session') : 'External Live Class') : '')
       const maxDurationMins = state.unlimited
         ? 240
         : isExternalLive
@@ -9150,7 +9181,27 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           instant ? startsAt : null,
         )
         .run()
-      return json({ ok: true, id: created.meta.last_row_id, kind, provider, courseId })
+      const sessionId = Number(created.meta.last_row_id)
+      if (libraryNote) {
+        try {
+          const attached = await boardStub(env, sessionId).fetch('https://board/note/attach', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-board-role': 'teacher' },
+            body: JSON.stringify({
+              noteId: libraryNote.id,
+              noteTitle: libraryNote.title,
+              teacherId: room.id,
+              tab: libraryNote.tab,
+              strokes: libraryNote.strokes,
+            }),
+          })
+          if (!attached.ok) throw new Error('attach failed')
+        } catch {
+          await env.DB.prepare('DELETE FROM teacher_sessions WHERE id = ?1').bind(sessionId).run().catch(() => {})
+          return json({ error: 'Could not open this note on the board. Try again.' }, 502)
+        }
+      }
+      return json({ ok: true, id: sessionId, kind, provider, courseId, noteId: libraryNote?.id ?? null })
     }
 
     const teacherSessionAction = path.match(/^\/api\/teacher\/sessions\/(\d+)\/(start|end|heartbeat|leave)$/)

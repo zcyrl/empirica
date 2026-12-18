@@ -9,13 +9,22 @@
  * 2000px wide. Committed strokes only — a stroke still being drawn is not
  * part of the record yet.
  */
-import { buildPath, geomOf, pageStyle, pageTops, type BoardModel, type Tab } from './model'
+import { buildPath, geomOf, pageStyle, pageTops, type BoardModel, type Stroke, type Tab } from './model'
 
 const EXPORT_W = 2000
 
-async function fetchAssetBlob(boardId: number, model: BoardModel, hash: string): Promise<Blob | null> {
+export interface ExportSource {
+  tab: Tab
+  strokes: Stroke[]
+  /** Resolve a content-addressed page image URL for one page hash. */
+  assetUrl: (hash: string) => string
+  /** Teacher's locally cached rendered pages (object URLs), when available. */
+  localAssets?: Map<string, string>
+}
+
+async function fetchAssetBlob(source: ExportSource, hash: string): Promise<Blob | null> {
   try {
-    const url = model.localAssets.get(hash) ?? `/api/boards/${boardId}/assets/${hash}`
+    const url = source.localAssets?.get(hash) ?? source.assetUrl(hash)
     const res = await fetch(url, { credentials: 'include' })
     return res.ok ? await res.blob() : null
   } catch {
@@ -25,8 +34,8 @@ async function fetchAssetBlob(boardId: number, model: BoardModel, hash: string):
 
 type BlobCache = Map<string, Blob | null>
 
-async function cachedBlob(cache: BlobCache, boardId: number, model: BoardModel, hash: string): Promise<Blob | null> {
-  if (!cache.has(hash)) cache.set(hash, await fetchAssetBlob(boardId, model, hash))
+async function cachedBlob(cache: BlobCache, source: ExportSource, hash: string): Promise<Blob | null> {
+  if (!cache.has(hash)) cache.set(hash, await fetchAssetBlob(source, hash))
   return cache.get(hash) ?? null
 }
 
@@ -119,13 +128,12 @@ function drawExportPattern(
 }
 
 /** Render one page (image + pattern + its strokes) at export resolution. */
-export async function renderExportPage(
-  boardId: number,
-  model: BoardModel,
-  tab: Tab,
+export async function renderExportPageFrom(
+  source: ExportSource,
   pageIndex: number,
   cache: BlobCache = new Map(),
 ): Promise<HTMLCanvasElement> {
+  const { tab, strokes } = source
   const pg = tab.pages[pageIndex]
   const scale = EXPORT_W / pg.w
   const canvas = document.createElement('canvas')
@@ -139,7 +147,7 @@ export async function renderExportPage(
   ctx.fillRect(0, 0, canvas.width, canvas.height)
 
   if (pg.a) {
-    const blob = await cachedBlob(cache, boardId, model, pg.a)
+    const blob = await cachedBlob(cache, source, pg.a)
     if (blob) {
       const url = URL.createObjectURL(blob)
       try {
@@ -160,7 +168,7 @@ export async function renderExportPage(
   // Pattern + strokes in board units, page-local (y shifted by the page top).
   ctx.setTransform(scale, 0, 0, scale, 0, -top * scale)
   drawExportPattern(ctx, tab, pg.w, pg.h, scale)
-  for (const s of model.strokes.get(tab.id) || []) {
+  for (const s of strokes) {
     const g = geomOf(s)
     if (g.maxX < 0 || g.minX > pg.w || g.maxY < top || g.minY > top + pg.h) continue
     applyStrokeStyle(ctx, s, style.dark)
@@ -171,33 +179,78 @@ export async function renderExportPage(
   return canvas
 }
 
-/** Annotated PDF of the given tabs (in order). jsPDF loads lazily, on click. */
-export async function exportTabsPdf(boardId: number, model: BoardModel, tabs: Tab[]): Promise<Blob> {
+export async function renderExportPage(
+  boardId: number,
+  model: BoardModel,
+  tab: Tab,
+  pageIndex: number,
+  cache: BlobCache = new Map(),
+): Promise<HTMLCanvasElement> {
+  return renderExportPageFrom(
+    {
+      tab,
+      strokes: model.strokes.get(tab.id) || [],
+      assetUrl: (hash) => `/api/boards/${boardId}/assets/${hash}`,
+      localAssets: model.localAssets,
+    },
+    pageIndex,
+    cache,
+  )
+}
+
+async function buildPdf(
+  entries: Array<{ source: ExportSource; pageIndex: number }>,
+  cache: BlobCache,
+): Promise<Blob> {
+  if (!entries.length) throw new Error('No pages selected to export.')
   const { jsPDF } = await import('jspdf')
-  const cache: BlobCache = new Map()
   const A4 = { short: 595.28, long: 841.89 } // pt
   let doc: InstanceType<typeof jsPDF> | null = null
-  for (const tab of tabs) {
-    for (let i = 0; i < tab.pages.length; i++) {
-      const pg = tab.pages[i]
-      const landscape = pg.w >= pg.h
-      const pageW = landscape ? A4.long : A4.short
-      const pageH = landscape ? A4.short : A4.long
-      if (!doc) doc = new jsPDF({ orientation: landscape ? 'landscape' : 'portrait', unit: 'pt', format: 'a4' })
-      else doc.addPage('a4', landscape ? 'landscape' : 'portrait')
-      const canvas = await renderExportPage(boardId, model, tab, i, cache)
-      const img = canvas.toDataURL('image/jpeg', 0.88)
-      // Fit preserving aspect, centred on the (white) page.
-      const fit = Math.min(pageW / canvas.width, pageH / canvas.height)
-      const w = canvas.width * fit
-      const h = canvas.height * fit
-      doc.addImage(img, 'JPEG', (pageW - w) / 2, (pageH - h) / 2, w, h)
-      // Let the UI breathe between pages on long documents.
-      await new Promise((r) => requestAnimationFrame(r))
-    }
+  for (const { source, pageIndex } of entries) {
+    const pg = source.tab.pages[pageIndex]
+    if (!pg) continue
+    const landscape = pg.w >= pg.h
+    const pageW = landscape ? A4.long : A4.short
+    const pageH = landscape ? A4.short : A4.long
+    if (!doc) doc = new jsPDF({ orientation: landscape ? 'landscape' : 'portrait', unit: 'pt', format: 'a4' })
+    else doc.addPage('a4', landscape ? 'landscape' : 'portrait')
+    const canvas = await renderExportPageFrom(source, pageIndex, cache)
+    const img = canvas.toDataURL('image/jpeg', 0.88)
+    // Fit preserving aspect, centred on the (white) page.
+    const fit = Math.min(pageW / canvas.width, pageH / canvas.height)
+    const w = canvas.width * fit
+    const h = canvas.height * fit
+    doc.addImage(img, 'JPEG', (pageW - w) / 2, (pageH - h) / 2, w, h)
+    // Let the UI breathe between pages on long documents.
+    await new Promise((r) => requestAnimationFrame(r))
   }
-  if (!doc) throw new Error('This board has no pages to export yet.')
+  if (!doc) throw new Error('No pages selected to export.')
   return doc.output('blob')
+}
+
+/** Annotated PDF of selected pages from one note/tab (zero-based indices, in order). */
+export async function exportPagesPdf(source: ExportSource, pageIndices: number[]): Promise<Blob> {
+  const pages = pageIndices.filter((i) => Number.isInteger(i) && i >= 0 && i < source.tab.pages.length)
+  if (!pages.length) throw new Error('No pages selected to export.')
+  return buildPdf(
+    pages.map((pageIndex) => ({ source, pageIndex })),
+    new Map(),
+  )
+}
+
+/** Annotated PDF of the given tabs (in order). jsPDF loads lazily, on click. */
+export async function exportTabsPdf(boardId: number, model: BoardModel, tabs: Tab[]): Promise<Blob> {
+  const entries: Array<{ source: ExportSource; pageIndex: number }> = []
+  for (const tab of tabs) {
+    const source: ExportSource = {
+      tab,
+      strokes: model.strokes.get(tab.id) || [],
+      assetUrl: (hash) => `/api/boards/${boardId}/assets/${hash}`,
+      localAssets: model.localAssets,
+    }
+    for (let i = 0; i < tab.pages.length; i++) entries.push({ source, pageIndex: i })
+  }
+  return buildPdf(entries, new Map())
 }
 
 /* ── ZIP (store-only, CRC32) — small enough to hand-roll, no dependency ── */
@@ -295,10 +348,16 @@ export async function exportBoardBackup(boardId: number, model: BoardModel, titl
   const seen = new Set<string>()
   const entries: ZipEntry[] = []
   for (const tab of model.tabs) {
+    const source: ExportSource = {
+      tab,
+      strokes: model.strokes.get(tab.id) || [],
+      assetUrl: (hash) => `/api/boards/${boardId}/assets/${hash}`,
+      localAssets: model.localAssets,
+    }
     for (const pg of tab.pages) {
       if (!pg.a || seen.has(pg.a)) continue
       seen.add(pg.a)
-      const blob = await cachedBlob(cache, boardId, model, pg.a)
+      const blob = await cachedBlob(cache, source, pg.a)
       if (!blob) throw new Error('A page image could not be downloaded for the backup.')
       const ext = EXT_BY_TYPE[blob.type] ?? 'bin'
       entries.push({ name: `pages/${pg.a}.${ext}`, data: new Uint8Array(await blob.arrayBuffer()) })

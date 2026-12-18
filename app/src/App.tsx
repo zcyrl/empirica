@@ -25,6 +25,7 @@ import RequestsPage from './pages/RequestsPage'
 import TeacherRoom from './pages/teacher/Room'
 import TeacherRoomPay from './pages/teacher/RoomPay'
 import TeacherLiveSessions from './pages/teacher/LiveSessions'
+import NotePreview from './pages/teacher/NotePreview'
 import UsersPage from './pages/UsersPage'
 import TeacherOverview from './pages/teacher/Overview'
 import TeacherLessons from './pages/teacher/Lessons'
@@ -238,6 +239,14 @@ export default function App() {
           element={
             <TeacherOnly>
               <TeacherLiveSessions />
+            </TeacherOnly>
+          }
+        />
+        <Route
+          path="/teacher/library/:noteId"
+          element={
+            <TeacherOnly>
+              <NotePreview />
             </TeacherOnly>
           }
         />

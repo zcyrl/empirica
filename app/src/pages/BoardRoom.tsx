@@ -65,7 +65,8 @@ import { BoardModel, PAGE_W, SLIDE_H, isDark, pageStyle, uid, type Tab, type Too
 import { BoardSocket, type LinkStatus } from '../components/board/socket'
 import { BoardOps } from '../components/board/ops'
 import { MAX_PAGES, NOTES_ACCEPT, PAPER_ACCEPT, planImport } from '../components/board/importers'
-import { downloadBlob, exportBoardBackup, exportTabsPdf, sanitizeFileName } from '../components/board/export'
+import { downloadBlob, exportBoardBackup, exportPagesPdf, exportTabsPdf, sanitizeFileName } from '../components/board/export'
+import PageRangeDialog from '../components/board/PageRangeDialog'
 
 interface BoardMeta {
   id: number
@@ -90,6 +91,10 @@ interface BoardMeta {
   allowCamera?: boolean
   maxStudents?: number | null
   maxSessionMinutes?: number
+  /** Saved Library note attached to this board (teacher only). */
+  noteId?: string | null
+  noteTitle?: string | null
+  noteTabId?: string | null
 }
 
 const fmt = (ts: number) =>
@@ -256,6 +261,9 @@ function LiveBoard({
   const [importing, setImporting] = useState<{ title: string; done: number; total: number } | null>(null)
   const [exporting, setExporting] = useState(false)
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
+  const [exportPagesOpen, setExportPagesOpen] = useState(false)
+  const [pendingLeave, setPendingLeave] = useState<'exit' | 'end' | null>(null)
+  const [savingNote, setSavingNote] = useState(false)
   const exportMenuRef = useRef<HTMLDivElement>(null)
   const [closing, setClosing] = useState<Tab | null>(null)
   const [confirmEnd, setConfirmEnd] = useState(false)
@@ -542,6 +550,29 @@ function LiveBoard({
       const blob = await exportBoardBackup(meta.id, model, meta.title)
       downloadBlob(blob, `${sanitizeFileName(meta.title, 'board-export')}-backup.zip`)
       push('Board backup downloaded.')
+    } catch (e) {
+      push(e instanceof Error ? e.message : 'Export failed.', 'err')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const exportCurrentPages = async (indices: number[]) => {
+    if (!currentTab || exporting) return
+    setExporting(true)
+    try {
+      const blob = await exportPagesPdf(
+        {
+          tab: currentTab,
+          strokes: model.strokes.get(currentTab.id) || [],
+          assetUrl: (hash) => `/api/boards/${meta.id}/assets/${hash}`,
+          localAssets: model.localAssets,
+        },
+        indices,
+      )
+      downloadBlob(blob, `${sanitizeFileName(currentTab.title || meta.title, 'board-export')}-pages.pdf`)
+      push(`Exported ${indices.length} page${indices.length === 1 ? '' : 's'} as PDF.`)
+      setExportPagesOpen(false)
     } catch (e) {
       push(e instanceof Error ? e.message : 'Export failed.', 'err')
     } finally {
@@ -837,6 +868,47 @@ function LiveBoard({
     }
   }
 
+  const libraryNoteTab = teacher && meta.noteTabId ? model.tab(meta.noteTabId) : undefined
+
+  const requestLeave = (action: 'exit' | 'end') => {
+    if (teacher && meta.noteId && libraryNoteTab) {
+      setPendingLeave(action)
+      return
+    }
+    if (action === 'end') void endSession()
+    else navigate('/teacher/live')
+  }
+
+  const finishLeave = async (save: boolean) => {
+    if (!pendingLeave) return
+    const action = pendingLeave
+    setSavingNote(true)
+    try {
+      if (save) {
+        if (!meta.noteId) throw new Error('This board is not linked to a saved note.')
+        const tab = meta.noteTabId ? model.tab(meta.noteTabId) : undefined
+        if (!tab) throw new Error('The saved note tab is no longer open.')
+        await api(`/api/teacher/notes/${encodeURIComponent(meta.noteId)}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            tab,
+            strokes: model.strokes.get(tab.id) || [],
+            boardId: meta.id,
+          }),
+        })
+        push('Changes saved to the Library note.')
+      }
+    } catch (e) {
+      push(e instanceof Error ? e.message : 'Could not save the note.', 'err')
+      setSavingNote(false)
+      return
+    }
+    setSavingNote(false)
+    setPendingLeave(null)
+    if (action === 'end') void endSession()
+    else navigate('/teacher/live')
+  }
+
   // Warn before closing the tab mid-import.
   useEffect(() => {
     if (!importing) return
@@ -856,14 +928,26 @@ function LiveBoard({
     >
       {/* ── Header ── */}
       <header className="border-border bg-surface/90 relative z-30 flex h-14 shrink-0 items-center gap-2 border-b px-2 backdrop-blur sm:px-3">
-        <Link
-          to={teacher ? '/teacher/live' : '/live-sessions'}
-          aria-label="Leave board"
-          title={teacher ? 'Back to sessions (the board stays open for students)' : 'Leave board'}
-          className="hover:bg-surface-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
-        >
-          <ArrowLeft size={18} />
-        </Link>
+        {teacher ? (
+          <button
+            type="button"
+            onClick={() => requestLeave('exit')}
+            aria-label="Leave board"
+            title="Back to sessions (asks to save note changes)"
+            className="hover:bg-surface-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+          >
+            <ArrowLeft size={18} />
+          </button>
+        ) : (
+          <Link
+            to="/live-sessions"
+            aria-label="Leave board"
+            title="Leave board"
+            className="hover:bg-surface-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+          >
+            <ArrowLeft size={18} />
+          </Link>
+        )}
         <div className="hidden min-w-0 shrink-0 flex-col md:flex md:max-w-[200px]">
           <span className="truncate text-[14px] leading-tight font-semibold">{meta.title}</span>
           <span className="font-ui text-muted flex items-center gap-1.5 text-[11px]">
@@ -975,6 +1059,12 @@ function LiveBoard({
                         label: 'PDF — all tabs',
                         desc: 'Every tab, in order',
                         act: () => void exportPdf('all'),
+                      },
+                      {
+                        Icon: FileText,
+                        label: 'PDF — choose pages…',
+                        desc: 'Pick pages from this tab, with your writing',
+                        act: () => setExportPagesOpen(true),
                       },
                       {
                         Icon: Archive,
@@ -1468,8 +1558,69 @@ function LiveBoard({
           text="Students will be disconnected. Your board is kept, and opening the session again resumes it."
           action="End session"
           onCancel={() => setConfirmEnd(false)}
-          onConfirm={() => void endSession()}
+          onConfirm={() => {
+            setConfirmEnd(false)
+            requestLeave('end')
+          }}
         />
+      )}
+      {exportPagesOpen && currentTab && (
+        <PageRangeDialog
+          pageCount={currentTab.pages.length}
+          title="Export board pages"
+          busy={exporting}
+          onCancel={() => setExportPagesOpen(false)}
+          onExport={(indices) => void exportCurrentPages(indices)}
+        />
+      )}
+      {pendingLeave && (
+        <div
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-4"
+          onClick={() => !savingNote && setPendingLeave(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="save-note-title"
+            className="border-border bg-surface w-full max-w-sm rounded-2xl border p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 id="save-note-title" className="text-[17px] font-semibold">
+              Save changes to this note?
+            </h2>
+            <p className="font-ui text-muted mt-1.5 text-[13px]">
+              {meta.noteTitle ? `“${meta.noteTitle}”` : 'This note'} will be updated in your Library, including your
+              writing, and will open like this next time.
+            </p>
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                disabled={savingNote}
+                onClick={() => setPendingLeave(null)}
+                className="font-ui hover:bg-surface-2 rounded-lg px-3 py-2 text-[12.5px] font-semibold disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingNote}
+                onClick={() => void finishLeave(false)}
+                className="font-ui border-border hover:bg-surface-2 rounded-lg border px-3 py-2 text-[12.5px] font-semibold disabled:opacity-50"
+              >
+                Don&apos;t save
+              </button>
+              <button
+                type="button"
+                disabled={savingNote}
+                onClick={() => void finishLeave(true)}
+                className="bg-accent hover:bg-accent-hover font-ui dark:text-bg inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-[12.5px] font-semibold text-white disabled:opacity-50"
+              >
+                {savingNote && <Loader2 size={13} className="animate-spin" />}
+                {savingNote ? 'Saving…' : 'Save changes'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   )

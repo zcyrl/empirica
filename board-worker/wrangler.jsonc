@@ -11,12 +11,14 @@
   "durable_objects": {
     "bindings": [
       { "name": "BOARD", "class_name": "BoardRoom" },
-      { "name": "LIVE", "class_name": "LiveRoom" }
+      { "name": "LIVE", "class_name": "LiveRoom" },
+      { "name": "NOTES", "class_name": "NotesRoom" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["BoardRoom"] },
-    { "tag": "v2", "new_sqlite_classes": ["LiveRoom"] }
+    { "tag": "v2", "new_sqlite_classes": ["LiveRoom"] },
+    { "tag": "v3", "new_sqlite_classes": ["NotesRoom"] }
   ],
   // Keep the structured board logs (ws, people, media.*) for a few days in
   // Workers Logs, even when the local session recorder is not running.

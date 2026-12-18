@@ -12,10 +12,13 @@ export const NOTES_ACCEPT =
   '.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.txt,.md,.markdown,application/pdf,image/png,image/jpeg,image/webp,image/gif,image/bmp,text/plain,text/markdown'
 export const PAPER_ACCEPT = '.pdf,application/pdf'
 
-export const MAX_FILE_BYTES = 60 * 1024 * 1024
+export const MAX_FILE_BYTES = 200 * 1024 * 1024
 export const MAX_PAGES = 800
-const RENDER_PX = 1800 // page width in pixels: crisp at ~2x zoom on a laptop
-const MAX_ASSET = 1_900_000
+// 1500px page width (~170 dpi on A4) stays crisp at normal reading zoom and
+// when exported, while cutting a 249-page, 117 MB PDF note set to about 30 MB
+// (compared with more from the old 1800px / q0.82 setting).
+const RENDER_PX = 1500
+const MAX_ASSET = 1_400_000
 
 export type FileKind = 'pdf' | 'image' | 'text'
 
@@ -47,7 +50,7 @@ async function encode(canvas: HTMLCanvasElement | OffscreenCanvas): Promise<Blob
     canvas instanceof HTMLCanvasElement
       ? new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('encode failed'))), type, q))
       : canvas.convertToBlob({ type, quality: q })
-  for (const q of [0.82, 0.68, 0.5]) {
+  for (const q of [0.75, 0.62, 0.48]) {
     const b = await toBlob('image/webp', q)
     // Safari < 17 silently falls back to PNG for WebP; use JPEG there.
     if (b.type !== 'image/webp') {
@@ -57,7 +60,7 @@ async function encode(canvas: HTMLCanvasElement | OffscreenCanvas): Promise<Blob
     }
     if (b.size <= MAX_ASSET) return b
   }
-  return toBlob('image/jpeg', 0.45)
+  return toBlob('image/jpeg', 0.4)
 }
 
 function makeCanvas(w: number, h: number) {
@@ -253,7 +256,7 @@ export async function planImport(files: File[], mode: 'notes' | 'paper'): Promis
   const plans: ImportPlan[] = []
   const images: File[] = []
   for (const f of files) {
-    if (f.size > MAX_FILE_BYTES) throw new Error(`${f.name} is larger than 60 MB.`)
+    if (f.size > MAX_FILE_BYTES) throw new Error(`${f.name} is larger than 200 MB.`)
     const kind = classify(f)
     if (mode === 'paper' && kind !== 'pdf') throw new Error('Past papers must be PDF files.')
     if (!kind)
