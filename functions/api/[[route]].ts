@@ -1789,6 +1789,7 @@ async function handleSignup(
     firstName?: string
     middleName?: string
     lastName?: string
+    whatsapp?: unknown
     newsletterOptIn?: boolean
     turnstileToken?: string
     verificationToken?: string
@@ -1805,6 +1806,7 @@ async function handleSignup(
   const firstName = firstNameField.value
   const middleName = middleNameField.value
   const lastName = lastNameField.value
+  const whatsappResult = normalizeWhatsapp(body.whatsapp)
   // Marketing consent must be explicit; do not opt anyone in by default.
   const newsletterOptIn = body.newsletterOptIn === true ? 1 : 0
   const turnstileToken =
@@ -1817,6 +1819,7 @@ async function handleSignup(
   if (firstNameField.error) return json({ error: firstNameField.error }, 400)
   if (middleNameField.error) return json({ error: middleNameField.error }, 400)
   if (lastNameField.error) return json({ error: lastNameField.error }, 400)
+  if ('error' in whatsappResult) return json({ error: whatsappResult.error }, 400)
   if (rawEmail.length > 254) return json({ error: 'Email address is too long.' }, 400)
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: 'Enter a valid email address.' }, 400)
   if (password.length < 8) return json({ error: 'Password must be at least 8 characters.' }, 400)
@@ -1871,8 +1874,8 @@ async function handleSignup(
   const { stored: passwordHash, salt } = await hashPasswordV2(password, passwordIterations(env))
 
   await env.DB.prepare(
-    `INSERT INTO users (id, email, password_hash, salt, first_name, middle_name, last_name, display_name, student_code, role, is_admin, newsletter_opt_in, email_verified, created_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'student', ?10, ?11, 1, ?12)`,
+    `INSERT INTO users (id, email, password_hash, salt, first_name, middle_name, last_name, display_name, whatsapp, student_code, role, is_admin, newsletter_opt_in, email_verified, created_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'student', ?11, ?12, 1, ?13)`,
   )
     .bind(
       id,
@@ -1883,6 +1886,7 @@ async function handleSignup(
       middleName || null,
       lastName || null,
       firstName ? `${firstName}${middleName ? ' ' + middleName : ''}${lastName ? ' ' + lastName : ''}` : null,
+      whatsappResult.value,
       studentCode,
       isAdmin,
       newsletterOptIn,

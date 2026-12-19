@@ -54,6 +54,7 @@ interface AuthState {
     confirmPassword?: string,
     turnstileToken?: string,
     verificationToken?: string,
+    whatsapp?: string,
   ) => Promise<string>
   login: (email: string, password: string) => Promise<void>
   logout: () => Promise<void>
@@ -79,6 +80,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     confirmPassword,
     turnstileToken,
     verificationToken,
+    whatsapp,
   ) => {
     const data = await api<{ ok: boolean; message?: string }>('/api/auth/signup', {
       method: 'POST',
@@ -88,6 +90,7 @@ export const useAuthStore = create<AuthState>((set) => ({
         firstName,
         middleName,
         lastName,
+        whatsapp,
         newsletterOptIn,
         confirmPassword,
         turnstileToken,

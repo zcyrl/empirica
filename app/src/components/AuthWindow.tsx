@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { X, Eye, EyeOff, Loader2, Mail, Check, ShieldCheck, Send } from 'lucide-react'
+import { ArrowLeft, X, Eye, EyeOff, Loader2, Mail, Check, ShieldCheck, Send } from 'lucide-react'
 import { useAuthStore } from '../store/authStore'
 import { useToastStore } from '../store/toastStore'
 import { cn } from '../lib/cn'
@@ -8,6 +8,7 @@ import { safeRedirectPath } from '../lib/safeRedirect'
 import Turnstile from './Turnstile'
 
 export type AuthMode = 'login' | 'signup' | 'forgot' | 'reset'
+type SignupStep = 1 | 2 | 3 | 4
 
 interface AuthWindowProps {
   initialMode?: AuthMode
@@ -33,6 +34,8 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
   const [firstName, setFirstName] = useState('')
   const [middleName, setMiddleName] = useState('')
   const [lastName, setLastName] = useState('')
+  const [whatsapp, setWhatsapp] = useState('')
+  const [signupStep, setSignupStep] = useState<SignupStep>(1)
   const [showPassword, setShowPassword] = useState(false)
   const [emailFeatures, setEmailFeatures] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -165,8 +168,17 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
     setMagicLinkSent(false)
     setTurnstileToken('')
     setTurnstileKey((key) => key + 1)
+    setSignupStep(1)
     setMode(newMode)
   }
+
+  const moveSignupStep = (step: SignupStep) => {
+    setError('')
+    setSignupStep(step)
+  }
+
+  const signupTotalSteps = verifyRequired ? 4 : 3
+  const signupStepLabels = verifyRequired ? ['Name', 'Contact', 'Password', 'Verify'] : ['Name', 'Contact', 'Password']
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -240,30 +252,59 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
       return
     }
 
-    // ── Login / Signup Flow ──
-    if (!email.trim()) {
-      setError('Please enter your email.')
-      return
-    }
-
-    if (password.length < 8) {
-      setError('Password must be at least 8 characters long.')
-      return
-    }
-
-    if (mode === 'signup' && password !== confirmPassword) {
-      setError('Passwords do not match.')
-      return
-    }
-
-    if (mode === 'signup' && !turnstileToken) {
-      setError('Please complete the CAPTCHA challenge.')
-      return
-    }
-
-    if (mode === 'signup' && verifyRequired && (!emailVerified || !verificationToken)) {
-      setError('Please verify your email with the 6-digit code first.')
-      return
+    // ── Signup wizard steps 1–3 ──
+    if (mode === 'signup') {
+      if (signupStep === 1) {
+        if (!firstName.trim()) {
+          setError('Please enter your first name.')
+          return
+        }
+        moveSignupStep(2)
+        return
+      }
+      if (signupStep === 2) {
+        const trimmedEmail = email.trim()
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+          setError('Enter a valid email address.')
+          return
+        }
+        moveSignupStep(3)
+        return
+      }
+      if (signupStep === 4 && !emailVerified) {
+        await handleVerifyCode()
+        return
+      }
+      if (password.length < 8) {
+        setError('Password must be at least 8 characters long.')
+        return
+      }
+      if (password !== confirmPassword) {
+        setError('Passwords do not match.')
+        return
+      }
+      if (signupStep === 3 && verifyRequired) {
+        moveSignupStep(4)
+        return
+      }
+      if (verifyRequired && (!emailVerified || !verificationToken)) {
+        setError('Please verify your email with the 6-digit code first.')
+        return
+      }
+      if (!turnstileToken) {
+        setError('Please complete the CAPTCHA challenge.')
+        return
+      }
+    } else {
+      // ── Login Flow ──
+      if (!email.trim()) {
+        setError('Please enter your email.')
+        return
+      }
+      if (password.length < 8) {
+        setError('Password must be at least 8 characters long.')
+        return
+      }
     }
 
     setBusy(true)
@@ -279,6 +320,7 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
           confirmPassword,
           turnstileToken,
           verifyRequired ? verificationToken : undefined,
+          whatsapp.trim() || undefined,
         )
         push(msg || 'If this email is new, your account has been created. Please log in.')
         // Anti-enumeration: signup no longer auto-logs in. Go to login.
@@ -300,7 +342,10 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
       push(msg, 'err')
       // The server now wants the email code (e.g. a domain was just set up):
       // show the code step instead of leaving the person stuck.
-      if (mode === 'signup' && /6-digit code|verify your email|email verification/i.test(msg)) setVerifyRequired(true)
+      if (mode === 'signup' && /6-digit code|verify your email|email verification/i.test(msg)) {
+        setVerifyRequired(true)
+        setSignupStep(4)
+      }
       if (mode === 'signup') {
         setTurnstileToken('')
         setTurnstileKey((key) => key + 1)
@@ -336,10 +381,26 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
     }
   }
 
+  const signupVerifyStep = mode === 'signup' && signupStep === 4 && !emailVerified
+  const primaryBusy = busy || (signupVerifyStep && verifyBusy)
+  const primaryDisabled = primaryBusy || (signupVerifyStep && code.replace(/\D/g, '').length !== 6)
+
   return (
     <div className="relative w-full max-w-[460px] max-h-[92vh] overflow-y-auto rounded-3xl border border-border bg-surface p-6 sm:p-8 text-text shadow-2xl backdrop-blur-2xl transition-all duration-300">
-      {/* Top Header Row with Only Close Button (No redundant Back button) */}
-      <div className="flex items-center justify-end pb-3">
+      {/* Top Header Row: back inside the signup steps, close at the right */}
+      <div className="flex items-center justify-between pb-3">
+        {mode === 'signup' && signupStep > 1 ? (
+          <button
+            type="button"
+            onClick={() => moveSignupStep((signupStep - 1) as SignupStep)}
+            className="flex h-8 w-8 items-center justify-center rounded-full text-muted hover:bg-surface-2 hover:text-text transition-colors cursor-pointer"
+            aria-label="Back"
+          >
+            <ArrowLeft size={18} />
+          </button>
+        ) : (
+          <span className="h-8 w-8" aria-hidden="true" />
+        )}
         <button
           type="button"
           onClick={handleClose}
@@ -349,6 +410,29 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
           <X size={18} />
         </button>
       </div>
+
+      {/* Signup progress indicator */}
+      {mode === 'signup' && (
+        <div className="mb-4">
+          <div className="mb-2 flex items-center justify-between text-[11px] font-semibold">
+            <span className="text-muted">
+              Step {signupStep} of {signupTotalSteps}
+            </span>
+            <span className="text-accent">{signupStepLabels[signupStep - 1] ?? 'Verify'}</span>
+          </div>
+          <div className="flex gap-1.5" role="progressbar" aria-valuemin={1} aria-valuemax={signupTotalSteps} aria-valuenow={signupStep}>
+            {signupStepLabels.map((label, index) => (
+              <span
+                key={label}
+                className={cn(
+                  'h-1.5 flex-1 rounded-full transition-colors duration-300',
+                  index < signupStep ? 'bg-accent' : 'bg-border',
+                )}
+              />
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Main Title & Subtitle */}
       <div className="pt-1 pb-5">
@@ -360,7 +444,14 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
         </h2>
         <p className="mt-1 text-[13px] leading-relaxed text-muted transition-all duration-300">
           {mode === 'login' && 'Sign in to access your courses and save progress.'}
-          {mode === 'signup' && 'Join Empirica to learn with the best and track your IGCSE journey.'}
+          {mode === 'signup' &&
+            (signupStep === 1
+              ? 'Tell us your name so we know what to call you.'
+              : signupStep === 2
+                ? 'Add your email and, optionally, a phone number.'
+                : signupStep === 3
+                  ? 'Choose a password with at least 8 characters.'
+                  : 'Enter the 6-digit code to confirm your email.')}
           {mode === 'forgot' && "Enter your account email and we'll send you a password reset link."}
           {mode === 'reset' && 'Choose a strong new password with at least 8 characters.'}
         </p>
@@ -402,168 +493,191 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
 
       {/* Auth Form with smooth element transitions */}
       <form onSubmit={handleSubmit} className="space-y-3">
-        {/* Name fields — stacked vertically to fit inside the sign-in card */}
-        <div
-          className={cn(
-            'overflow-hidden transition-all duration-300 ease-in-out',
-            mode === 'signup' ? 'max-h-64 opacity-100 mb-1' : 'max-h-0 opacity-0 mb-0 pointer-events-none',
+        <div key={mode === 'signup' ? `signup-${signupStep}` : mode} className="space-y-3 animate-fade-in">
+          {/* Signup step 1: name */}
+          {mode === 'signup' && signupStep === 1 && (
+            <div className="space-y-2.5">
+              <input
+                type="text"
+                required
+                autoComplete="given-name"
+                enterKeyHint="next"
+                value={firstName}
+                onChange={(e) => setFirstName(e.target.value)}
+                placeholder="First name"
+                className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
+              />
+              <input
+                type="text"
+                autoComplete="additional-name"
+                enterKeyHint="next"
+                value={middleName}
+                onChange={(e) => setMiddleName(e.target.value)}
+                placeholder="Middle name (optional)"
+                className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
+              />
+              <input
+                type="text"
+                autoComplete="family-name"
+                enterKeyHint="next"
+                value={lastName}
+                onChange={(e) => setLastName(e.target.value)}
+                placeholder="Last name"
+                className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
+              />
+            </div>
           )}
-        >
-          <div className="space-y-2">
-            <input
-              type="text"
-              value={firstName}
-              onChange={(e) => setFirstName(e.target.value)}
-              placeholder="First name"
-              tabIndex={mode === 'signup' ? 0 : -1}
-              className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
-            />
-            <input
-              type="text"
-              value={middleName}
-              onChange={(e) => setMiddleName(e.target.value)}
-              placeholder="Middle name (optional)"
-              tabIndex={mode === 'signup' ? 0 : -1}
-              className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
-            />
-            <input
-              type="text"
-              value={lastName}
-              onChange={(e) => setLastName(e.target.value)}
-              placeholder="Last name"
-              tabIndex={mode === 'signup' ? 0 : -1}
-              className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-2.5 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
-            />
-          </div>
-        </div>
 
-        {/* Email Input (hidden in reset mode) */}
-        {mode !== 'reset' && (
-          <div>
-            <div className={cn(mode === 'signup' && verifyRequired && 'flex gap-2')}>
+          {/* Signup step 2: contact info */}
+          {mode === 'signup' && signupStep === 2 && (
+            <div className="space-y-2.5">
+              <input
+                type="email"
+                required
+                autoComplete="email"
+                enterKeyHint="next"
+                value={email}
+                onChange={(e) => handleEmailChange(e.target.value)}
+                placeholder="you@example.com"
+                className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
+              />
+              <div>
+                <input
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
+                  enterKeyHint="next"
+                  value={whatsapp}
+                  onChange={(e) => setWhatsapp(e.target.value)}
+                  placeholder="Phone number (optional)"
+                  className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
+                />
+                <p className="mt-1.5 px-1 text-[11px] text-muted/70">
+                  Include your country code. Used for WhatsApp contact.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Email Input for login and forgot password */}
+          {(mode === 'login' || mode === 'forgot') && (
+            <div>
               <input
                 type="email"
                 required
                 autoComplete="email"
                 value={email}
-                onChange={(e) => (mode === 'signup' ? handleEmailChange(e.target.value) : setEmail(e.target.value))}
+                onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
                 className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
               />
-              {mode === 'signup' && verifyRequired && (
-                <button
-                  type="button"
-                  onClick={handleSendCode}
-                  disabled={codeBusy || emailVerified || resendCooldown > 0}
-                  className="shrink-0 inline-flex items-center gap-1.5 rounded-2xl border border-accent/40 bg-accent/10 px-3.5 text-[12.5px] font-semibold text-accent hover:bg-accent/20 transition-colors disabled:opacity-50 cursor-pointer"
-                  title="Send 6-digit verification code to this email"
-                >
-                  {codeBusy ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-                  <span>{emailVerified ? 'Sent' : codeSent && resendCooldown > 0 ? `${resendCooldown}s` : codeSent ? 'Resend' : 'Send code'}</span>
-                </button>
+            </div>
+          )}
+
+          {/* Signup step 4: email verification */}
+          {mode === 'signup' && signupStep === 4 && (
+            <div className="rounded-2xl border border-accent/30 bg-accent/5 p-3.5">
+              {emailVerified ? (
+                <div className="flex items-center gap-2 text-[12.5px] text-emerald-400">
+                  <ShieldCheck size={15} />
+                  <span className="font-medium">Email verified — this address belongs to you.</span>
+                </div>
+              ) : (
+                <>
+                  <p className="text-[12px] leading-snug text-muted">
+                    {codeSent ? (
+                      <>
+                        Enter the 6-digit code sent to <strong className="text-text">{email}</strong>. Check spam/junk too.
+                      </>
+                    ) : (
+                      <>
+                        We&apos;ll send a 6-digit code to <strong className="text-text">{email}</strong> to confirm it&apos;s yours.
+                      </>
+                    )}
+                  </p>
+                  <div className="mt-3 flex gap-2">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      value={code}
+                      onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="123456"
+                      maxLength={6}
+                      className="w-full min-w-0 flex-1 rounded-xl border border-border bg-surface-2 px-4 py-2.5 text-center text-[16px] font-bold tracking-[0.4em] text-text placeholder:text-muted/40 placeholder:tracking-normal placeholder:font-normal outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSendCode}
+                      disabled={codeBusy || resendCooldown > 0}
+                      className="shrink-0 inline-flex items-center gap-1.5 rounded-xl border border-accent/40 bg-accent/10 px-3.5 text-[12.5px] font-semibold text-accent hover:bg-accent/20 transition-colors disabled:opacity-50 cursor-pointer"
+                      title="Send 6-digit verification code to this email"
+                    >
+                      {codeBusy ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
+                      <span>
+                        {codeSent && resendCooldown > 0 ? `${resendCooldown}s` : codeSent ? 'Resend' : 'Send code'}
+                      </span>
+                    </button>
+                  </div>
+                </>
               )}
             </div>
+          )}
 
-            {/* 6-digit verification step (signup only) — always visible so
-                there is a place to enter the code, even before first send */}
-            {mode === 'signup' && verifyRequired && !emailVerified && (
-              <div className="mt-2 rounded-2xl border border-accent/30 bg-accent/5 p-3">
-                <p className="text-[12px] text-muted leading-snug">
-                  {codeSent ? (
-                    <>
-                      Enter the 6-digit code sent to <strong className="text-text">{email}</strong>. Check spam/junk too.
-                    </>
-                  ) : (
-                    <>
-                      Press <strong className="text-text">Send code</strong> to get a 6-digit code at your email, then enter it here.
-                    </>
-                  )}
-                </p>
-                <div className="mt-2 flex gap-2">
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    value={code}
-                    onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    placeholder="123456"
-                    maxLength={6}
-                    className="w-full rounded-xl border border-border bg-surface-2 px-4 py-2.5 text-center text-[16px] font-bold tracking-[0.4em] text-text placeholder:text-muted/40 placeholder:tracking-normal placeholder:font-normal outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleVerifyCode}
-                    disabled={verifyBusy || code.replace(/\D/g, '').length !== 6}
-                    className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-bold text-white hover:opacity-90 transition-opacity disabled:opacity-50 cursor-pointer"
-                  >
-                    {verifyBusy ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}
-                    <span>Verify</span>
-                  </button>
-                </div>
-              </div>
-            )}
-            {mode === 'signup' && verifyRequired && emailVerified && (
-              <div className="mt-2 flex items-center gap-2 rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-[12.5px] text-emerald-400">
-                <ShieldCheck size={15} />
-                <span className="font-medium">Email verified — this address belongs to you.</span>
-              </div>
-            )}
-          </div>
-        )}
+          {/* Password Input (hidden in forgot mode and before signup step 3) */}
+          {mode !== 'forgot' && (mode !== 'signup' || signupStep === 3) && (
+            <div className="relative">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                required
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={mode === 'reset' ? 'New password (min. 8 chars)' : '••••••••••••'}
+                className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 pr-11 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40 tracking-wider"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                tabIndex={-1}
+                className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted hover:text-text transition-colors cursor-pointer"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+              >
+                {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+              </button>
+            </div>
+          )}
 
-        {/* Password Input (hidden in forgot mode) */}
-        {mode !== 'forgot' && (
-          <div className="relative">
-            <input
-              type={showPassword ? 'text' : 'password'}
-              required
-              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder={mode === 'reset' ? 'New password (min. 8 chars)' : '••••••••••••'}
-              className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 pr-11 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40 tracking-wider"
-            />
-            <button
-              type="button"
-              onClick={() => setShowPassword(!showPassword)}
-              tabIndex={-1}
-              className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted hover:text-text transition-colors cursor-pointer"
-              aria-label={showPassword ? 'Hide password' : 'Show password'}
-            >
-              {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
-            </button>
-          </div>
-        )}
+          {/* Confirm Password Input (signup step 3 or reset) */}
+          {(mode === 'reset' || (mode === 'signup' && signupStep === 3)) && (
+            <div>
+              <input
+                type={showPassword ? 'text' : 'password'}
+                required
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Confirm new password"
+                className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40 tracking-wider"
+              />
+            </div>
+          )}
 
-        {/* Confirm Password Input (in signup or reset mode) */}
-        {(mode === 'signup' || mode === 'reset') && (
-          <div>
-            <input
-              type={showPassword ? 'text' : 'password'}
-              required
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Confirm new password"
-              className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40 tracking-wider"
-            />
-          </div>
-        )}
-
-        {/* Cloudflare Turnstile — account creation only */}
-        {mode === 'signup' && (
-          <div className="rounded-2xl border border-border bg-surface-2/60 px-3 py-3">
-            <Turnstile
-              action="signup"
-              resetKey={turnstileKey}
-              onToken={setTurnstileToken}
-              className="flex justify-center"
-            />
-            <p className="mt-1.5 text-center text-[10.5px] text-muted/70">
-              Protected by Cloudflare Turnstile
-            </p>
-          </div>
-        )}
+          {/* Cloudflare Turnstile — captcha on account creation / verification */}
+          {mode === 'signup' && ((signupStep === 3 && !verifyRequired) || signupStep === 4) && (
+            <div className="rounded-2xl border border-border bg-surface-2/60 px-3 py-3">
+              <Turnstile
+                action="signup"
+                resetKey={turnstileKey}
+                onToken={setTurnstileToken}
+                className="flex justify-center"
+              />
+              <p className="mt-1.5 text-center text-[10.5px] text-muted/70">
+                Protected by Cloudflare Turnstile
+              </p>
+            </div>
+          )}
+        </div>
 
         {/* Forgot password link in login mode (needs email delivery) */}
         {mode === 'login' && emailDelivery && (
@@ -602,10 +716,22 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
         <div className="pt-2">
           <button
             type="submit"
-            disabled={busy}
+            disabled={primaryDisabled}
             className="w-full rounded-2xl bg-text hover:opacity-90 text-bg py-3.5 px-4 text-[14.5px] font-bold tracking-tight transition-all duration-200 cursor-pointer hover:shadow-lg disabled:opacity-60 flex items-center justify-center gap-2"
           >
-            {busy ? (
+            {signupVerifyStep ? (
+              verifyBusy ? (
+                <>
+                  <Loader2 size={16} className="animate-spin" />
+                  <span>Verifying…</span>
+                </>
+              ) : (
+                <>
+                  <ShieldCheck size={16} />
+                  <span>Verify email</span>
+                </>
+              )
+            ) : primaryBusy ? (
               <>
                 <Loader2 size={16} className="animate-spin" />
                 <span>
@@ -618,7 +744,7 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
             ) : (
               <>
                 {mode === 'login' && 'Sign in'}
-                {mode === 'signup' && 'Create account'}
+                {mode === 'signup' && (signupStep === 3 ? 'Continue' : signupStep === 4 ? 'Create account' : 'Continue')}
                 {mode === 'forgot' && 'Send reset link'}
                 {mode === 'reset' && 'Update password'}
               </>
@@ -660,7 +786,7 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
         {(mode === 'login' || mode === 'signup') && (
           <>
             <div className="space-y-1.5 pt-2 text-center text-[13px]">
-              {emailDelivery && (
+              {mode === 'login' && emailDelivery && (
                 <>
                   <div>
                     <button
@@ -705,28 +831,30 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
               </div>
             </div>
 
-            {/* Checkbox: Email me new features and tips */}
-            <div className="pt-2 pb-1">
-              <label className="flex items-center justify-center gap-2.5 cursor-pointer text-muted hover:text-text transition-colors select-none">
-                <input
-                  type="checkbox"
-                  checked={emailFeatures}
-                  onChange={(e) => setEmailFeatures(e.target.checked)}
-                  className="sr-only"
-                />
-                <div
-                  className={cn(
-                    'flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors',
-                    emailFeatures
-                      ? 'border-accent bg-accent text-on'
-                      : 'border-border bg-surface-2 hover:border-muted',
-                  )}
-                >
-                  {emailFeatures && <Check size={12} strokeWidth={3} />}
-                </div>
-                <span className="text-[12px] leading-tight">Email me new features and tips</span>
-              </label>
-            </div>
+            {/* Checkbox: Email me new features and tips (signup step 3) */}
+            {mode === 'signup' && signupStep === 3 && (
+              <div className="pt-2 pb-1">
+                <label className="flex items-center justify-center gap-2.5 cursor-pointer text-muted hover:text-text transition-colors select-none">
+                  <input
+                    type="checkbox"
+                    checked={emailFeatures}
+                    onChange={(e) => setEmailFeatures(e.target.checked)}
+                    className="sr-only"
+                  />
+                  <div
+                    className={cn(
+                      'flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors',
+                      emailFeatures
+                        ? 'border-accent bg-accent text-on'
+                        : 'border-border bg-surface-2 hover:border-muted',
+                    )}
+                  >
+                    {emailFeatures && <Check size={12} strokeWidth={3} />}
+                  </div>
+                  <span className="text-[12px] leading-tight">Email me new features and tips</span>
+                </label>
+              </div>
+            )}
           </>
         )}
 
