@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Check, ChevronDown, Globe2, Search } from 'lucide-react'
 import { cn } from '../lib/cn'
 import {
@@ -18,6 +19,20 @@ interface PhoneFieldProps {
   initialCountry?: string
   onChange: (result: PhoneValidation) => void
   className?: string
+}
+
+const PANEL_WIDTH = 320
+const PANEL_GAP = 12
+const VIEWPORT_MARGIN = 12
+const PANEL_MAX_HEIGHT = 320
+const PANEL_ESTIMATED_HEIGHT = 300
+const MIN_LEFT_WIDTH = 220
+
+interface PanelPosition {
+  left: number
+  top: number
+  width: number
+  maxHeight: number
 }
 
 function flagEmoji(iso2: string): string {
@@ -76,7 +91,9 @@ export default function PhoneField({
   const [query, setQuery] = useState('')
   const [touched, setTouched] = useState(false)
 
+  const [panelPosition, setPanelPosition] = useState<PanelPosition | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
@@ -96,7 +113,10 @@ export default function PhoneField({
   useEffect(() => {
     if (!open) return
     const handlePointerDown = (event: PointerEvent) => {
-      if (!containerRef.current?.contains(event.target as Node)) setOpen(false)
+      const target = event.target as Node
+      if (!containerRef.current?.contains(target) && !panelRef.current?.contains(target)) {
+        setOpen(false)
+      }
     }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setOpen(false)
@@ -106,6 +126,77 @@ export default function PhoneField({
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown)
       document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [open])
+
+  // The menu is portalled to <body> and floats to the left of the field so the
+  // auth card's scroll container can never clip or overlap it.
+  useLayoutEffect(() => {
+    if (!open) {
+      setPanelPosition(null)
+      return
+    }
+    const updatePosition = () => {
+      const anchor = containerRef.current
+      if (!anchor) return
+      const rect = anchor.getBoundingClientRect()
+      const viewportWidth = window.innerWidth
+      const viewportHeight = window.innerHeight
+      const maxHeight = Math.min(PANEL_MAX_HEIGHT, viewportHeight - VIEWPORT_MARGIN * 2)
+      const panelHeight = Math.min(maxHeight, PANEL_ESTIMATED_HEIGHT)
+      const leftSpace = rect.left - PANEL_GAP - VIEWPORT_MARGIN
+
+      let left: number
+      let width: number
+      let top: number
+      if (leftSpace >= MIN_LEFT_WIDTH) {
+        width = Math.min(PANEL_WIDTH, leftSpace)
+        left = rect.left - PANEL_GAP - width
+        top = Math.max(
+          VIEWPORT_MARGIN,
+          Math.min(rect.top, viewportHeight - VIEWPORT_MARGIN - panelHeight),
+        )
+      } else {
+        width = Math.min(PANEL_WIDTH, viewportWidth - VIEWPORT_MARGIN * 2)
+        left = Math.max(
+          VIEWPORT_MARGIN,
+          Math.min(rect.left, viewportWidth - VIEWPORT_MARGIN - width),
+        )
+        const spaceBelow = viewportHeight - rect.bottom - PANEL_GAP - VIEWPORT_MARGIN
+        const spaceAbove = rect.top - PANEL_GAP - VIEWPORT_MARGIN
+        top =
+          spaceBelow >= panelHeight || spaceBelow >= spaceAbove
+            ? Math.min(
+                rect.bottom + PANEL_GAP,
+                Math.max(VIEWPORT_MARGIN, viewportHeight - VIEWPORT_MARGIN - panelHeight),
+              )
+            : Math.max(VIEWPORT_MARGIN, rect.top - PANEL_GAP - panelHeight)
+      }
+
+      setPanelPosition((previous) => {
+        if (
+          previous &&
+          previous.left === left &&
+          previous.top === top &&
+          previous.width === width &&
+          previous.maxHeight === maxHeight
+        ) {
+          return previous
+        }
+        return { left, top, width, maxHeight }
+      })
+    }
+
+    updatePosition()
+    const handleScroll = (event: Event) => {
+      if (panelRef.current?.contains(event.target as Node)) return
+      updatePosition()
+    }
+    window.addEventListener('resize', updatePosition)
+    window.addEventListener('scroll', handleScroll, true)
+    return () => {
+      window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('scroll', handleScroll, true)
     }
   }, [open])
 
@@ -227,58 +318,70 @@ export default function PhoneField({
         </p>
       )}
 
-      {open && (
-        <div className="absolute left-0 right-0 z-40 mt-2 overflow-hidden rounded-2xl border border-border bg-surface shadow-2xl animate-popover-in">
-          <div className="border-b border-border p-2">
-            <div className="flex items-center gap-2 rounded-xl border border-border bg-surface-2 px-3">
-              <Search size={14} className="shrink-0 text-muted" />
-              <input
-                ref={searchRef}
-                type="text"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault()
-                    if (filteredCountries[0]) selectCountry(filteredCountries[0])
-                  }
-                }}
-                placeholder="Search country or code"
-                aria-label="Search countries"
-                className="w-full bg-transparent py-2 text-[12.5px] text-text placeholder:text-muted/60 outline-none"
-              />
+      {open &&
+        panelPosition &&
+        createPortal(
+          <div
+            ref={panelRef}
+            style={{
+              left: panelPosition.left,
+              top: panelPosition.top,
+              width: panelPosition.width,
+              maxHeight: panelPosition.maxHeight,
+            }}
+            className="fixed z-[100] flex flex-col overflow-hidden rounded-2xl border border-border bg-surface shadow-2xl animate-popover-in"
+          >
+            <div className="shrink-0 border-b border-border p-2">
+              <div className="flex items-center gap-2 rounded-xl border border-border bg-surface-2 px-3">
+                <Search size={14} className="shrink-0 text-muted" />
+                <input
+                  ref={searchRef}
+                  type="text"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      if (filteredCountries[0]) selectCountry(filteredCountries[0])
+                    }
+                  }}
+                  placeholder="Search country or code"
+                  aria-label="Search countries"
+                  className="w-full bg-transparent py-2 text-[12.5px] text-text placeholder:text-muted/60 outline-none"
+                />
+              </div>
             </div>
-          </div>
-          <div role="listbox" className="max-h-56 overflow-y-auto p-1">
-            {filteredCountries.map((country) => {
-              const selected = country.iso2 === selectedIso
-              return (
-                <button
-                  key={country.iso2}
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  onClick={() => selectCountry(country)}
-                  className={cn(
-                    'flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[12.5px] transition-colors cursor-pointer',
-                    selected
-                      ? 'bg-accent/10 text-text'
-                      : 'text-muted hover:bg-surface-2 hover:text-text',
-                  )}
-                >
-                  <Flag iso2={country.iso2} />
-                  <span className="min-w-0 flex-1 truncate">{country.name}</span>
-                  <span className="font-mono text-[11.5px] text-muted">+{country.dial}</span>
-                  {selected && <Check size={13} className="shrink-0 text-accent" />}
-                </button>
-              )
-            })}
-            {filteredCountries.length === 0 && (
-              <p className="px-3 py-5 text-center text-[12px] text-muted">No countries found.</p>
-            )}
-          </div>
-        </div>
-      )}
+            <div role="listbox" className="min-h-0 max-h-56 flex-1 overflow-y-auto p-1">
+              {filteredCountries.map((country) => {
+                const selected = country.iso2 === selectedIso
+                return (
+                  <button
+                    key={country.iso2}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    onClick={() => selectCountry(country)}
+                    className={cn(
+                      'flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[12.5px] transition-colors cursor-pointer',
+                      selected
+                        ? 'bg-accent/10 text-text'
+                        : 'text-muted hover:bg-surface-2 hover:text-text',
+                    )}
+                  >
+                    <Flag iso2={country.iso2} />
+                    <span className="min-w-0 flex-1 truncate">{country.name}</span>
+                    <span className="font-mono text-[11.5px] text-muted">+{country.dial}</span>
+                    {selected && <Check size={13} className="shrink-0 text-accent" />}
+                  </button>
+                )
+              })}
+              {filteredCountries.length === 0 && (
+                <p className="px-3 py-5 text-center text-[12px] text-muted">No countries found.</p>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }
