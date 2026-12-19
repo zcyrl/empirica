@@ -5,6 +5,8 @@ import { useAuthStore } from '../store/authStore'
 import { useToastStore } from '../store/toastStore'
 import { cn } from '../lib/cn'
 import { safeRedirectPath } from '../lib/safeRedirect'
+import type { PhoneValidation } from '../lib/phone'
+import PhoneField from './PhoneField'
 import Turnstile from './Turnstile'
 
 export type AuthMode = 'login' | 'signup' | 'forgot' | 'reset'
@@ -35,6 +37,8 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
   const [middleName, setMiddleName] = useState('')
   const [lastName, setLastName] = useState('')
   const [whatsapp, setWhatsapp] = useState('')
+  const [phoneComplete, setPhoneComplete] = useState(true)
+  const [phoneError, setPhoneError] = useState<string | null>(null)
   const [signupStep, setSignupStep] = useState<SignupStep>(1)
   const [showPassword, setShowPassword] = useState(false)
   const [emailFeatures, setEmailFeatures] = useState(false)
@@ -177,6 +181,12 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
     setSignupStep(step)
   }
 
+  const handlePhoneChange = (result: PhoneValidation) => {
+    setWhatsapp(result.value)
+    setPhoneComplete(result.complete)
+    setPhoneError(result.error)
+  }
+
   const signupTotalSteps = verifyRequired ? 4 : 3
   const signupStepLabels = verifyRequired ? ['Name', 'Contact', 'Password', 'Verify'] : ['Name', 'Contact', 'Password']
 
@@ -266,6 +276,10 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
         const trimmedEmail = email.trim()
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
           setError('Enter a valid email address.')
+          return
+        }
+        if (!phoneComplete) {
+          setError(phoneError || 'Enter a complete phone number before continuing.')
           return
         }
         moveSignupStep(3)
@@ -541,21 +555,7 @@ export default function AuthWindow({ initialMode = 'login', resetToken, onClose 
                 placeholder="you@example.com"
                 className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
               />
-              <div>
-                <input
-                  type="tel"
-                  inputMode="tel"
-                  autoComplete="tel"
-                  enterKeyHint="next"
-                  value={whatsapp}
-                  onChange={(e) => setWhatsapp(e.target.value)}
-                  placeholder="Phone number (optional)"
-                  className="w-full rounded-2xl border border-border bg-surface-2 px-4 py-3 text-[14px] text-text placeholder:text-muted/60 outline-none transition-colors focus:border-accent focus:ring-1 focus:ring-accent/40"
-                />
-                <p className="mt-1.5 px-1 text-[11px] text-muted/70">
-                  Include your country code. Used for WhatsApp contact.
-                </p>
-              </div>
+              <PhoneField onChange={handlePhoneChange} />
             </div>
           )}
 
