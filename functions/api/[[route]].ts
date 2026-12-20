@@ -35,10 +35,18 @@ import { handleAdminMoney, ledgerPlanPayment, ledgerTherapyPayment } from './_mo
 import { recordLedger, setLedgerStatus, type LedgerStatus } from './_ledger'
 import { accessibleCourseIds, accessToTeacher, courseAccess } from './_access'
 import {
+  CONFIRM_PAYMENT_SQL,
+  PROOF_REPLACE_WINDOW_MS,
+  SUBMIT_PROOF_IMAGE_SQL,
+  SUBMIT_PROOF_STATUS_SQL,
   computeCourseAccess,
   formatEgpMinor,
   generatePaymentCode,
   maskInstapayLink,
+  parseSeenProofAt,
+  proofMatchesSeen,
+  proofReplaceUntil,
+  proofUploadState,
   splitInstallments,
   validateInstallmentAmounts,
   validateInstapayLink,
@@ -288,6 +296,23 @@ async function verifyPassword(password: string, stored: string, saltCol: string)
   const parsed = parsePasswordHash(stored, saltCol)
   const hash = await pbkdf2(password, parsed.salt, parsed.iterations)
   return { ok: digestEquals(hash, parsed.hash), parsed }
+}
+
+/** A throwaway hash at the configured cost, made once per isolate. Login runs
+ *  the same PBKDF2 work against it when the email is unknown, so the response
+ *  time does not reveal whether an account exists. */
+let dummyCredential: { iterations: number; value: Promise<{ stored: string; salt: string }> } | null = null
+function dummyPasswordHash(env: Env): Promise<{ stored: string; salt: string }> {
+  const iterations = passwordIterations(env)
+  if (!dummyCredential || dummyCredential.iterations !== iterations) {
+    const value = hashPasswordV2(randomToken(), iterations)
+    dummyCredential = { iterations, value }
+    // A failed hash must not be cached forever.
+    value.catch(() => {
+      if (dummyCredential?.value === value) dummyCredential = null
+    })
+  }
+  return dummyCredential.value
 }
 
 async function sha256Hex(input: string): Promise<string> {
@@ -1929,7 +1954,16 @@ async function handleLogin(
     return json({ error: 'Too many login attempts. Try again later.' }, 429)
 
   const row = await env.DB.prepare('SELECT * FROM users WHERE email = ?1').bind(email).first<UserRow>()
-  if (!row) return json({ error: 'Wrong email or password.' }, 401)
+  if (!row) {
+    // Same PBKDF2 cost as a real check, so timing is no account-existence oracle.
+    try {
+      const dummy = await dummyPasswordHash(env)
+      await verifyPassword(password, dummy.stored, dummy.salt)
+    } catch {
+      /* the answer is the same either way */
+    }
+    return json({ error: 'Wrong email or password.' }, 401)
+  }
 
   const { ok, parsed } = await verifyPassword(password, row.password_hash, row.salt)
   if (!ok) return json({ error: 'Wrong email or password.' }, 401)
@@ -1983,7 +2017,13 @@ async function handleLogout(request: Request, env: Env): Promise<Response> {
   ])
 }
 
-async function handleForgotPassword(request: Request, env: Env): Promise<Response> {
+async function handleForgotPassword(
+  request: Request,
+  env: Env,
+  background: (promise: Promise<unknown>) => void = (promise) => {
+    void promise
+  },
+): Promise<Response> {
   const ip = clientIp(request)
   const allowed = await checkRate(env, `forgot:${ip}`, 5, 15 * 60 * 1000)
   if (!allowed) return json({ error: 'Too many reset requests. Please wait a few minutes.' }, 429)
@@ -2004,26 +2044,36 @@ async function handleForgotPassword(request: Request, env: Env): Promise<Respons
     .first<{ id: string; email: string; first_name: string | null; display_name: string | null }>()
 
   if (user) {
-    const token = randomToken()
-    const id = await sha256Hex(token)
-    const expiresAt = Date.now() + 60 * 60 * 1000 // 1 hour
-    const now = Date.now()
+    // Everything that only happens for a real account runs after the response,
+    // so the reply takes the same time whether or not the email is registered.
+    background(
+      (async () => {
+        const token = randomToken()
+        const id = await sha256Hex(token)
+        const expiresAt = Date.now() + 60 * 60 * 1000 // 1 hour
+        const now = Date.now()
 
-    await env.DB.prepare('DELETE FROM password_resets WHERE user_id = ?1').bind(user.id).run()
-    await env.DB.prepare(
-      'INSERT INTO password_resets (id, user_id, token, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5)',
+        // One statement batch: the old link is never removed without the new one.
+        await env.DB.batch([
+          env.DB.prepare('DELETE FROM password_resets WHERE user_id = ?1').bind(user.id),
+          env.DB.prepare(
+            'INSERT INTO password_resets (id, user_id, token, expires_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5)',
+          )
+            // Never store the raw reset secret: id is already SHA-256(token) and is
+            // all the lookup needs. The token column is kept for schema compat but
+            // holds only the hash.
+            .bind(id, user.id, id, expiresAt, now),
+        ])
+
+        const name = user.display_name || user.first_name || 'there'
+        const resendResult = await sendPasswordResetEmail(env, user.email, name, token)
+        if (!resendResult.success) {
+          console.error('Password reset email failed:', resendResult.error)
+        }
+      })().catch((err) => {
+        console.error('Password reset request failed:', err)
+      }),
     )
-      // Never store the raw reset secret: id is already SHA-256(token) and is
-      // all the lookup needs. The token column is kept for schema compat but
-      // holds only the hash.
-      .bind(id, user.id, id, expiresAt, now)
-      .run()
-
-    const name = user.display_name || user.first_name || 'there'
-    const resendResult = await sendPasswordResetEmail(env, user.email, name, token)
-    if (!resendResult.success) {
-      console.error('Password reset email failed:', resendResult.error)
-    }
   }
 
   return json({
@@ -4297,7 +4347,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   if (path === '/api/auth/verify-code' && method === 'POST') return handleVerifyCode(request, env)
   if (path === '/api/auth/login' && method === 'POST') return handleLogin(request, env, background)
   if (path === '/api/auth/logout' && method === 'POST') return handleLogout(request, env)
-  if (path === '/api/auth/forgot-password' && method === 'POST') return handleForgotPassword(request, env)
+  if (path === '/api/auth/forgot-password' && method === 'POST') return handleForgotPassword(request, env, background)
   if (path === '/api/auth/reset-password' && method === 'POST') return handleResetPassword(request, env, background)
   if (path === '/api/auth/magic-link' && method === 'POST') return handleMagicLinkRequest(request, env)
   if (path === '/api/auth/magic-verify' && method === 'GET') return handleMagicVerify(request, env, background)
@@ -8150,18 +8200,24 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     const found = await paymentForViewer(env, user, Number(paymentRoute[1]))
     if (!found) return json({ error: 'Payment not found.' }, 404)
     const proof = await env.DB.prepare(
-      'SELECT sender_number FROM payment_proofs WHERE payment_id = ?1',
+      'SELECT sender_number, created_at FROM payment_proofs WHERE payment_id = ?1',
     )
       .bind(found.row.id)
-      .first<{ sender_number: string | null }>()
+      .first<{ sender_number: string | null; created_at: number }>()
     return json({
       ...paymentJson(found.row, true),
       viewerRole: found.role,
       hasProof: !!proof,
+      proofAt: proof?.created_at ?? null,
       senderNumber: proof?.sender_number ?? null,
       canPay:
         found.role === 'student' &&
         ['awaiting_payment', 'rejected'].includes(found.row.status),
+      canReplaceProof:
+        found.role === 'student' &&
+        found.row.status === 'submitted' &&
+        proofUploadState({ status: found.row.status, submittedAt: found.row.submitted_at }).ok,
+      proofReplaceUntil: proofReplaceUntil({ status: found.row.status, submittedAt: found.row.submitted_at }),
     })
   }
 
@@ -8209,8 +8265,22 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     if (!found || found.role !== 'student')
       return json({ error: 'Payment not found.' }, 404)
     const row = found.row
-    if (!['awaiting_payment', 'rejected', 'submitted'].includes(row.status))
+    // A sent screenshot may only be swapped shortly after sending (wrong file).
+    // Later the teacher may already be reviewing it, so it stays locked until
+    // they reject it.
+    const uploadState = proofUploadState({ status: row.status, submittedAt: row.submitted_at })
+    if (!uploadState.ok && uploadState.reason === 'settled')
       return json({ error: 'This installment is already settled.' }, 409)
+    const replacing = row.status === 'submitted'
+    if (!uploadState.ok)
+      return json(
+        {
+          error:
+            'Your screenshot is already with your teacher. If it is wrong, ask them to reject it so you can upload a new one.',
+          code: 'proof_locked',
+        },
+        409,
+      )
 
     const body = await readJson<{ image?: unknown; senderNumber?: unknown }>(request, 2_500_000)
     const sender = validateSenderNumber(body.senderNumber)
@@ -8259,24 +8329,37 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       }
     }
 
-    await env.DB.prepare(
-      `INSERT INTO payment_proofs (payment_id, image, mime, size, sender_number, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-       ON CONFLICT (payment_id) DO UPDATE SET
-         image = ?2, mime = ?3, size = ?4, sender_number = ?5, created_at = ?6`,
-    )
-      .bind(row.id, proof.dataUrl, proof.mime, proof.size, senderNumber, now)
-      .run()
-
-    const updated = await env.DB.prepare(
-      `UPDATE course_payments
-       SET status = 'submitted', submitted_at = ?1, ledger_ref = ?2, updated_at = ?1
-       WHERE id = ?3 AND status IN ('awaiting_payment', 'rejected', 'submitted')`,
-    )
-      .bind(now, ledgerRef, row.id)
-      .run()
+    // One atomic batch: the status guard runs first and the screenshot is only
+    // written when that guard matched, so a confirmed, waived or locked payment
+    // can never have its screenshot swapped by a racing upload. A replacement
+    // keeps the original submitted_at, so the replace window cannot be renewed.
+    const [updated] = await env.DB.batch([
+      env.DB.prepare(SUBMIT_PROOF_STATUS_SQL).bind(now, ledgerRef, row.id, now - PROOF_REPLACE_WINDOW_MS),
+      env.DB.prepare(SUBMIT_PROOF_IMAGE_SQL).bind(row.id, proof.dataUrl, proof.mime, proof.size, senderNumber, now),
+    ])
     if (!updated.meta.changes)
-      return json({ error: 'The payment changed meanwhile. Reload the page and try again.' }, 409)
+      return json(
+        {
+          error: replacing
+            ? 'Your screenshot is already with your teacher. If it is wrong, ask them to reject it so you can upload a new one.'
+            : 'The payment changed meanwhile. Reload the page and try again.',
+          code: replacing ? 'proof_locked' : undefined,
+        },
+        409,
+      )
+
+    if (replacing && row.teacher_user_id) {
+      // The teacher may already have the old screenshot open: tell them it changed.
+      await createNotification(
+        env,
+        row.teacher_user_id,
+        'payment_proof_replaced',
+        `Screenshot replaced · ${studentNameOf(row)} · ${row.course_name}`,
+        `Installment ${row.installment_no}/${row.installments} · code ${row.code} · from ${senderNumber}. Review the new screenshot before confirming.`,
+        '/teacher/payments',
+        now,
+      )
+    }
 
     if (row.status !== 'submitted' && row.teacher_user_id) {
       const title = `Payment submitted · ${studentNameOf(row)} · ${row.course_name}`
@@ -9296,7 +9379,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         `SELECT cp.*, pl.installments,
                 c.name AS course_name, u.display_name, u.first_name, u.last_name,
                 u.email, u.student_code,
-                pp.sender_number AS sender_number,
+                pp.sender_number AS sender_number, pp.created_at AS proof_at,
                 CASE WHEN pp.payment_id IS NOT NULL THEN 1 ELSE 0 END AS has_proof
          FROM course_payments cp
          JOIN course_payment_plans pl ON pl.id = cp.plan_id
@@ -9335,6 +9418,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           email: string
           student_code: string | null
           sender_number: string | null
+          proof_at: number | null
           has_proof: number
         }>()
 
@@ -9390,6 +9474,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
           waiveReason: r.waive_reason,
           createdAt: r.created_at,
           hasProof: r.has_proof === 1,
+          proofAt: r.proof_at ?? null,
           senderNumber: r.sender_number ?? null,
         })),
         totals: {
@@ -9537,14 +9622,15 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       const planPayments = results || []
       const access = computeCourseAccess(planPayments, Date.now())
       const proof = await env.DB.prepare(
-        'SELECT sender_number FROM payment_proofs WHERE payment_id = ?1',
+        'SELECT sender_number, created_at FROM payment_proofs WHERE payment_id = ?1',
       )
         .bind(row.id)
-        .first<{ sender_number: string | null }>()
+        .first<{ sender_number: string | null; created_at: number }>()
       return json({
         ...paymentJson(row, true),
         studentEmail: row.student_email,
         hasProof: !!proof,
+        proofAt: proof?.created_at ?? null,
         senderNumber: proof?.sender_number ?? null,
         access,
         planPayments: planPayments.map((p) => ({
@@ -9569,10 +9655,13 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     if (teacherPaymentAction && method === 'POST') {
       const paymentId = Number(teacherPaymentAction[1])
       const action = teacherPaymentAction[2]
-      const body = await readJson<{ reason?: string }>(request)
+      const body = await readJson<{ reason?: string; proofAt?: unknown }>(request)
       const reason = clean(body.reason, 500)
       if (action !== 'confirm' && !reason)
         return json({ error: 'Give a reason so the student understands.' }, 400)
+      // The screenshot version the teacher looked at. A confirm only applies to
+      // that exact screenshot, so a swap after review can never be confirmed.
+      const seenProofAt = parseSeenProofAt(body.proofAt)
 
       const row = await env.DB.prepare(`${paymentSelect} WHERE cp.id = ?1 AND cp.teacher_id = ?2`)
         .bind(paymentId, room.id)
@@ -9584,6 +9673,17 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         if (row.status === 'confirmed') return json({ ok: true, status: 'confirmed', already: true })
         if (row.status !== 'submitted')
           return json({ error: 'Only a submitted payment can be confirmed.' }, 409)
+        const currentProof = await env.DB.prepare('SELECT created_at FROM payment_proofs WHERE payment_id = ?1')
+          .bind(row.id)
+          .first<{ created_at: number }>()
+        if (!proofMatchesSeen(currentProof?.created_at ?? null, seenProofAt))
+          return json(
+            {
+              error: 'The student replaced the screenshot. Review the new one, then confirm.',
+              code: 'proof_changed',
+            },
+            409,
+          )
         if (row.ledger_ref) {
           await setPaymentLedgerStatus(
             env,
@@ -9615,16 +9715,21 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
             .bind(record.ref, row.id)
             .run()
         }
-        const res = await env.DB.prepare(
-          `UPDATE course_payments SET status = 'confirmed', confirmed_at = ?1, updated_at = ?1
-           WHERE id = ?2 AND teacher_id = ?3 AND status = 'submitted'`,
-        )
-          .bind(now, row.id, room.id)
+        const res = await env.DB.prepare(CONFIRM_PAYMENT_SQL)
+          .bind(now, row.id, room.id, seenProofAt)
           .run()
         if (!res.meta.changes) {
           const current = await env.DB.prepare('SELECT status FROM course_payments WHERE id = ?1')
             .bind(row.id)
             .first<{ status: string }>()
+          if (current?.status === 'submitted')
+            return json(
+              {
+                error: 'The student replaced the screenshot. Review the new one, then confirm.',
+                code: 'proof_changed',
+              },
+              409,
+            )
           if (current?.status !== 'confirmed')
             return json({ error: 'The payment changed meanwhile. Reload and try again.' }, 409)
           return json({ ok: true, status: 'confirmed', already: true })

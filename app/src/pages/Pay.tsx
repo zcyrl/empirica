@@ -51,8 +51,12 @@ interface PaymentDetail {
   updatedAt: number
   viewerRole: 'student' | 'teacher' | 'admin'
   hasProof: boolean
+  proofAt: number | null
   senderNumber: string | null
   canPay: boolean
+  /** Server-decided: a sent screenshot can be swapped only shortly after sending. */
+  canReplaceProof: boolean
+  proofReplaceUntil: number | null
   plan: {
     id: number
     totalMinor: number
@@ -75,7 +79,6 @@ export default function PayPage() {
   const [preview, setPreview] = useState<string | null>(null)
   const [previewBytes, setPreviewBytes] = useState(0)
   const [senderNumber, setSenderNumber] = useState('')
-  const [justSubmitted, setJustSubmitted] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
 
   const reload = () => {
@@ -135,7 +138,6 @@ export default function PayPage() {
       })
       setPreview(null)
       setPreviewBytes(0)
-      setJustSubmitted(true)
       push('Screenshot sent to your teacher for confirmation.')
       reload()
     } catch (err) {
@@ -274,7 +276,9 @@ export default function PayPage() {
               <p className="font-ui text-[12.5px] text-sky-800 dark:text-sky-200">
                 Sent to your teacher for confirmation
                 {payment.submittedAt ? ` · ${formatCairoDateTime(payment.submittedAt)}` : ''}.
-                {justSubmitted ? ' You can replace the screenshot below if you uploaded the wrong one.' : ''}
+                {payment.canReplaceProof && payment.proofReplaceUntil
+                  ? ` Uploaded the wrong one? You can replace it until ${formatCairoDateTime(payment.proofReplaceUntil)}.`
+                  : ' It is locked while your teacher reviews it. If it is wrong, ask them to reject it so you can upload a new one.'}
               </p>
             </div>
           )}
@@ -343,17 +347,32 @@ export default function PayPage() {
                 Screenshots are available from the teacher payments page.
               </p>
             </div>
-          ) : settled ? (
-            <div className="mt-4 flex items-center gap-2 rounded-lg border border-border bg-bg/60 px-3 py-3">
-              <CheckCircle2 size={18} className="text-emerald-500" />
-              <p className="font-ui text-[12.5px] text-muted">This installment is settled. Nothing to upload.</p>
-            </div>
+          ) : settled || (payment.status === 'submitted' && !payment.canReplaceProof) ? (
+            <>
+              {payment.hasProof && !settled && (
+                <div className="border-border mt-4 overflow-hidden rounded-xl border">
+                  <img
+                    src={`/api/payments/${payment.id}/proof?v=${payment.proofAt || payment.updatedAt}`}
+                    alt="Uploaded InstaPay screenshot"
+                    className="max-h-72 w-full object-contain bg-bg"
+                  />
+                </div>
+              )}
+              <div className="mt-4 flex items-center gap-2 rounded-lg border border-border bg-bg/60 px-3 py-3">
+                <CheckCircle2 size={18} className="text-emerald-500" />
+                <p className="font-ui text-[12.5px] text-muted">
+                  {settled
+                    ? 'This installment is settled. Nothing to upload.'
+                    : 'Screenshot sent. It is locked while your teacher reviews it.'}
+                </p>
+              </div>
+            </>
           ) : (
             <>
               {payment.hasProof && payment.status === 'submitted' && !preview && (
                 <div className="border-border mt-4 overflow-hidden rounded-xl border">
                   <img
-                    src={`/api/payments/${payment.id}/proof?v=${payment.updatedAt}`}
+                    src={`/api/payments/${payment.id}/proof?v=${payment.proofAt || payment.updatedAt}`}
                     alt="Uploaded InstaPay screenshot"
                     className="max-h-72 w-full object-contain bg-bg"
                   />
