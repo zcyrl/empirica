@@ -49,6 +49,8 @@ interface TeacherPaymentItem {
   waiveReason: string | null
   createdAt: number
   hasProof: boolean
+  /** Version of the screenshot this view loaded; a confirm applies to it only. */
+  proofAt: number | null
   senderNumber: string | null
 }
 
@@ -161,12 +163,19 @@ export default function TeacherPayments() {
   const confirmPayment = async (payment: TeacherPaymentItem) => {
     setBusyId(payment.id)
     try {
-      await api(`/api/teacher/payments/${payment.id}/confirm`, { method: 'POST' })
+      await api(`/api/teacher/payments/${payment.id}/confirm`, {
+        method: 'POST',
+        body: JSON.stringify({ proofAt: payment.proofAt }),
+      })
       push(`Payment confirmed · ${payment.studentName} · ${payment.amountEgp}`)
       reload()
       if (detail?.id === payment.id) void loadDetail(payment.id)
     } catch (err) {
       push(err instanceof Error ? err.message : 'Could not confirm the payment', 'err')
+      // The screenshot may have been replaced: show the current one.
+      setProof(null)
+      reload()
+      if (detail?.id === payment.id) void loadDetail(payment.id)
     } finally {
       setBusyId(null)
     }
@@ -426,7 +435,7 @@ export default function TeacherPayments() {
               </button>
             </div>
             <img
-              src={`/api/payments/${proof.id}/proof?v=${proof.submittedAt || proof.createdAt}`}
+              src={`/api/payments/${proof.id}/proof?v=${proof.proofAt || proof.submittedAt || proof.createdAt}`}
               alt={`InstaPay screenshot from ${proof.studentName}`}
               className="max-h-[75vh] w-full rounded-lg border border-border bg-bg object-contain"
             />

@@ -339,3 +339,69 @@ export function isPaymentStatus(value) {
 // Keep `isPlainObject` available for small validation helpers without pulling
 // a second utility file into the jobs worker bundle.
 export { isPlainObject }
+
+/* ───────────────────── payment screenshot lock ───────────────────── */
+
+/** How long after first sending a screenshot the student may swap it for the
+ *  right one. After that it stays locked until the teacher rejects it, so a
+ *  teacher never confirms a screenshot that changed after they reviewed it. */
+export const PROOF_REPLACE_WINDOW_MS = 30 * 60 * 1000
+
+/** Whether a student may (re)upload a screenshot for a payment right now. */
+export function proofUploadState({ status, submittedAt, now = Date.now() }) {
+  if (status === 'awaiting_payment' || status === 'rejected') return { ok: true, replacing: false }
+  if (status === 'submitted') {
+    const sent = Number(submittedAt) || 0
+    return now - sent <= PROOF_REPLACE_WINDOW_MS
+      ? { ok: true, replacing: true }
+      : { ok: false, reason: 'locked' }
+  }
+  return { ok: false, reason: 'settled' }
+}
+
+/** When a sent screenshot stops being replaceable, or null. */
+export function proofReplaceUntil({ status, submittedAt }) {
+  return status === 'submitted' && submittedAt ? Number(submittedAt) + PROOF_REPLACE_WINDOW_MS : null
+}
+
+/** The screenshot version a teacher saw, from a request body, or null. */
+export function parseSeenProofAt(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
+}
+
+/** A confirm applies only to the screenshot the teacher looked at. With no
+ *  screenshot on file (manual payment) there is nothing to match. */
+export function proofMatchesSeen(currentProofAt, seenProofAt) {
+  if (currentProofAt === null || currentProofAt === undefined) return true
+  return currentProofAt === seenProofAt
+}
+
+/** Step 1 of the upload batch. ?1 now, ?2 ledger ref, ?3 payment id,
+ *  ?4 earliest submitted_at still inside the replace window. A replacement
+ *  keeps the original submitted_at, so the window cannot be renewed. */
+export const SUBMIT_PROOF_STATUS_SQL = `UPDATE course_payments
+  SET status = 'submitted',
+      submitted_at = CASE WHEN status = 'submitted' THEN submitted_at ELSE ?1 END,
+      ledger_ref = ?2, updated_at = ?1
+  WHERE id = ?3
+    AND (status IN ('awaiting_payment', 'rejected')
+         OR (status = 'submitted' AND COALESCE(submitted_at, 0) >= ?4))`
+
+/** Step 2, in the same batch: the screenshot is written only if step 1 just
+ *  matched (status submitted, updated_at stamped with this request's time).
+ *  ?1 payment id, ?2 data URL, ?3 mime, ?4 size, ?5 sender, ?6 now. */
+export const SUBMIT_PROOF_IMAGE_SQL = `INSERT INTO payment_proofs (payment_id, image, mime, size, sender_number, created_at)
+  SELECT ?1, ?2, ?3, ?4, ?5, ?6
+  WHERE EXISTS (
+    SELECT 1 FROM course_payments WHERE id = ?1 AND status = 'submitted' AND updated_at = ?6
+  )
+  ON CONFLICT (payment_id) DO UPDATE SET
+    image = excluded.image, mime = excluded.mime, size = excluded.size,
+    sender_number = excluded.sender_number, created_at = excluded.created_at`
+
+/** Teacher confirm. ?1 now, ?2 payment id, ?3 teacher id, ?4 screenshot
+ *  version the teacher saw (null when none). */
+export const CONFIRM_PAYMENT_SQL = `UPDATE course_payments SET status = 'confirmed', confirmed_at = ?1, updated_at = ?1
+  WHERE id = ?2 AND teacher_id = ?3 AND status = 'submitted'
+    AND (NOT EXISTS (SELECT 1 FROM payment_proofs WHERE payment_id = ?2)
+         OR EXISTS (SELECT 1 FROM payment_proofs WHERE payment_id = ?2 AND created_at = ?4))`
