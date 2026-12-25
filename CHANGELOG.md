@@ -10,6 +10,14 @@
 - Homework due "today" is no longer shown as overdue during that day.
 - Files are private to the student and the course teacher. They are included in the account data export and erased with the account.
 
+### Course assistants
+
+- New **Assistant** role. In Users, an admin gives an account the role and picks the courses it helps with; the teacher is notified.
+- For those courses only, an assistant can see enrolled students and their progress, mark homework, write feedback or ask for a redo, and schedule sessions in the teacher's room (within the teacher's plan). They can cancel a session they scheduled until the teacher uses it.
+- Assistants never see payments, plans, emails or phone numbers, cannot start or host classes, and cannot mark their own work. Removing a course takes effect at once.
+- Teachers see who marked each piece of work.
+- Role changes in the admin audit log now show the previous role correctly.
+
 ### Storage
 
 - Homework files are stored on the free Durable Object plan, with limits per file, submission, teacher and platform. Teachers see how much space they use, and admins see file storage and database use on Cashflow.

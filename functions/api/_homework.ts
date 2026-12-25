@@ -37,7 +37,7 @@ import {
 
 type Json = (data: unknown, status?: number, headers?: Record<string, string>) => Response
 
-interface HomeworkCtx {
+export interface HomeworkCtx {
   request: Request
   env: Env
   path: string
@@ -66,6 +66,7 @@ interface SubmissionRow {
   mark: string | null
   feedback: string | null
   reviewed_at: number | null
+  reviewed_by: string | null
 }
 interface FileRow {
   id: string
@@ -522,8 +523,10 @@ export async function handleTeacherHomework(ctx: TeacherCtx): Promise<Response> 
     // Drafts stay private: the teacher only sees that nothing is handed in yet.
     const [people, files] = await env.DB.batch([
       env.DB.prepare(
-        `SELECT u.id AS uid, u.display_name, u.first_name, u.last_name, u.student_code, s.*
+        `SELECT u.id AS uid, u.display_name, u.first_name, u.last_name, u.student_code, s.*,
+                COALESCE(NULLIF(TRIM(r.display_name), ''), r.first_name) AS reviewer
          FROM users u LEFT JOIN homework_submissions s ON s.user_id = u.id AND s.homework_id = ?1
+         LEFT JOIN users r ON r.id = s.reviewed_by
          WHERE u.id IN (SELECT user_id FROM enrollments WHERE course_id = ?2)
             OR (s.user_id IS NOT NULL AND s.status != 'draft')
          ORDER BY COALESCE(NULLIF(TRIM(u.display_name), ''), u.first_name, u.student_code) COLLATE NOCASE`,
@@ -544,6 +547,7 @@ export async function handleTeacherHomework(ctx: TeacherCtx): Promise<Response> 
           userId: r.uid,
           name: r.display_name || [r.first_name, r.last_name].filter(Boolean).join(' ') || 'Student',
           code: r.student_code,
+          reviewedBy: r.reviewer ?? null,
           submission: sub,
         }
       }),
@@ -566,10 +570,11 @@ export async function handleTeacherHomework(ctx: TeacherCtx): Promise<Response> 
     const redo = body.action === 'return'
     const mark = redo ? null : clean(body.mark, MARK_MAX_CHARS) || null
     const feedback = cleanLongText(body.feedback, FEEDBACK_MAX_CHARS)
+    if (userId === ctx.user.id) return json({ error: 'You cannot mark your own work.' }, 403)
     if (redo && !feedback) return json({ error: 'Tell the student what to change.' }, 400)
     if (!redo && !mark && !feedback) return json({ error: 'Enter a mark or some feedback.' }, 400)
     const done = await env.DB.prepare(REVIEW_SQL)
-      .bind(homeworkId, userId, redo ? 'returned' : 'graded', mark, feedback, Date.now(), Number(body.submittedAt) || 0)
+      .bind(homeworkId, userId, redo ? 'returned' : 'graded', mark, feedback, Date.now(), Number(body.submittedAt) || 0, ctx.user.id)
       .run()
     if (!done.meta.changes)
       return json({ error: 'The student changed this work since you opened it. Refresh to see the latest version.' }, 409)

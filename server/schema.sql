@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
   banner_url    TEXT,
   whatsapp      TEXT,                              -- E.164 contact number (unverified), e.g. '+201001234567'
   newsletter_opt_in INTEGER NOT NULL DEFAULT 1,
-  role          TEXT NOT NULL DEFAULT 'student',   -- 'student' | 'teacher'
+  role          TEXT NOT NULL DEFAULT 'student',   -- 'student' | 'teacher' | 'therapist' | 'assistant'
   is_admin      INTEGER NOT NULL DEFAULT 0,
   active_session TEXT,                             -- SHA-256 of the single active session (device kick)
   banned        INTEGER NOT NULL DEFAULT 0,         -- admin suspension
@@ -262,6 +262,7 @@ CREATE TABLE IF NOT EXISTS homework_submissions (
   mark         TEXT,
   feedback     TEXT,
   reviewed_at  INTEGER,
+  reviewed_by  TEXT,                         -- users.id of the teacher or assistant who marked it
   updated_at   INTEGER NOT NULL,
   PRIMARY KEY (homework_id, user_id)
 );
@@ -710,3 +711,17 @@ CREATE TABLE IF NOT EXISTS session_invite_grants (
   PRIMARY KEY (scope, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_invite_grants_user ON session_invite_grants(user_id);
+
+-- Assistants (role 'assistant'): which courses they help with, and the sessions they scheduled.
+CREATE TABLE IF NOT EXISTS course_assistants (
+  course_id  INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (course_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_course_assistants_user ON course_assistants(user_id);
+CREATE TABLE IF NOT EXISTS assistant_sessions (
+  session_id INTEGER PRIMARY KEY REFERENCES teacher_sessions(id) ON DELETE CASCADE,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL
+);

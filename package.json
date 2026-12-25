@@ -51,6 +51,8 @@
     "db:migrate:account-security:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-12-16-account-security.sql",
     "db:migrate:admin-browsers": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-12-16-admin-browsers.sql",
     "db:migrate:admin-browsers:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-12-16-admin-browsers.sql",
+    "db:migrate:assistants": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-12-25-course-assistants.sql",
+    "db:migrate:assistants:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-12-25-course-assistants.sql",
     "db:migrate:homework": "npx wrangler d1 execute empirica --remote --file=server/migrations/2026-12-25-homework-submissions.sql",
     "db:migrate:homework:local": "npx wrangler d1 execute empirica --local --file=server/migrations/2026-12-25-homework-submissions.sql",
     "db:cleanup-anonymous": "npx wrangler d1 execute empirica --remote --file=server/maintenance/cleanup-anonymous.sql",

@@ -62,6 +62,13 @@ const teacherItems = [
   { to: '/profile', icon: UserCircle, label: 'Profile' },
 ]
 
+const assistantItems = [
+  { to: '/assistant', icon: ClipboardList, label: 'Homework' },
+  { to: '/assistant/students', icon: UsersRound, label: 'Students' },
+  { to: '/assistant/sessions', icon: Video, label: 'Sessions' },
+  { to: '/profile', icon: UserCircle, label: 'Profile' },
+]
+
 const therapistItems = [
   { to: '/therapy-portal', icon: LayoutDashboard, label: 'My Profile' },
   { to: '/therapy-portal/requests', icon: Inbox, label: 'Requests' },
@@ -104,7 +111,15 @@ export default function Sidebar() {
   const inTeacherArea = location.pathname.startsWith('/teacher')
   const inTherapyArea = location.pathname.startsWith('/therapy-portal')
 
-  const items = inTeacherArea ? teacherItems : inTherapyArea ? therapistItems : studentItems
+  const assistant = user?.role === 'assistant'
+  const inAssistantArea = location.pathname.startsWith('/assistant')
+  const items = inTeacherArea
+    ? teacherItems
+    : inTherapyArea
+      ? therapistItems
+      : inAssistantArea
+        ? assistantItems
+        : studentItems
 
   const clearCloseTimer = useCallback(() => {
     if (closeTimerRef.current !== null) {
@@ -287,7 +302,9 @@ export default function Sidebar() {
                     ? 'Teacher Portal'
                     : inTherapyArea
                       ? 'Therapy Portal'
-                      : 'IGCSE success partner'}
+                      : inAssistantArea
+                        ? 'Assistant Portal'
+                        : 'IGCSE success partner'}
                 </p>
               </div>
             </div>
@@ -336,6 +353,15 @@ export default function Sidebar() {
               </span>
             </NavLink>
           )}
+          {assistant && !inAssistantArea && (
+            <NavLink
+              to="/assistant"
+              className="font-ui group mb-2 flex items-center gap-2.5 rounded-xl border border-accent/35 bg-accent/8 px-3 py-2.5 text-[13.5px] font-semibold text-accent transition-colors hover:border-accent/60 hover:bg-accent/15"
+            >
+              <ClipboardList size={17} strokeWidth={2} className="shrink-0" />
+              <span className="flex-1 leading-snug">Assistant Portal</span>
+            </NavLink>
+          )}
           {therapist && !inTherapyArea && (
             <NavLink
               to="/therapy-portal"
@@ -352,7 +378,7 @@ export default function Sidebar() {
               </span>
             </NavLink>
           )}
-          {(inTeacherArea || inTherapyArea) && (
+          {(inTeacherArea || inTherapyArea || inAssistantArea) && (
             <NavLink
               to="/dashboard"
               className="font-ui group mb-2 flex items-center gap-2.5 rounded-xl border border-border/80 bg-surface-2/40 px-3 py-2.5 text-[13.5px] font-semibold text-muted transition-all duration-200 hover:border-accent/40 hover:bg-accent-soft/40 hover:text-text"
@@ -377,7 +403,7 @@ export default function Sidebar() {
             className="space-y-0.5"
           >
             {items.map(({ to, icon: Icon, label }) => {
-              const end = to === '/teacher' || to === '/dashboard' || to === '/therapy-portal'
+              const end = to === '/teacher' || to === '/dashboard' || to === '/therapy-portal' || to === '/assistant'
               const tourId = `nav-${to.replace(/^\//, '').replace(/\//g, '-')}`
               return (
                 <NavLink

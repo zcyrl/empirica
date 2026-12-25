@@ -7,6 +7,7 @@ import { CourseStatusBadge } from '../components/CourseFilterSelect'
 import Splash from '../components/Splash'
 import TeacherDrawer from '../components/TeacherDrawer'
 import CourseCreateForm from '../components/CourseCreateForm'
+import AssistantCourses from '../components/AssistantCourses'
 import {
   Users,
   Send,
@@ -29,10 +30,11 @@ import {
   UserRound,
   HeartHandshake,
   Plus,
+  ClipboardCheck,
 } from 'lucide-react'
 import { cn } from '../lib/cn'
 
-type Role = 'student' | 'teacher' | 'therapist'
+type Role = 'student' | 'teacher' | 'therapist' | 'assistant'
 type UserFilter =
   | 'all'
   | 'banned'
@@ -41,6 +43,7 @@ type UserFilter =
   | 'admin'
   | 'teacher'
   | 'therapist'
+  | 'assistant'
   | 'student'
 
 export default function UsersPage() {
@@ -50,6 +53,7 @@ export default function UsersPage() {
   const [grantEmail, setGrantEmail] = useState('')
   const [grantRole, setGrantRole] = useState<Role>('teacher')
   const [busy, setBusy] = useState(false)
+  const [coursesFor, setCoursesFor] = useState<string | null>(null)
   const [banFor, setBanFor] = useState<string | null>(null)
   const [banReason, setBanReason] = useState('')
   const [userFilter, setUserFilter] = useState<UserFilter>('all')
@@ -178,7 +182,9 @@ export default function UsersPage() {
       push(
         role === 'student'
           ? `${email} is now a student — portal rights removed.`
-          : `${email} is now a ${role} — their portal tab appears on next login/refresh.`,
+          : role === 'assistant'
+            ? `${email} is now an assistant. Choose their courses next.`
+            : `${email} is now a ${role} — their portal tab appears on next login/refresh.`,
       )
       reload()
     } catch (e) {
@@ -349,6 +355,8 @@ export default function UsersPage() {
         return u.role === 'teacher' && !u.isAdmin
       case 'therapist':
         return u.role === 'therapist'
+      case 'assistant':
+        return u.role === 'assistant' && !u.isAdmin
       case 'student':
         return u.role === 'student' && !u.isAdmin
       default:
@@ -388,6 +396,12 @@ export default function UsersPage() {
       label: 'Therapist',
       icon: HeartHandshake,
       count: users.filter((u) => u.role === 'therapist').length,
+    },
+    {
+      key: 'assistant',
+      label: 'Assistant',
+      icon: ClipboardCheck,
+      count: users.filter((u) => u.role === 'assistant' && !u.isAdmin).length,
     },
     {
       key: 'student',
@@ -495,7 +509,8 @@ export default function UsersPage() {
             <h2 className="text-[17px] font-semibold">Grant portal rights by email</h2>
             <p className="font-ui mt-1 text-[12.5px] text-muted">
               The account must already exist — ask them to sign up first. Teachers get the Teacher
-              Portal; therapists get the Therapy Portal (private sessions, encrypted Meet links).
+              Portal; therapists get the Therapy Portal (private sessions, encrypted Meet links);
+              assistants help teachers with the courses you choose.
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               <input
@@ -512,6 +527,7 @@ export default function UsersPage() {
               >
                 <option value="teacher">Teacher</option>
                 <option value="therapist">Therapist</option>
+                <option value="assistant">Assistant</option>
               </select>
               <button
                 type="button"
@@ -519,7 +535,7 @@ export default function UsersPage() {
                 onClick={() => setRole(grantEmail.trim().toLowerCase(), grantRole)}
                 className="bg-accent hover:bg-accent-hover font-ui rounded-xl px-4 py-2.5 text-[13px] font-semibold text-white disabled:opacity-60 dark:text-bg cursor-pointer"
               >
-                Grant {grantRole === 'teacher' ? 'Teacher' : 'Therapist'} rights
+                Grant {grantRole[0].toUpperCase() + grantRole.slice(1)} rights
               </button>
             </div>
           </div>
@@ -616,10 +632,12 @@ export default function UsersPage() {
                         ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
                         : u.role === 'therapist'
                           ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                          : 'border-border bg-surface-2 text-muted')
+                          : u.role === 'assistant'
+                            ? 'border-accent/40 bg-accent-soft text-accent'
+                            : 'border-border bg-surface-2 text-muted')
                   }
                 >
-                  {u.isAdmin ? 'Admin' : u.role === 'teacher' ? 'Teacher' : u.role === 'therapist' ? 'Therapist' : 'Student'}
+                  {u.isAdmin ? 'Admin' : u.role === 'teacher' ? 'Teacher' : u.role === 'therapist' ? 'Therapist' : u.role === 'assistant' ? 'Assistant' : 'Student'}
                 </span>
                 {u.whatsapp && (
                   <a
@@ -647,7 +665,7 @@ export default function UsersPage() {
                 {!u.isAdmin && (
                   <>
                     <select
-                      value={u.role === 'teacher' || u.role === 'therapist' ? u.role : 'student'}
+                      value={u.role}
                       disabled={busy}
                       onChange={(e) => setRole(u.email, e.target.value as Role)}
                       className="border-border bg-bg font-ui rounded-lg border px-2.5 py-1.5 text-[12px] outline-none focus:border-accent cursor-pointer"
@@ -656,7 +674,18 @@ export default function UsersPage() {
                       <option value="student">Student</option>
                       <option value="teacher">Teacher</option>
                       <option value="therapist">Therapist</option>
+                      <option value="assistant">Assistant</option>
                     </select>
+                    {u.role === 'assistant' && (
+                      <button
+                        type="button"
+                        onClick={() => setCoursesFor(coursesFor === u.id ? null : u.id)}
+                        aria-expanded={coursesFor === u.id}
+                        className="font-ui border-accent/40 text-accent hover:bg-accent-soft cursor-pointer rounded-lg border px-3 py-1.5 text-[12px] font-semibold"
+                      >
+                        Courses
+                      </button>
+                    )}
                     {!u.isAdmin && (
                       <button
                         type="button"
@@ -712,6 +741,9 @@ export default function UsersPage() {
                   </>
                 )}
               </div>
+              {coursesFor === u.id && u.role === 'assistant' && courses && (
+                <AssistantCourses userId={u.id} courses={courses} onClose={() => setCoursesFor(null)} />
+              )}
               {banFor === u.email && (
                 <div className="border-t border-border flex flex-wrap items-center gap-2 bg-red-500/5 px-4 py-3">
                   <input

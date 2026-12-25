@@ -10,7 +10,7 @@ import Splash from './Splash'
 
 const LABEL = { submitted: 'To mark', graded: 'Marked', returned: 'Redoing', draft: 'Not handed in' }
 
-function StudentWork({ homeworkId, row, onSaved }: { homeworkId: number; row: HomeworkStudent; onSaved: () => Promise<void> }) {
+function StudentWork({ url, row, onSaved }: { url: string; row: HomeworkStudent; onSaved: () => Promise<void> }) {
   const push = useToastStore((s) => s.push)
   const sub = row.submission!
   const [mark, setMark] = useState(sub.mark ?? '')
@@ -20,7 +20,7 @@ function StudentWork({ homeworkId, row, onSaved }: { homeworkId: number; row: Ho
   const save = async (action: 'grade' | 'return') => {
     setBusy(action)
     try {
-      await api(`/api/teacher/homework/${homeworkId}/review`, {
+      await api(`${url}/review`, {
         method: 'POST',
         body: JSON.stringify({ userId: row.userId, action, mark, feedback, submittedAt: sub.submittedAt }),
       })
@@ -45,7 +45,7 @@ function StudentWork({ homeworkId, row, onSaved }: { homeworkId: number; row: Ho
           {sub.answer}
         </p>
       )}
-      <HomeworkFiles files={sub.files} base={`/api/teacher/homework/${homeworkId}/files`} />
+      <HomeworkFiles files={sub.files} base={`${url}/files`} />
       <form onSubmit={submit} className="grid gap-3 sm:grid-cols-[130px_1fr]">
         <label className="font-ui text-muted block text-[12.5px] font-semibold">
           Mark
@@ -93,18 +93,28 @@ function StudentWork({ homeworkId, row, onSaved }: { homeworkId: number; row: Ho
   )
 }
 
-export default function HomeworkReview({ homework, onBack }: { homework: HomeworkItem; onBack: () => void }) {
+export default function HomeworkReview({
+  homework,
+  onBack,
+  base = '/api/teacher/homework',
+}: {
+  homework: HomeworkItem
+  onBack: () => void
+  /** Assistants mark the same work through their own, narrower API. */
+  base?: string
+}) {
+  const url = `${base}/${homework.id}`
   const [rows, setRows] = useState<HomeworkStudent[] | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     try {
-      setRows(await api<HomeworkStudent[]>(`/api/teacher/homework/${homework.id}/submissions`))
+      setRows(await api<HomeworkStudent[]>(`${url}/submissions`))
       setFailed(null)
     } catch (e) {
       setFailed(e instanceof Error ? e.message : 'Could not load the students’ work.')
     }
-  }, [homework.id])
+  }, [url])
 
   useEffect(() => {
     void load()
@@ -164,6 +174,7 @@ export default function HomeworkReview({ homework, onBack }: { homework: Homewor
                     <h2 className="truncate text-[16px] font-semibold">{r.name}</h2>
                     <p className="font-ui text-muted text-[12px]">
                       Handed in {formatMoment(s.submittedAt!)}
+                      {s.status === 'graded' && r.reviewedBy && ` · Marked by ${r.reviewedBy}`}
                       {s.late && <span className="font-semibold text-red-600 dark:text-red-300"> · Late</span>}
                     </p>
                   </div>
@@ -178,7 +189,7 @@ export default function HomeworkReview({ homework, onBack }: { homework: Homewor
                     {LABEL[s.status]}
                   </span>
                 </div>
-                <StudentWork homeworkId={homework.id} row={r} onSaved={load} />
+                <StudentWork url={url} row={r} onSaved={load} />
               </section>
             )
           })}

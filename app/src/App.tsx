@@ -36,6 +36,9 @@ const TeacherHomework = lazyPage(() => import('./pages/teacher/Homework'))
 const TeacherStudents = lazyPage(() => import('./pages/teacher/Students'))
 const TeacherPayments = lazyPage(() => import('./pages/teacher/Payments'))
 const TeacherHistory = lazyPage(() => import('./pages/teacher/History'))
+const AssistantHomework = lazyPage(() => import('./pages/assistant/Homework'))
+const AssistantStudents = lazyPage(() => import('./pages/assistant/Students'))
+const AssistantSessions = lazyPage(() => import('./pages/assistant/Sessions'))
 const Therapy = lazyPage(() => import('./pages/Therapy'))
 const TherapyOverview = lazyPage(() => import('./pages/therapy/Overview'))
 const TherapyRequests = lazyPage(() => import('./pages/therapy/Requests'))
@@ -84,6 +87,14 @@ function TeacherOnly({ children }: { children: ReactNode }) {
   if (status === 'loading') return <Splash />
   const teacher = !!user && (user.role === 'teacher' || user.isAdmin === true)
   if (!teacher) return <Navigate to="/dashboard" replace />
+  return children
+}
+
+function AssistantOnly({ children }: { children: ReactNode }) {
+  const user = useAuthStore((s) => s.user)
+  const status = useAuthStore((s) => s.status)
+  if (status === 'loading') return <Splash />
+  if (user?.role !== 'assistant') return <Navigate to="/dashboard" replace />
   return children
 }
 
@@ -213,6 +224,30 @@ export default function App() {
             <AdminOnly>
               <RequestsPage />
             </AdminOnly>
+          }
+        />
+        <Route
+          path="/assistant"
+          element={
+            <AssistantOnly>
+              <AssistantHomework />
+            </AssistantOnly>
+          }
+        />
+        <Route
+          path="/assistant/students"
+          element={
+            <AssistantOnly>
+              <AssistantStudents />
+            </AssistantOnly>
+          }
+        />
+        <Route
+          path="/assistant/sessions"
+          element={
+            <AssistantOnly>
+              <AssistantSessions />
+            </AssistantOnly>
           }
         />
         <Route

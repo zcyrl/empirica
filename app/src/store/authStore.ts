@@ -20,8 +20,8 @@ export interface AuthUser {
   isAnonymous?: boolean
   /** Stable pseudonym (e.g. "Student-7f3a2c") used for watermarks & privacy. */
   alias?: string
-  /** 'student' | 'teacher' | 'therapist' — admins can do everything. */
-  role?: 'student' | 'teacher' | 'therapist'
+  /** Admins can do everything; an assistant helps a teacher with chosen courses. */
+  role?: 'student' | 'teacher' | 'therapist' | 'assistant'
   /** Active teacher subscription plan tier when authorized, else null. */
   teacherPlan?: 'free' | 'monthly' | 'quarterly' | 'yearly' | null
   /** Whether the student guided onboarding tour was completed or skipped. */

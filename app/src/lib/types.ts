@@ -125,6 +125,8 @@ export interface HomeworkStudent {
   userId: string
   name: string
   code: string | null
+  /** Who marked it: the teacher or one of their assistants. */
+  reviewedBy: string | null
   submission: HomeworkSubmission | null
 }
 
@@ -166,7 +168,7 @@ export interface UserRow {
   bannerUrl?: string | null
   whatsapp?: string | null
   newsletterOptIn?: boolean
-  role: 'student' | 'teacher' | 'therapist'
+  role: 'student' | 'teacher' | 'therapist' | 'assistant'
   isAdmin: boolean
   banned?: boolean
   banReason?: string | null

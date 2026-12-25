@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS homework_submissions (
   mark         TEXT,
   feedback     TEXT,
   reviewed_at  INTEGER,
+  reviewed_by  TEXT,                         -- users.id of the teacher or assistant who marked it
   updated_at   INTEGER NOT NULL,
   PRIMARY KEY (homework_id, user_id)
 );

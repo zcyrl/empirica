@@ -24,6 +24,7 @@ import {
   handleTeacherHomework,
   isHomeworkUpload,
 } from './_homework'
+import { ASSISTANT_COURSES_RE, ensureAssistantSchema, handleAssistantCourses, handleAssistantRoute } from './_assistant'
 import { handleLiveRoute, liveStub } from './_live'
 import {
   BOARD_INVITE_TTL_MS,
@@ -3648,6 +3649,191 @@ async function roomState(env: Env, row: NonNullable<Awaited<ReturnType<typeof my
 }
 
 /** Throws-free ownership check: does this course belong to the given room? */
+interface NewSessionBody {
+  title?: string
+  startsAt?: number
+  endsAt?: number
+  meetUrl?: string
+  kind?: string
+  now?: boolean
+  courseId?: number | string | null
+  noteId?: string
+}
+
+/** Schedule (or start) a session in a teacher's room, within that room's plan. */
+async function createTeacherSession(
+  env: Env,
+  room: NonNullable<Awaited<ReturnType<typeof myTeacherRow>>>,
+  state: Awaited<ReturnType<typeof roomState>>,
+  body: NewSessionBody,
+): Promise<Response> {
+  if (!state.authorized)
+    return json(
+      { error: 'Your room is not authorized yet. Choose a plan before starting a live session.', unauthorized: true },
+      403,
+    )
+  await reapAbandonedSessions(env, room.id)
+  const kind = body.kind === 'board' ? 'board' : 'live'
+  let libraryNote: Awaited<ReturnType<typeof fetchNote>> = null
+  if (body.noteId !== undefined && body.noteId !== null && body.noteId !== '') {
+    if (kind !== 'board') return json({ error: 'Only a board session can open a saved note.' }, 400)
+    if (!env.NOTES) return json({ error: 'The notes library is not configured on this deployment yet.' }, 503)
+    if (typeof body.noteId !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(body.noteId))
+      return json({ error: 'Note not found in your Library.' }, 404)
+    libraryNote = await fetchNote(env, room.id, body.noteId)
+    if (!libraryNote) return json({ error: 'Note not found in your Library.' }, 404)
+  }
+  const rawCourseId =
+    body.courseId === undefined || body.courseId === null || body.courseId === ''
+      ? libraryNote?.courseId
+      : Number(body.courseId)
+  let courseId: number | null = null
+  if (rawCourseId !== undefined && rawCourseId !== null && !Number.isNaN(rawCourseId)) {
+    if (!Number.isSafeInteger(rawCourseId) || rawCourseId <= 0 || !(await ownsCourse(env, room.id, rawCourseId)))
+      return json({ error: 'Course not found in your room.' }, 403)
+    if (libraryNote && rawCourseId !== libraryNote.courseId)
+      return json({ error: 'This note belongs to a different course.' }, 400)
+    courseId = rawCourseId
+  }
+  const isExternalLive = kind === 'live' && state.conferenceMode === 'external'
+  const rawMeetInput = clean(body.meetUrl, 500)
+  // "Start board now", "Start external live class now", or an instant start from a
+  // Meet/Zoom link in Empirica mode (validity is enforced by the parse below).
+  const instant =
+    body.now === true && (kind === 'board' || isExternalLive || Boolean(rawMeetInput))
+  const title =
+    clean(body.title, 160) ||
+    (instant ? (kind === 'board' ? (libraryNote?.title.slice(0, 160) || 'Board session') : 'External Live Class') : '')
+  const maxDurationMins = state.unlimited
+    ? 240
+    : isExternalLive
+      ? 240
+      : (state.plan.maxSessionMinutes || 60)
+  const startsAt = instant ? Date.now() : Number(body.startsAt)
+  const endsAt = instant ? startsAt + maxDurationMins * 60_000 : Number(body.endsAt)
+  if (!title || !startsAt || !endsAt || endsAt <= startsAt)
+    return json({ error: 'Title, start and end time are required.' }, 400)
+  const durationMins = Math.round((endsAt - startsAt) / 60_000)
+  if (!state.unlimited && !isExternalLive && durationMins > maxDurationMins) {
+    return json(
+      {
+        error: `Your plan caps each session at ${maxDurationMins} minutes (requested ${durationMins} min). Shorten the window to match your plan.`,
+      },
+      403,
+    )
+  }
+  if (kind === 'board') {
+    if (
+      !state.unlimited &&
+      state.plan.maxBoardSessions !== null &&
+      state.plan.usage.boardSessions >= state.plan.maxBoardSessions
+    ) {
+      return json(
+        {
+          error: `Your plan allows ${state.plan.maxBoardSessions} board sessions. Upgrade or renew to add more.`,
+        },
+        403,
+      )
+    }
+  } else if (
+    !isExternalLive &&
+    !state.unlimited &&
+    state.plan.maxOnlineSessions !== null &&
+    state.plan.usage.sessions >= state.plan.maxOnlineSessions
+  ) {
+    return json(
+      {
+        error: `Your plan allows ${state.plan.maxOnlineSessions} live online sessions. Upgrade or ask the admin for a limit increase.`,
+      },
+      403,
+    )
+  }
+
+  const rawMeet = rawMeetInput || (isExternalLive ? state.externalMeeting.url || '' : '')
+  let parsedExternal: ReturnType<typeof parseExternalMeetingUrl> = null
+  if (rawMeet) {
+    parsedExternal = parseExternalMeetingUrl(rawMeet)
+    if (!parsedExternal) {
+      return json(
+        { error: 'Enter a valid Google Meet (https://meet.google.com/…) or Zoom (https://zoom.us/j/…) link.' },
+        400,
+      )
+    }
+  } else if (isExternalLive) {
+    return json(
+      {
+        error: 'Enter your Google Meet or Zoom link before starting an External Conference class.',
+        missingExternalLink: true,
+      },
+      400,
+    )
+  }
+
+  const meetEnc = parsedExternal && kind === 'live' ? await encryptAtRest(env, parsedExternal.url) : null
+  if (parsedExternal && kind === 'live' && !meetEnc) {
+    return json({ error: 'Encryption is not configured on this server (TOKEN_ENC_KEY).' }, 503)
+  }
+  const provider = kind === 'board' ? 'board' : (parsedExternal?.provider ?? 'empirica')
+  if (instant) {
+    const conflict = findSessionConflict(await runningTeacherSessions(env, room.id), null)
+    if (conflict) return sessionConflictResponse(conflict)
+  }
+  const created = await env.DB.prepare(
+    `INSERT INTO teacher_sessions
+       (teacher_id, course_id, title, starts_at, ends_at, meet_url_enc, created_at, kind, provider, started_at, host_last_seen_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
+  )
+    .bind(
+      room.id,
+      courseId,
+      title,
+      startsAt,
+      endsAt,
+      meetEnc,
+      Date.now(),
+      kind,
+      provider,
+      instant ? startsAt : null,
+      instant ? startsAt : null,
+    )
+    .run()
+  const sessionId = Number(created.meta.last_row_id)
+  if (libraryNote) {
+    try {
+      const attached = await boardStub(env, sessionId).fetch('https://board/note/attach', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board-role': 'teacher' },
+        body: JSON.stringify({
+          noteId: libraryNote.id,
+          noteTitle: libraryNote.title,
+          teacherId: room.id,
+          tab: libraryNote.tab,
+          strokes: libraryNote.strokes,
+        }),
+      })
+      if (!attached.ok) throw new Error('attach failed')
+    } catch {
+      await env.DB.prepare('DELETE FROM teacher_sessions WHERE id = ?1').bind(sessionId).run().catch(() => {})
+      return json({ error: 'Could not open this note on the board. Try again.' }, 502)
+    }
+  }
+  return json({ ok: true, id: sessionId, kind, provider, courseId, noteId: libraryNote?.id ?? null })
+}
+
+async function deleteTeacherSession(env: Env, teacherId: number, sessionId: number): Promise<void> {
+  const row = await env.DB.prepare('SELECT kind FROM teacher_sessions WHERE id = ?1 AND teacher_id = ?2')
+    .bind(sessionId, teacherId)
+    .first<{ kind: string }>()
+  await env.DB.prepare('DELETE FROM teacher_sessions WHERE id = ?1 AND teacher_id = ?2')
+    .bind(sessionId, teacherId)
+    .run()
+  // Deleting a board session also deletes its strokes and page images.
+  if (row?.kind === 'board' && env.BOARD) {
+    await boardStub(env, sessionId).fetch('https://board/wipe', { method: 'POST' })
+  }
+  if (row?.kind === 'board') await dropInvite(env, `board:${sessionId}`).catch(() => {})
+}
+
 async function ownsCourse(env: Env, teacherId: number, courseId: number) {
   const c = await env.DB.prepare('SELECT id FROM courses WHERE id = ?1 AND teacher_id = ?2')
     .bind(courseId, teacherId)
@@ -4958,7 +5144,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     if (path === '/api/admin/users/role' && method === 'POST') {
       const body = await readJson<{ email?: string; role?: string }>(request)
       const email = clean(body.email, 200).toLowerCase()
-      const role = ['student', 'teacher', 'therapist'].includes(body.role ?? '') ? body.role! : 'student'
+      const role = ['student', 'teacher', 'therapist', 'assistant'].includes(body.role ?? '') ? body.role! : 'student'
       if (!email) return json({ error: 'Enter the email address to update.' }, 400)
 
       const target = await env.DB.prepare('SELECT * FROM users WHERE email = ?1').bind(email).first<UserRow>()
@@ -4966,9 +5152,15 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
         return json({ error: 'No account with that email — ask them to sign up first.' }, 404)
 
       await env.DB.prepare('UPDATE users SET role = ?1 WHERE id = ?2').bind(role, target.id).run()
+      const previousRole = target.role
       target.role = role
       await ensureStudentCode(env, target)
-      await auditAdmin(env, user.id, 'user.role', target.id, `${target.role} -> ${role}`)
+      await auditAdmin(env, user.id, 'user.role', target.id, `${previousRole} -> ${role}`)
+      if (previousRole === 'assistant' && role !== 'assistant') {
+        // A later promotion must not silently bring the old courses back.
+        await ensureAssistantSchema(env)
+        await env.DB.prepare('DELETE FROM course_assistants WHERE user_id = ?1').bind(target.id).run()
+      }
 
       const name =
         target.display_name ||
@@ -4993,6 +5185,14 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
             .run()
       }
       return json({ ok: true, email, role })
+    }
+
+    if (ASSISTANT_COURSES_RE.test(path)) {
+      return handleAssistantCourses({
+        request, env, path, method, json, background,
+        notify: (...args) => createNotification(env, ...args),
+        audit: (action, target, detail) => auditAdmin(env, user.id, action, target, detail),
+      })
     }
 
     // admin actions on a user: revoke_session kicks the device immediately
@@ -8369,6 +8569,20 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     })
   }
 
+  /* ---------- assistant endpoints (only the courses they help with) ---------- */
+  if (path.startsWith('/api/assistant/')) {
+    return handleAssistantRoute({
+      request, env, path, method, json, clean, checkRate, background, user,
+      notify: (...args) => createNotification(env, ...args),
+      scheduleSession: async (teacherUserId, body) => {
+        const room = await myTeacherRow(env, teacherUserId)
+        if (!room) return json({ error: 'This course has no teacher room yet.' }, 409)
+        return createTeacherSession(env, room, await roomState(env, room), body as NewSessionBody)
+      },
+      deleteSession: (teacherId, sessionId) => deleteTeacherSession(env, teacherId, sessionId),
+    })
+  }
+
   /* ---------- teacher endpoints (room-scoped) ---------- */
   if (path.startsWith('/api/teacher')) {
     if (!teacher) return json({ error: 'Forbidden — teachers only.' }, 403)
@@ -9030,167 +9244,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     }
 
     if (path === '/api/teacher/sessions' && method === 'POST') {
-      if (!state.authorized)
-        return json(
-          { error: 'Your room is not authorized yet. Choose a plan before starting a live session.', unauthorized: true },
-          403,
-        )
-      await reapAbandonedSessions(env, room.id)
-      const body = await readJson<{
-        title?: string
-        startsAt?: number
-        endsAt?: number
-        meetUrl?: string
-        kind?: string
-        now?: boolean
-        courseId?: number | string | null
-        noteId?: string
-      }>(request)
-      const kind = body.kind === 'board' ? 'board' : 'live'
-      let libraryNote: Awaited<ReturnType<typeof fetchNote>> = null
-      if (body.noteId !== undefined && body.noteId !== null && body.noteId !== '') {
-        if (kind !== 'board') return json({ error: 'Only a board session can open a saved note.' }, 400)
-        if (!env.NOTES) return json({ error: 'The notes library is not configured on this deployment yet.' }, 503)
-        if (typeof body.noteId !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(body.noteId))
-          return json({ error: 'Note not found in your Library.' }, 404)
-        libraryNote = await fetchNote(env, room.id, body.noteId)
-        if (!libraryNote) return json({ error: 'Note not found in your Library.' }, 404)
-      }
-      const rawCourseId =
-        body.courseId === undefined || body.courseId === null || body.courseId === ''
-          ? libraryNote?.courseId
-          : Number(body.courseId)
-      let courseId: number | null = null
-      if (rawCourseId !== undefined && rawCourseId !== null && !Number.isNaN(rawCourseId)) {
-        if (!Number.isSafeInteger(rawCourseId) || rawCourseId <= 0 || !(await ownsCourse(env, room.id, rawCourseId)))
-          return json({ error: 'Course not found in your room.' }, 403)
-        if (libraryNote && rawCourseId !== libraryNote.courseId)
-          return json({ error: 'This note belongs to a different course.' }, 400)
-        courseId = rawCourseId
-      }
-      const isExternalLive = kind === 'live' && state.conferenceMode === 'external'
-      const rawMeetInput = clean(body.meetUrl, 500)
-      // "Start board now", "Start external live class now", or an instant start from a
-      // Meet/Zoom link in Empirica mode (validity is enforced by the parse below).
-      const instant =
-        body.now === true && (kind === 'board' || isExternalLive || Boolean(rawMeetInput))
-      const title =
-        clean(body.title, 160) ||
-        (instant ? (kind === 'board' ? (libraryNote?.title.slice(0, 160) || 'Board session') : 'External Live Class') : '')
-      const maxDurationMins = state.unlimited
-        ? 240
-        : isExternalLive
-          ? 240
-          : (state.plan.maxSessionMinutes || 60)
-      const startsAt = instant ? Date.now() : Number(body.startsAt)
-      const endsAt = instant ? startsAt + maxDurationMins * 60_000 : Number(body.endsAt)
-      if (!title || !startsAt || !endsAt || endsAt <= startsAt)
-        return json({ error: 'Title, start and end time are required.' }, 400)
-      const durationMins = Math.round((endsAt - startsAt) / 60_000)
-      if (!state.unlimited && !isExternalLive && durationMins > maxDurationMins) {
-        return json(
-          {
-            error: `Your plan caps each session at ${maxDurationMins} minutes (requested ${durationMins} min). Shorten the window to match your plan.`,
-          },
-          403,
-        )
-      }
-      if (kind === 'board') {
-        if (
-          !state.unlimited &&
-          state.plan.maxBoardSessions !== null &&
-          state.plan.usage.boardSessions >= state.plan.maxBoardSessions
-        ) {
-          return json(
-            {
-              error: `Your plan allows ${state.plan.maxBoardSessions} board sessions. Upgrade or renew to add more.`,
-            },
-            403,
-          )
-        }
-      } else if (
-        !isExternalLive &&
-        !state.unlimited &&
-        state.plan.maxOnlineSessions !== null &&
-        state.plan.usage.sessions >= state.plan.maxOnlineSessions
-      ) {
-        return json(
-          {
-            error: `Your plan allows ${state.plan.maxOnlineSessions} live online sessions. Upgrade or ask the admin for a limit increase.`,
-          },
-          403,
-        )
-      }
-
-      const rawMeet = rawMeetInput || (isExternalLive ? state.externalMeeting.url || '' : '')
-      let parsedExternal: ReturnType<typeof parseExternalMeetingUrl> = null
-      if (rawMeet) {
-        parsedExternal = parseExternalMeetingUrl(rawMeet)
-        if (!parsedExternal) {
-          return json(
-            { error: 'Enter a valid Google Meet (https://meet.google.com/…) or Zoom (https://zoom.us/j/…) link.' },
-            400,
-          )
-        }
-      } else if (isExternalLive) {
-        return json(
-          {
-            error: 'Enter your Google Meet or Zoom link before starting an External Conference class.',
-            missingExternalLink: true,
-          },
-          400,
-        )
-      }
-
-      const meetEnc = parsedExternal && kind === 'live' ? await encryptAtRest(env, parsedExternal.url) : null
-      if (parsedExternal && kind === 'live' && !meetEnc) {
-        return json({ error: 'Encryption is not configured on this server (TOKEN_ENC_KEY).' }, 503)
-      }
-      const provider = kind === 'board' ? 'board' : (parsedExternal?.provider ?? 'empirica')
-      if (instant) {
-        const conflict = findSessionConflict(await runningTeacherSessions(env, room.id), null)
-        if (conflict) return sessionConflictResponse(conflict)
-      }
-      const created = await env.DB.prepare(
-        `INSERT INTO teacher_sessions
-           (teacher_id, course_id, title, starts_at, ends_at, meet_url_enc, created_at, kind, provider, started_at, host_last_seen_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
-      )
-        .bind(
-          room.id,
-          courseId,
-          title,
-          startsAt,
-          endsAt,
-          meetEnc,
-          Date.now(),
-          kind,
-          provider,
-          instant ? startsAt : null,
-          instant ? startsAt : null,
-        )
-        .run()
-      const sessionId = Number(created.meta.last_row_id)
-      if (libraryNote) {
-        try {
-          const attached = await boardStub(env, sessionId).fetch('https://board/note/attach', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-board-role': 'teacher' },
-            body: JSON.stringify({
-              noteId: libraryNote.id,
-              noteTitle: libraryNote.title,
-              teacherId: room.id,
-              tab: libraryNote.tab,
-              strokes: libraryNote.strokes,
-            }),
-          })
-          if (!attached.ok) throw new Error('attach failed')
-        } catch {
-          await env.DB.prepare('DELETE FROM teacher_sessions WHERE id = ?1').bind(sessionId).run().catch(() => {})
-          return json({ error: 'Could not open this note on the board. Try again.' }, 502)
-        }
-      }
-      return json({ ok: true, id: sessionId, kind, provider, courseId, noteId: libraryNote?.id ?? null })
+      return createTeacherSession(env, room, state, await readJson<NewSessionBody>(request))
     }
 
     const teacherSessionAction = path.match(/^\/api\/teacher\/sessions\/(\d+)\/(start|end|heartbeat|leave)$/)
@@ -9248,18 +9302,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
 
     const teacherSessionDelete = path.match(/^\/api\/teacher\/sessions\/(\d+)$/)
     if (teacherSessionDelete && method === 'DELETE') {
-      const sessionId = Number(teacherSessionDelete[1])
-      const row = await env.DB.prepare('SELECT kind FROM teacher_sessions WHERE id = ?1 AND teacher_id = ?2')
-        .bind(sessionId, room.id)
-        .first<{ kind: string }>()
-      await env.DB.prepare('DELETE FROM teacher_sessions WHERE id = ?1 AND teacher_id = ?2')
-        .bind(sessionId, room.id)
-        .run()
-      // Deleting a board session also deletes its strokes and page images.
-      if (row?.kind === 'board' && env.BOARD) {
-        await boardStub(env, sessionId).fetch('https://board/wipe', { method: 'POST' })
-      }
-      if (row?.kind === 'board') await dropInvite(env, `board:${sessionId}`).catch(() => {})
+      await deleteTeacherSession(env, room.id, Number(teacherSessionDelete[1]))
       return json({ ok: true })
     }
 

@@ -50,6 +50,7 @@ export const HOMEWORK_SCHEMA = [
      mark         TEXT,
      feedback     TEXT,
      reviewed_at  INTEGER,
+     reviewed_by  TEXT,
      updated_at   INTEGER NOT NULL,
      PRIMARY KEY (homework_id, user_id)
    )`,
@@ -126,10 +127,10 @@ export const TAKE_BACK_SQL = `UPDATE homework_submissions SET status = 'draft', 
 
 /**
  * Mark the work or ask for it again — only the version the teacher was looking at.
- * ?1 homework, ?2 user, ?3 new status, ?4 mark, ?5 feedback, ?6 now, ?7 submitted_at seen
+ * ?1 homework, ?2 user, ?3 new status, ?4 mark, ?5 feedback, ?6 now, ?7 submitted_at seen, ?8 marker
  */
 export const REVIEW_SQL = `UPDATE homework_submissions
-  SET status = ?3, mark = ?4, feedback = ?5, reviewed_at = ?6, updated_at = ?6
+  SET status = ?3, mark = ?4, feedback = ?5, reviewed_at = ?6, updated_at = ?6, reviewed_by = ?8
   WHERE homework_id = ?1 AND user_id = ?2 AND status IN ('submitted', 'graded') AND submitted_at = ?7`
 
 /** Marks count as done on the student's activity graph. ?1 user, ?2 homework, ?3 now */

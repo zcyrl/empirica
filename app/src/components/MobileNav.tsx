@@ -46,6 +46,14 @@ const teacherItems = [
   { to: '/profile', icon: UserCircle, label: 'Profile' },
 ]
 
+const assistantItems = [
+  { to: '/assistant', icon: ClipboardList, label: 'Homework' },
+  { to: '/assistant/students', icon: UsersRound, label: 'Students' },
+  { to: '/assistant/sessions', icon: Video, label: 'Sessions' },
+  { to: '/dashboard', icon: LayoutDashboard, label: 'Student view' },
+  { to: '/profile', icon: UserCircle, label: 'Profile' },
+]
+
 export default function MobileNav() {
   const user = useAuthStore((s) => s.user)
   const location = useLocation()
@@ -53,7 +61,14 @@ export default function MobileNav() {
   const isAdmin = user?.isAdmin === true
   const teacher = isTeacher(user)
   const inTeacherArea = location.pathname.startsWith('/teacher')
-  const items = inTeacherArea ? teacherItems : studentItems
+  const inAssistantArea = location.pathname.startsWith('/assistant')
+  const items = inTeacherArea
+    ? teacherItems
+    : inAssistantArea
+      ? assistantItems
+      : user?.role === 'assistant'
+        ? [{ to: '/assistant', icon: ClipboardPlus, label: 'Assistant' }, ...studentItems]
+        : studentItems
 
   return (
     <nav
@@ -72,7 +87,7 @@ export default function MobileNav() {
         className="flex flex-1 items-stretch justify-around overflow-x-auto no-scrollbar py-1"
       >
         {items.map(({ to, icon: Icon, label }) => {
-          const end = to === '/teacher' || to === '/dashboard'
+          const end = to === '/teacher' || to === '/dashboard' || to === '/assistant'
           const tourId = `mobile-${to.replace(/^\//, '').replace(/\//g, '-')}`
           return (
             <NavLink
