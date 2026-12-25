@@ -1,27 +1,27 @@
-import { FormEvent, useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Pencil, Trash2 } from 'lucide-react'
 import { api } from '../../lib/api'
-import { dateInputFromDue, dueFromDateInput, formatBytes, formatDay } from '../../lib/homework'
+import { formatBytes, formatDay } from '../../lib/homework'
 import { useToastStore } from '../../store/toastStore'
 import type { Course, HomeworkItem } from '../../lib/types'
 import Splash from '../../components/Splash'
 import CourseFilterSelect from '../../components/CourseFilterSelect'
+import HomeworkForm from '../../components/HomeworkForm'
+import HomeworkMaterials from '../../components/HomeworkMaterials'
 import HomeworkReview from '../../components/HomeworkReview'
 
 export default function Homework() {
   const push = useToastStore((s) => s.push)
   const [courses, setCourses] = useState<Course[] | null>(null)
-  const [courseId, setCourseId] = useState<number | null>(null)
   const [filterCourseId, setFilterCourseId] = useState<number | null>(null)
   const [items, setItems] = useState<HomeworkItem[] | null>(null)
   const [storage, setStorage] = useState<{ usedBytes: number; limitBytes: number } | null>(null)
   const [editing, setEditing] = useState<HomeworkItem | null>(null)
   const [confirmId, setConfirmId] = useState<number | null>(null)
   const [params, setParams] = useSearchParams()
-  const [title, setTitle] = useState('')
-  const [description, setDescription] = useState('')
-  const [dueAt, setDueAt] = useState('')
+  /** Bumped to start the form over. */
+  const [formKey, setFormKey] = useState(0)
   const [busy, setBusy] = useState(false)
 
   const reload = useCallback(() => {
@@ -38,47 +38,20 @@ export default function Homework() {
 
   useEffect(() => {
     api<Course[]>('/api/teacher/my-courses')
-      .then((cs) => {
-        setCourses(cs)
-        if (cs.length > 0) setCourseId(cs[0].id)
-      })
+      .then(setCourses)
       .catch((e) => push(e instanceof Error ? e.message : 'Failed to load courses', 'err'))
     reload()
   }, [push, reload])
 
-  const clearForm = () => {
+  const resetForm = () => {
     setEditing(null)
-    setTitle('')
-    setDescription('')
-    setDueAt('')
+    setFormKey((k) => k + 1)
+    reload()
   }
 
   const startEdit = (h: HomeworkItem) => {
     setEditing(h)
-    setCourseId(h.courseId)
-    setTitle(h.title)
-    setDescription(h.description ?? '')
-    setDueAt(dateInputFromDue(h.dueAt))
     document.getElementById('homework-form')?.scrollIntoView({ block: 'start' })
-  }
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault()
-    if (!courseId) return
-    setBusy(true)
-    try {
-      await api(editing ? `/api/teacher/homework/${editing.id}` : '/api/teacher/homework', {
-        method: editing ? 'PUT' : 'POST',
-        body: JSON.stringify({ courseId, title, description, dueAt: dueFromDateInput(dueAt) }),
-      })
-      push(editing ? 'Homework updated.' : 'Homework assigned. Your students have been notified.')
-      clearForm()
-      reload()
-    } catch (err) {
-      push(err instanceof Error ? err.message : 'Could not save the homework', 'err')
-    } finally {
-      setBusy(false)
-    }
   }
 
   const remove = async (h: HomeworkItem) => {
@@ -86,8 +59,8 @@ export default function Homework() {
     try {
       await api(`/api/teacher/homework/${h.id}`, { method: 'DELETE' })
       push('Homework deleted.')
-      if (editing?.id === h.id) clearForm()
-      reload()
+      if (editing?.id === h.id) resetForm()
+      else reload()
     } catch (err) {
       push(err instanceof Error ? err.message : 'Could not delete the homework', 'err')
     } finally {
@@ -123,69 +96,19 @@ export default function Homework() {
       </header>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <form id="homework-form" onSubmit={submit} className="rounded-card border border-border bg-surface/80 h-fit p-6">
-          <label className="font-ui block text-[12.5px] font-semibold text-muted">
-            Course
-            <select
-              value={courseId ?? ''}
-              disabled={editing !== null}
-              onChange={(e) => setCourseId(Number(e.target.value))}
-              className="border-border bg-bg mt-1.5 w-full rounded-lg border px-3 py-2.5 text-[14px] outline-none focus:border-accent"
-            >
-              {courses.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                  {c.status && c.status !== 'approved' ? ` — ${c.status === 'pending' ? 'Pending verification' : 'Rejected'}` : ''}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="font-ui mt-4 block text-[12.5px] font-semibold text-muted">
-            Homework title
-            <input
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Worksheet 3 — Cell division"
-              className="border-border bg-bg mt-1.5 w-full rounded-lg border px-3 py-2.5 text-[14px] outline-none placeholder:text-muted/50 focus:border-accent"
-            />
-          </label>
-          <label className="font-ui mt-4 block text-[12.5px] font-semibold text-muted">
-            Instructions (optional)
-            <textarea
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              rows={3}
-              placeholder="What the students should do"
-              className="border-border bg-bg mt-1.5 w-full rounded-lg border px-3 py-2.5 text-[14px] outline-none placeholder:text-muted/50 focus:border-accent"
-            />
-          </label>
-          <label className="font-ui mt-4 block text-[12.5px] font-semibold text-muted">
-            Due by the end of (optional)
-            <input
-              type="date"
-              value={dueAt}
-              onChange={(e) => setDueAt(e.target.value)}
-              className="border-border bg-bg mt-1.5 w-full rounded-lg border px-3 py-2.5 text-[14px] outline-none focus:border-accent"
-            />
-          </label>
-          <button
-            type="submit"
-            disabled={busy || !courseId}
-            className="bg-accent hover:bg-accent-hover font-ui mt-5 w-full rounded-lg py-2.5 text-[14px] font-semibold text-white disabled:opacity-60 dark:text-bg"
-          >
-            {editing ? (busy ? 'Saving…' : 'Save changes') : busy ? 'Assigning…' : 'Assign homework'}
-          </button>
-          {editing && (
-            <button
-              type="button"
-              onClick={clearForm}
-              className="text-muted hover:text-text font-ui mt-2 min-h-10 w-full cursor-pointer text-[13px] font-semibold"
-            >
-              Cancel editing
-            </button>
-          )}
-        </form>
+        <HomeworkForm
+          key={`${editing?.id ?? 'new'}-${formKey}`}
+          courses={courses.map((c) => ({
+            id: c.id,
+            name: c.name,
+            note: c.status === 'pending' ? 'Pending verification' : c.status === 'rejected' ? 'Rejected' : undefined,
+          }))}
+          base="/api/teacher/homework"
+          editing={editing}
+          onSaved={resetForm}
+          onChanged={reload}
+          onCancel={resetForm}
+        />
 
         <div className="rounded-card border border-border bg-surface/80 p-6">
           <div className="flex flex-wrap items-end justify-between gap-3">
@@ -237,6 +160,7 @@ export default function Homework() {
                       </button>
                     </div>
                   </div>
+                  <HomeworkMaterials materials={h.materials} base={`/api/teacher/homework/${h.id}`} />
                   {confirmId === h.id ? (
                     <div role="alert" className="font-ui mt-2 rounded-lg border border-red-500/40 bg-red-500/5 p-3 text-[12.5px]">
                       <p>Delete this homework and everything students handed in for it? This cannot be undone.</p>
@@ -278,7 +202,7 @@ export default function Homework() {
           </div>
           {storage && (
             <p className="font-ui text-muted border-border/60 border-t pt-3 text-[12px]">
-              Student files use {formatBytes(storage.usedBytes)} of {formatBytes(storage.limitBytes)}. Deleting old homework frees space.
+              Homework files use {formatBytes(storage.usedBytes)} of {formatBytes(storage.limitBytes)}. Deleting old homework frees space.
             </p>
           )}
         </div>

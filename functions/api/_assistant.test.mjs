@@ -41,6 +41,16 @@ test('an assistant sees only the courses, students, homework and sessions they h
   }
 })
 
+test('an assistant may change only the homework they set', () => {
+  const d = db()
+  assert.equal(all(d, HOMEWORK_COURSE_SQL, 'as', 1)[0].mine, 0)
+  assert.equal(all(d, HOMEWORK_SQL, 'as')[0].mine, 0)
+  d.exec("INSERT INTO homework (id, course_id, teacher_id, title, created_at) VALUES (9,1,'as','Mine',2)")
+  assert.equal(all(d, HOMEWORK_COURSE_SQL, 'as', 9)[0].mine, 1)
+  d.exec('DELETE FROM course_assistants')
+  assert.equal(all(d, HOMEWORK_COURSE_SQL, 'as', 9).length, 0, 'even their own, once the course is taken away')
+})
+
 test('contact details and payments are never selected', () => {
   const [student] = all(db(), STUDENTS_SQL, 'as')
   for (const key of ['email', 'whatsapp', 'price_paid']) assert.equal(key in student, false, key)

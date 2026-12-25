@@ -6,6 +6,7 @@ import { formatDay, formatMoment } from '../lib/homework'
 import { useToastStore } from '../store/toastStore'
 import type { HomeworkItem, HomeworkStudent } from '../lib/types'
 import HomeworkFiles from './HomeworkFiles'
+import HomeworkMaterials from './HomeworkMaterials'
 import Splash from './Splash'
 
 const LABEL = { submitted: 'To mark', graded: 'Marked', returned: 'Redoing', draft: 'Not handed in' }
@@ -144,6 +145,9 @@ export default function HomeworkReview({
           {homework.courseName} · {homework.dueAt ? `Due ${formatDay(homework.dueAt)}` : 'No due date'}
           {rows && ` · ${handedIn.length} of ${rows.length} handed in`}
         </p>
+        <div className="max-w-xl">
+          <HomeworkMaterials materials={homework.materials} base={url} />
+        </div>
       </header>
 
       {failed ? (

@@ -9,7 +9,7 @@
  */
 
 import { readJson } from './_http.js'
-import { ensureHomeworkSchema, handleTeacherHomework, type HomeworkCtx } from './_homework'
+import { ensureHomeworkSchema, handleTeacherHomework, homeworkMaterials, type HomeworkCtx } from './_homework'
 import type { Env } from './[[route]]'
 import {
   ASSISTANT_SCHEMA,
@@ -68,9 +68,11 @@ export async function handleAssistantRoute(ctx: AssistantCtx): Promise<Response>
       })),
     )
 
-  if (path === '/api/assistant/homework' && method === 'GET')
+  if (path === '/api/assistant/homework' && method === 'GET') {
+    const rows = await all(HOMEWORK_SQL)
+    const materials = await homeworkMaterials(env, rows.map((r) => r.id as number))
     return json(
-      (await all(HOMEWORK_SQL)).map((r) => ({
+      rows.map((r) => ({
         id: r.id,
         title: r.title,
         description: r.description,
@@ -82,18 +84,53 @@ export async function handleAssistantRoute(ctx: AssistantCtx): Promise<Response>
         studentCount: r.students,
         toMark: r.to_mark,
         graded: r.graded,
+        mine: r.mine === 1,
+        materials: materials.get(r.id as number) ?? [],
       })),
     )
+  }
+
+  if (path === '/api/assistant/homework' && method === 'POST') {
+    const body = await readJson(request, 20_000)
+    const course = await env.DB.prepare(COURSE_SQL)
+      .bind(user.id, Number(body.courseId) || 0)
+      .first<{ id: number; name: string; teacher_id: number; teacher_user_id: string | null }>()
+    if (!course) return json({ error: 'You do not assist this course.' }, 403)
+    if (!(await ctx.checkRate(env, `assistant-homework:${user.id}`, 30, DAY_MS)))
+      return json({ error: 'You have set a lot of homework today. Try again tomorrow.' }, 429)
+    const res = await handleTeacherHomework({
+      ...ctx,
+      path: '/api/teacher/homework',
+      teacherId: course.teacher_id,
+      // The checked course id, not whatever the body might say twice.
+      request: new Request(request.url, { method: 'POST', body: JSON.stringify({ ...body, courseId: course.id }) }),
+    })
+    if (res.ok && course.teacher_user_id)
+      ctx.background(
+        ctx
+          .notify(course.teacher_user_id, 'homework', 'Your assistant set homework', `${clean(body.title, 160)} — ${course.name}`, '/teacher/homework')
+          .catch((err) => console.error('assistant homework notification failed', err)),
+      )
+    return res
+  }
 
   // Reading and marking hand-ins is the teacher's own code, for this one homework only.
-  const work = path.match(/^\/api\/assistant\/homework\/(\d+)\/(submissions|review|files\/[a-f0-9]{32})$/)
-  if (work && method === (work[2] === 'review' ? 'POST' : 'GET')) {
+  // Changing the homework itself is limited to what this assistant set; deleting stays with the teacher.
+  const work = path.match(/^\/api\/assistant\/homework\/(\d+)(?:\/(submissions|review|materials|(?:files|materials)\/[a-f0-9]{32}))?$/)
+  const part = work?.[2] ?? ''
+  const marking = method === (part === 'review' ? 'POST' : 'GET') && part !== '' && part !== 'materials'
+  const editing =
+    (method === 'PUT' && part === '') ||
+    (method === 'POST' && part === 'materials') ||
+    (method === 'DELETE' && part.startsWith('materials/'))
+  if (work && (marking || editing)) {
     const course = await env.DB.prepare(HOMEWORK_COURSE_SQL)
       .bind(user.id, Number(work[1]))
-      .first<{ id: number; teacher_id: number }>()
+      .first<{ id: number; teacher_id: number; mine: number }>()
     if (!course) return json({ error: 'Homework not found.' }, 404)
+    if (editing && course.mine !== 1) return json({ error: 'Only the teacher can change homework you did not set.' }, 403)
     return handleTeacherHomework({
-      ...ctx, path: `/api/teacher/homework/${work[1]}/${work[2]}`, teacherId: course.teacher_id,
+      ...ctx, path: `/api/teacher/homework/${work[1]}${part && `/${part}`}`, teacherId: course.teacher_id,
     })
   }
 

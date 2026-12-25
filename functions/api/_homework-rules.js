@@ -14,6 +14,10 @@ export const HOMEWORK_LIMITS = {
   fileBytes: 10 * MB,
   filesPerSubmission: 10,
   submissionBytes: 25 * MB,
+  /** What the teacher or assistant attaches to one homework. */
+  materialFiles: 5,
+  materialLinks: 5,
+  materialBytes: 25 * MB,
   /** All homework files across one teacher's courses. */
   teacherBytes: 500 * MB,
   /** Whole platform. Boards, live rooms and notes share the same free 5 GB. */
@@ -30,7 +34,7 @@ export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordproc
 
 /**
  * Tables, created on first use so a deploy never depends on a manual migration.
- * Same statements as server/schema.sql and the 2026-12-25 migration.
+ * Same statements as server/schema.sql and the 2026-12-25 migrations.
  */
 export const HOMEWORK_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS homework_completions (
@@ -67,6 +71,19 @@ export const HOMEWORK_SCHEMA = [
    )`,
   'CREATE INDEX IF NOT EXISTS idx_homework_files_owner ON homework_files(homework_id, user_id)',
   'CREATE INDEX IF NOT EXISTS idx_homework_files_user ON homework_files(user_id)',
+  // Worksheets and links set with the homework. They belong to the course, not to
+  // whoever uploaded them, so deleting that account keeps them.
+  `CREATE TABLE IF NOT EXISTS homework_materials (
+     id          TEXT PRIMARY KEY,
+     homework_id INTEGER NOT NULL,
+     name        TEXT NOT NULL,
+     url         TEXT,
+     mime        TEXT,
+     size        INTEGER NOT NULL DEFAULT 0,
+     ready       INTEGER NOT NULL DEFAULT 0,
+     created_at  INTEGER NOT NULL
+   )`,
+  'CREATE INDEX IF NOT EXISTS idx_homework_materials_homework ON homework_materials(homework_id)',
   `CREATE TABLE IF NOT EXISTS homework_storage (
      homework_id INTEGER PRIMARY KEY,
      bytes       INTEGER NOT NULL DEFAULT 0
@@ -92,6 +109,25 @@ export const RESERVE_FILE_SQL = `INSERT INTO homework_files (id, homework_id, us
     AND ${TEACHER_BYTES} + ?6 <= ?10
     AND (SELECT COALESCE(SUM(bytes), 0) FROM homework_storage) + ?6 <= ?11`
 
+/** ?1 homework, ?2 file id, ?3 name, ?4 mime, ?5 size, ?6 now, ?7 files, ?8 per homework, ?9 teacher, ?10 platform */
+export const RESERVE_MATERIAL_SQL = `INSERT INTO homework_materials (id, homework_id, name, mime, size, ready, created_at)
+  SELECT ?2, ?1, ?3, ?4, ?5, 0, ?6
+  WHERE EXISTS (SELECT 1 FROM homework WHERE id = ?1)
+    AND (SELECT COUNT(*) FROM homework_materials WHERE homework_id = ?1 AND url IS NULL) < ?7
+    AND (SELECT COALESCE(SUM(size), 0) FROM homework_materials WHERE homework_id = ?1) + ?5 <= ?8
+    AND ${TEACHER_BYTES} + ?5 <= ?9
+    AND (SELECT COALESCE(SUM(bytes), 0) FROM homework_storage) + ?5 <= ?10`
+
+/** Replace the links of a homework, kept in order. ?1 homework, then ?2 JSON [{name, url}], ?3 now */
+export const CLEAR_LINKS_SQL = 'DELETE FROM homework_materials WHERE homework_id = ?1 AND url IS NOT NULL'
+export const ADD_LINKS_SQL = `INSERT INTO homework_materials (id, homework_id, name, url, ready, created_at)
+  SELECT lower(hex(randomblob(16))), ?1, json_extract(value, '$.name'), json_extract(value, '$.url'), 1, ?3 + key
+  FROM json_each(?2)`
+
+/** ?1 JSON list of homework ids */
+export const MATERIALS_SQL = `SELECT id, homework_id, name, url, mime, size FROM homework_materials
+  WHERE ready = 1 AND homework_id IN (SELECT value FROM json_each(?1)) ORDER BY url IS NOT NULL, created_at, id`
+
 /** Why a reservation was refused. ?1 homework, ?2 user */
 export const USAGE_SQL = `SELECT
     (SELECT status FROM homework_submissions WHERE homework_id = ?1 AND user_id = ?2) AS status,
@@ -101,7 +137,8 @@ export const USAGE_SQL = `SELECT
 
 /** Recount instead of adding, so the counter heals itself. ?1 homework */
 export const RECOUNT_STORAGE_SQL = `INSERT INTO homework_storage (homework_id, bytes)
-  VALUES (?1, (SELECT COALESCE(SUM(size), 0) FROM homework_files WHERE homework_id = ?1))
+  VALUES (?1, (SELECT COALESCE(SUM(size), 0) FROM homework_files WHERE homework_id = ?1)
+            + (SELECT COALESCE(SUM(size), 0) FROM homework_materials WHERE homework_id = ?1))
   ON CONFLICT (homework_id) DO UPDATE SET bytes = excluded.bytes`
 
 /** The bytes arrived; only counts while the work is still being edited. ?1 file, ?2 homework, ?3 user */
@@ -174,6 +211,31 @@ export function cleanLongText(raw, max) {
   // eslint-disable-next-line no-control-regex
   const s = raw.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim()
   return s ? s.slice(0, max) : null
+}
+
+/**
+ * Links to share with a class: web addresses only, never javascript: or logins.
+ *
+ * @param {unknown} raw
+ * @param {number} [max]
+ * @returns {{ name: string, url: string }[] | null} null when the input is not valid
+ */
+export function parseLinks(raw, max = HOMEWORK_LIMITS.materialLinks) {
+  if (!Array.isArray(raw) || raw.length > max) return null
+  const links = new Map()
+  for (const item of raw) {
+    const text = typeof item === 'string' ? item.trim() : ''
+    if (!text || text.length > 2000) return null
+    let url
+    try {
+      url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(text) ? text : `https://${text}`)
+    } catch {
+      return null
+    }
+    if (!['https:', 'http:'].includes(url.protocol) || !url.hostname.includes('.') || url.username || url.password) return null
+    links.set(url.href, { name: url.hostname.replace(/^www\./, ''), url: url.href })
+  }
+  return [...links.values()]
 }
 
 /** null = no due date; undefined = invalid. */

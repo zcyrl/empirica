@@ -2,7 +2,7 @@
  * Homework API: assign, hand in, mark.
  *
  *   Student  /api/me/homework[...]        list, tick off, files, submit, unsubmit
- *   Teacher  /api/teacher/homework[...]   assign, edit, delete, see work, mark, storage
+ *   Teacher  /api/teacher/homework[...]   assign, attach, edit, delete, see work, mark, storage
  *
  * The main router authenticates the user (and resolves the teacher's room)
  * before calling in. Rules and SQL are in _homework-rules.js.
@@ -12,7 +12,9 @@ import { readJson } from './_http.js'
 import { accessibleCourseIds, courseAccess, type CourseAccessResult } from './_access'
 import type { Env } from './[[route]]'
 import {
+  ADD_LINKS_SQL,
   ANSWER_MAX_CHARS,
+  CLEAR_LINKS_SQL,
   COMPLETE_SQL,
   ENSURE_DRAFT_SQL,
   FEEDBACK_MAX_CHARS,
@@ -20,9 +22,11 @@ import {
   HOMEWORK_LIMITS,
   HOMEWORK_SCHEMA,
   MARK_MAX_CHARS,
+  MATERIALS_SQL,
   RECOUNT_STORAGE_SQL,
   REMOVE_FILE_SQL,
   RESERVE_FILE_SQL,
+  RESERVE_MATERIAL_SQL,
   REVIEW_SQL,
   STALE_UPLOAD_MS,
   SUBMIT_SQL,
@@ -31,6 +35,7 @@ import {
   cleanFileName,
   cleanLongText,
   parseDueAt,
+  parseLinks,
   reserveError,
   sniffHomeworkFile,
 } from './_homework-rules.js'
@@ -68,16 +73,22 @@ interface SubmissionRow {
   reviewed_at: number | null
   reviewed_by: string | null
 }
-interface FileRow {
+interface StoredFile {
   id: string
-  homework_id: number
-  user_id: string
   name: string
   mime: string
   size: number
 }
+interface FileRow extends StoredFile {
+  homework_id: number
+  user_id: string
+}
+interface MaterialRow extends StoredFile {
+  homework_id: number
+  url: string | null
+}
 
-const UPLOAD_RE = /^\/api\/me\/homework\/(\d+)\/files$/
+const UPLOAD_RE = /^\/api\/(?:me\/homework\/\d+\/files|(?:teacher|assistant)\/homework\/\d+\/materials)$/
 
 /** Raw file uploads skip the shared JSON size/flood limits; they have their own. */
 export const isHomeworkUpload = (path: string, method: string) => method === 'POST' && UPLOAD_RE.test(path)
@@ -126,6 +137,7 @@ const homeworkRowDeletes = (env: Env, where: string, bind: number) =>
   [
     `DELETE FROM homework_files WHERE homework_id IN (SELECT id FROM homework WHERE ${where})`,
     `DELETE FROM homework_submissions WHERE homework_id IN (SELECT id FROM homework WHERE ${where})`,
+    `DELETE FROM homework_materials WHERE homework_id IN (SELECT id FROM homework WHERE ${where})`,
     `DELETE FROM homework_storage WHERE homework_id IN (SELECT id FROM homework WHERE ${where})`,
     `DELETE FROM homework_completions WHERE homework_id IN (SELECT id FROM homework WHERE ${where})`,
     `DELETE FROM homework WHERE ${where}`,
@@ -197,7 +209,102 @@ const mapSubmission = (s: SubmissionRow, files: FileRow[]) => ({
   files: files.map(mapFile),
 })
 
-async function serveFile(ctx: HomeworkCtx, homeworkId: number, file: FileRow | null, download: boolean): Promise<Response> {
+/** Worksheets and links set with each homework, keyed by homework id. */
+export async function homeworkMaterials(env: Env, homeworkIds: number[]) {
+  const byHomework = new Map<number, { id: string; name: string; url: string | null; mime: string; size: number }[]>()
+  if (!homeworkIds.length) return byHomework
+  const { results } = await env.DB.prepare(MATERIALS_SQL).bind(JSON.stringify(homeworkIds)).all<MaterialRow>()
+  for (const m of results || [])
+    byHomework.set(m.homework_id, [
+      ...(byHomework.get(m.homework_id) || []),
+      { id: m.id, name: m.name, url: m.url, mime: m.mime ?? '', size: m.size },
+    ])
+  return byHomework
+}
+
+async function serveMaterial(ctx: HomeworkCtx, homeworkId: number, id: string): Promise<Response> {
+  const file = await ctx.env.DB.prepare(
+    'SELECT * FROM homework_materials WHERE id = ?1 AND homework_id = ?2 AND ready = 1 AND url IS NULL',
+  )
+    .bind(id, homeworkId)
+    .first<MaterialRow>()
+  return serveFile(ctx, homeworkId, file, new URL(ctx.request.url).searchParams.has('download'))
+}
+
+/** Check an uploaded file; a Response is the reason it was refused. */
+async function readUpload(ctx: HomeworkCtx): Promise<Response | { buf: ArrayBuffer; name: string; mime: string }> {
+  const { request, env, json, user } = ctx
+  if (!(await ctx.checkRate(env, `homework-file:user:${user.id}`, 60, 10 * 60 * 1000)))
+    return json({ error: 'Too many uploads. Please wait a few minutes.' }, 429)
+  const tooBig = () => json({ error: `Each file can be up to ${HOMEWORK_LIMITS.fileBytes / 1_000_000} MB.` }, 413)
+  if (Number(request.headers.get('content-length') || 0) > HOMEWORK_LIMITS.fileBytes) return tooBig()
+  const buf = await request.arrayBuffer()
+  if (buf.byteLength > HOMEWORK_LIMITS.fileBytes) return tooBig()
+  if (buf.byteLength === 0) return json({ error: 'This file is empty.' }, 400)
+  const name = cleanFileName(new URL(request.url).searchParams.get('name'))
+  const mime = sniffHomeworkFile(new Uint8Array(buf, 0, Math.min(16, buf.byteLength)), name)
+  if (!mime) return json({ error: 'Attach a PDF, a photo (JPG, PNG, WebP) or a Word document (.docx).' }, 415)
+  return { buf, name, mime }
+}
+
+async function storeFile(env: Env, homeworkId: number, id: string, buf: ArrayBuffer): Promise<boolean> {
+  try {
+    return (await filesStub(env, homeworkId).fetch(`/files/${id}`, { method: 'PUT', body: buf })).ok
+  } catch (err) {
+    console.error('homework upload failed', err)
+    return false
+  }
+}
+
+/** Attach a worksheet to a homework. The caller has checked who may do this. */
+async function addMaterial(ctx: HomeworkCtx, homeworkId: number): Promise<Response> {
+  const { env, json } = ctx
+  if (!env.HOMEWORK) return json({ error: 'File uploads are not available yet. Add a link instead.' }, 503)
+  const upload = await readUpload(ctx)
+  if (upload instanceof Response) return upload
+  const { buf, name, mime } = upload
+  const now = Date.now()
+
+  const stale = await env.DB.prepare('SELECT id FROM homework_materials WHERE homework_id = ?1 AND ready = 0 AND created_at < ?2')
+    .bind(homeworkId, now - STALE_UPLOAD_MS)
+    .all<{ id: string }>()
+  const staleIds = (stale.results || []).map((r) => r.id)
+  if (staleIds.length && (await removeStoredFiles(env, homeworkId, staleIds)))
+    await env.DB.batch(staleIds.map((id) => env.DB.prepare('DELETE FROM homework_materials WHERE id = ?1').bind(id)))
+
+  const id = crypto.randomUUID().replace(/-/g, '')
+  const L = HOMEWORK_LIMITS
+  const [reserved] = await env.DB.batch([
+    env.DB.prepare(RESERVE_MATERIAL_SQL).bind(
+      homeworkId, id, name, mime, buf.byteLength, now, L.materialFiles, L.materialBytes, L.teacherBytes, L.platformBytes,
+    ),
+    env.DB.prepare(RECOUNT_STORAGE_SQL).bind(homeworkId),
+  ])
+  if (!reserved.meta.changes) {
+    const used = await env.DB.prepare(
+      'SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM homework_materials WHERE homework_id = ?1 AND url IS NULL',
+    )
+      .bind(homeworkId)
+      .first<{ n: number; bytes: number }>()
+    if ((used?.n ?? 0) >= L.materialFiles) return json({ error: `You can attach up to ${L.materialFiles} files. Add a link for the rest.` }, 413)
+    if ((used?.bytes ?? 0) + buf.byteLength > L.materialBytes)
+      return json({ error: `Files for one homework can total up to ${L.materialBytes / 1_000_000} MB. Add a link instead.` }, 413)
+    return json({ error: 'Homework storage is full. Delete old homework to free space, or add a link instead.' }, 507)
+  }
+
+  const stored = await storeFile(env, homeworkId, id, buf)
+  if (!stored || !(await env.DB.prepare('UPDATE homework_materials SET ready = 1 WHERE id = ?1').bind(id).run()).meta.changes) {
+    await removeStoredFiles(env, homeworkId, [id])
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM homework_materials WHERE id = ?1').bind(id),
+      env.DB.prepare(RECOUNT_STORAGE_SQL).bind(homeworkId),
+    ])
+    return json({ error: 'Could not store the file. Try again.' }, 502)
+  }
+  return json({ id, name, url: null, mime, size: buf.byteLength })
+}
+
+async function serveFile(ctx: HomeworkCtx, homeworkId: number, file: StoredFile | null, download: boolean): Promise<Response> {
   const { env, json } = ctx
   if (!file || !env.HOMEWORK) return json({ error: 'File not found.' }, 404)
   let res: Response
@@ -226,7 +333,7 @@ async function serveFile(ctx: HomeworkCtx, homeworkId: number, file: FileRow | n
 /* ───────────────────────────── student ───────────────────────────── */
 
 export async function handleStudentHomework(ctx: StudentCtx): Promise<Response> {
-  const { request, env, path, method, json, user, checkRate } = ctx
+  const { request, env, path, method, json, user } = ctx
   await ensureHomeworkSchema(env)
 
   if (path === '/api/me/homework') {
@@ -248,6 +355,7 @@ export async function handleStudentHomework(ctx: StudentCtx): Promise<Response> 
     ])
     const subs = new Map((submissions.results as unknown as SubmissionRow[]).map((s) => [s.homework_id, s]))
     const allFiles = files.results as unknown as FileRow[]
+    const materials = await homeworkMaterials(env, (homework.results as { id: number }[]).map((r) => r.id))
     return json(
       (homework.results as Record<string, unknown>[])
         .filter((r) => !allowed || allowed.has(r.course_id as number))
@@ -264,14 +372,15 @@ export async function handleStudentHomework(ctx: StudentCtx): Promise<Response> 
             teacherName: r.teacher_name,
             completed: r.completed_at !== null,
             completedAt: r.completed_at,
+            materials: materials.get(r.id as number) ?? [],
             submission: sub ? mapSubmission(sub, allFiles.filter((f) => f.homework_id === r.id)) : null,
           }
         }),
     )
   }
 
-  const m = path.match(/^\/api\/me\/homework\/(\d+)\/(toggle|submit|unsubmit|files)(?:\/([a-f0-9]{32}))?$/)
-  if (!m || (m[3] && m[2] !== 'files')) return json({ error: 'Not found' }, 404)
+  const m = path.match(/^\/api\/me\/homework\/(\d+)\/(toggle|submit|unsubmit|files|materials)(?:\/([a-f0-9]{32}))?$/)
+  if (!m || (m[3] && m[2] !== 'files' && m[2] !== 'materials')) return json({ error: 'Not found' }, 404)
   const homeworkId = Number(m[1])
   const action = m[2]
   const fileId = m[3]
@@ -284,6 +393,11 @@ export async function handleStudentHomework(ctx: StudentCtx): Promise<Response> 
   if (!hw) return json({ error: 'Homework not found.' }, 404)
   const denied = ctx.courseAccessDenied(await courseAccess(env, user.id, hw.course_id, user.is_admin === 1))
   if (denied) return denied
+
+  if (action === 'materials') {
+    if (!fileId || method !== 'GET') return json({ error: 'Method not allowed.' }, 405)
+    return serveMaterial(ctx, homeworkId, fileId)
+  }
 
   if (fileId && method === 'GET') {
     const file = await env.DB.prepare(
@@ -308,16 +422,9 @@ export async function handleStudentHomework(ctx: StudentCtx): Promise<Response> 
 
   if (action === 'files') {
     if (!env.HOMEWORK) return json({ error: 'File uploads are not available yet. Hand in a written answer instead.' }, 503)
-    if (!(await checkRate(env, `homework-file:user:${user.id}`, 60, 10 * 60 * 1000)))
-      return json({ error: 'Too many uploads. Please wait a few minutes.' }, 429)
-    const tooBig = () => json({ error: `Each file can be up to ${HOMEWORK_LIMITS.fileBytes / 1_000_000} MB.` }, 413)
-    if (Number(request.headers.get('content-length') || 0) > HOMEWORK_LIMITS.fileBytes) return tooBig()
-    const buf = await request.arrayBuffer()
-    if (buf.byteLength > HOMEWORK_LIMITS.fileBytes) return tooBig()
-    if (buf.byteLength === 0) return json({ error: 'This file is empty.' }, 400)
-    const name = cleanFileName(new URL(request.url).searchParams.get('name'))
-    const mime = sniffHomeworkFile(new Uint8Array(buf, 0, Math.min(16, buf.byteLength)), name)
-    if (!mime) return json({ error: 'Attach a PDF, a photo (JPG, PNG, WebP) or a Word document (.docx).' }, 415)
+    const upload = await readUpload(ctx)
+    if (upload instanceof Response) return upload
+    const { buf, name, mime } = upload
 
     // Drop reservations whose upload died half-way, so they do not eat the limit.
     const stale = await env.DB.prepare(
@@ -345,13 +452,7 @@ export async function handleStudentHomework(ctx: StudentCtx): Promise<Response> 
       return json({ error: refusal.error }, refusal.status)
     }
 
-    let stored = false
-    try {
-      const res = await filesStub(env, homeworkId).fetch(`/files/${id}`, { method: 'PUT', body: buf })
-      stored = res.ok
-    } catch (err) {
-      console.error('homework upload failed', err)
-    }
+    const stored = await storeFile(env, homeworkId, id, buf)
     const ready = stored && (await env.DB.prepare(FILE_READY_SQL).bind(id, homeworkId, user.id).run()).meta.changes > 0
     if (!ready) {
       if (stored) await removeStoredFiles(env, homeworkId, [id])
@@ -408,6 +509,8 @@ export async function handleStudentHomework(ctx: StudentCtx): Promise<Response> 
 
 /* ───────────────────────────── teacher ───────────────────────────── */
 
+const LINK_ERROR = `Add up to ${HOMEWORK_LIMITS.materialLinks} web links that start with https://`
+
 export async function handleTeacherHomework(ctx: TeacherCtx): Promise<Response> {
   const { request, env, path, method, json, clean, teacherId } = ctx
   await ensureHomeworkSchema(env)
@@ -428,6 +531,7 @@ export async function handleTeacherHomework(ctx: TeacherCtx): Promise<Response> 
     )
       .bind(teacherId, courseId)
       .all<Record<string, unknown>>()
+    const materials = await homeworkMaterials(env, (results || []).map((r) => r.id as number))
     return json(
       (results || []).map((r) => ({
         id: r.id,
@@ -441,6 +545,7 @@ export async function handleTeacherHomework(ctx: TeacherCtx): Promise<Response> 
         toMark: r.to_mark,
         graded: r.graded,
         bytes: r.bytes,
+        materials: materials.get(r.id as number) ?? [],
       })),
     )
   }
@@ -452,6 +557,8 @@ export async function handleTeacherHomework(ctx: TeacherCtx): Promise<Response> 
     if (!courseId || !title) return json({ error: 'Course and title are required.' }, 400)
     const dueAt = parseDueAt(body.dueAt)
     if (dueAt === undefined) return json({ error: 'Choose a valid due date.' }, 400)
+    const links = parseLinks(body.links ?? [])
+    if (!links) return json({ error: LINK_ERROR }, 400)
     const course = await env.DB.prepare('SELECT id, name FROM courses WHERE id = ?1 AND teacher_id = ?2')
       .bind(courseId, teacherId)
       .first<{ id: number; name: string }>()
@@ -462,6 +569,7 @@ export async function handleTeacherHomework(ctx: TeacherCtx): Promise<Response> 
     )
       .bind(courseId, ctx.user.id, title, cleanLongText(body.description, 2000), dueAt, now)
       .run()
+    if (links.length) await env.DB.prepare(ADD_LINKS_SQL).bind(added.meta.last_row_id, JSON.stringify(links), now).run()
     ctx.background(
       env.DB.prepare(
         `INSERT INTO notifications (user_id, type, title, body, link, read_at, created_at)
@@ -484,7 +592,7 @@ export async function handleTeacherHomework(ctx: TeacherCtx): Promise<Response> 
     return json({ usedBytes: row?.b ?? 0, limitBytes: HOMEWORK_LIMITS.teacherBytes })
   }
 
-  const m = path.match(/^\/api\/teacher\/homework\/(\d+)(?:\/(submissions|files|review)(?:\/([a-f0-9]{32}))?)?$/)
+  const m = path.match(/^\/api\/teacher\/homework\/(\d+)(?:\/(submissions|files|review|materials)(?:\/([a-f0-9]{32}))?)?$/)
   if (!m) return json({ error: 'Not found' }, 404)
   const homeworkId = Number(m[1])
   const hw = await env.DB.prepare(
@@ -500,6 +608,9 @@ export async function handleTeacherHomework(ctx: TeacherCtx): Promise<Response> 
     if (!title) return json({ error: 'Give the homework a title.' }, 400)
     const dueAt = parseDueAt(body.dueAt)
     if (dueAt === undefined) return json({ error: 'Choose a valid due date.' }, 400)
+    // Absent = leave the links alone.
+    const links = body.links === undefined ? undefined : parseLinks(body.links)
+    if (links === null) return json({ error: LINK_ERROR }, 400)
     await env.DB.batch([
       env.DB.prepare('UPDATE homework SET title = ?1, description = ?2, due_at = ?3 WHERE id = ?4').bind(
         title, cleanLongText(body.description, 2000), dueAt, homeworkId,
@@ -509,13 +620,31 @@ export async function handleTeacherHomework(ctx: TeacherCtx): Promise<Response> 
         `UPDATE homework_submissions SET late = CASE WHEN ?2 IS NOT NULL AND submitted_at > ?2 THEN 1 ELSE 0 END
          WHERE homework_id = ?1 AND submitted_at IS NOT NULL`,
       ).bind(homeworkId, dueAt),
+      ...(links
+        ? [
+            env.DB.prepare(CLEAR_LINKS_SQL).bind(homeworkId),
+            env.DB.prepare(ADD_LINKS_SQL).bind(homeworkId, JSON.stringify(links), Date.now()),
+          ]
+        : []),
     ])
     return json({ ok: true })
   }
 
   if (!m[2] && method === 'DELETE') {
     if (!(await deleteHomeworkWhere(env, 'id = ?1', homeworkId)))
-      return json({ error: 'Could not delete the students’ files. Try again.' }, 502)
+      return json({ error: 'Could not delete the stored files. Try again.' }, 502)
+    return json({ ok: true })
+  }
+
+  if (m[2] === 'materials') {
+    if (!m[3]) return method === 'POST' ? addMaterial(ctx, homeworkId) : json({ error: 'Method not allowed.' }, 405)
+    if (method === 'GET') return serveMaterial(ctx, homeworkId, m[3])
+    if (method !== 'DELETE') return json({ error: 'Method not allowed.' }, 405)
+    if (!(await removeStoredFiles(env, homeworkId, [m[3]]))) return json({ error: 'Could not remove the file. Try again.' }, 502)
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM homework_materials WHERE id = ?1 AND homework_id = ?2 AND url IS NULL').bind(m[3], homeworkId),
+      env.DB.prepare(RECOUNT_STORAGE_SQL).bind(homeworkId),
+    ])
     return json({ ok: true })
   }
 

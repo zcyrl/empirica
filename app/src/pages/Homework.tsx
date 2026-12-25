@@ -13,6 +13,7 @@ import {
 import { useToastStore } from '../store/toastStore'
 import type { HomeworkFile, HomeworkItem } from '../lib/types'
 import HomeworkFiles from '../components/HomeworkFiles'
+import HomeworkMaterials from '../components/HomeworkMaterials'
 import Splash from '../components/Splash'
 
 const errorText = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback)
@@ -58,7 +59,7 @@ function HomeworkCard({ item, onChange }: { item: HomeworkItem; onChange: () => 
     for (const [i, file] of picked.slice(0, room).entries()) {
       setUploading(picked.length > 1 ? `Uploading ${i + 1} of ${Math.min(picked.length, room)}…` : 'Uploading…')
       try {
-        const added = await uploadHomeworkFile(item.id, file)
+        const added = await uploadHomeworkFile(`${base}/files`, file)
         setFiles((prev) => [...prev, added])
       } catch (e) {
         push(errorText(e, `Could not upload ${file.name}.`), 'err')
@@ -108,6 +109,7 @@ function HomeworkCard({ item, onChange }: { item: HomeworkItem; onChange: () => 
       {item.description && (
         <p className="font-ui text-muted mt-2 text-[13px] leading-relaxed break-words whitespace-pre-line">{item.description}</p>
       )}
+      <HomeworkMaterials materials={item.materials} base={base} />
 
       {sub?.feedback && (
         <div

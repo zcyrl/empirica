@@ -10,6 +10,11 @@
 - Homework due "today" is no longer shown as overdue during that day.
 - Files are private to the student and the course teacher. They are included in the account data export and erased with the account.
 
+### Homework files and links
+
+- Assigning homework now takes a file or a link: up to 5 files (PDF, Word or photos, 10 MB each) and 5 web links. Students open them from the homework.
+- Assistants can set homework in the courses they help with, and edit what they set. The teacher is notified. Only the teacher can delete homework.
+
 ### Course assistants
 
 - New **Assistant** role. In Users, an admin gives an account the role and picks the courses it helps with; the teacher is notified.

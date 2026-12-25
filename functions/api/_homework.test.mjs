@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import {
-  COMPLETE_SQL, DOCX_MIME, ENSURE_DRAFT_SQL, FILE_READY_SQL, HOMEWORK_LIMITS, HOMEWORK_SCHEMA, RECOUNT_STORAGE_SQL,
-  REMOVE_FILE_SQL, RESERVE_FILE_SQL, REVIEW_SQL, SUBMIT_SQL, TAKE_BACK_SQL, USAGE_SQL,
-  cleanFileName, cleanLongText, parseDueAt, reserveError, sniffHomeworkFile,
+  ADD_LINKS_SQL, CLEAR_LINKS_SQL, COMPLETE_SQL, DOCX_MIME, ENSURE_DRAFT_SQL, FILE_READY_SQL, HOMEWORK_LIMITS, HOMEWORK_SCHEMA, MATERIALS_SQL, RECOUNT_STORAGE_SQL,
+  REMOVE_FILE_SQL, RESERVE_FILE_SQL, RESERVE_MATERIAL_SQL, REVIEW_SQL, SUBMIT_SQL, TAKE_BACK_SQL, USAGE_SQL,
+  cleanFileName, cleanLongText, parseDueAt, parseLinks, reserveError, sniffHomeworkFile,
 } from './_homework-rules.js'
 
 const NOW = 1_800_000_000_000
@@ -120,10 +120,56 @@ test('names, text and dates are cleaned', () => {
   assert.equal(parseDueAt('tomorrow'), undefined)
 })
 
+test('worksheets share the storage limits with hand-ins', () => {
+  const d = db()
+  const L = { materialFiles: 2, materialBytes: 100, teacherBytes: 150, platformBytes: 160 }
+  const attach = (id, size, hw = 1) => {
+    const ok = run(d, RESERVE_MATERIAL_SQL, hw, id, `${id}.pdf`, 'application/pdf', size, NOW, L.materialFiles, L.materialBytes, L.teacherBytes, L.platformBytes)
+    run(d, RECOUNT_STORAGE_SQL, hw)
+    return ok
+  }
+  assert.equal(attach('a', 60), 1)
+  assert.equal(attach('b', 41), 0, 'homework total')
+  assert.equal(attach('b', 10), 1)
+  assert.equal(attach('c', 10), 0, 'file count')
+  assert.equal(attach('x', 1, 99), 0, 'no such homework')
+  draft(d)
+  reserve(d, 'f1', 50)
+  assert.equal(d.prepare('SELECT bytes FROM homework_storage WHERE homework_id = 1').get().bytes, 120, 'files and worksheets are counted together')
+  assert.equal(attach('d', 31, 2), 0, 'teacher limit counts students’ files')
+  assert.equal(attach('e', 41, 3), 0, 'platform limit')
+  assert.equal(attach('e', 40, 3), 1)
+  assert.equal(d.prepare(MATERIALS_SQL).all('[1,3]').length, 0, 'an unfinished upload is never listed')
+})
+
+test('links are replaced as a set and keep their order', () => {
+  const d = db()
+  run(d, RESERVE_MATERIAL_SQL, 1, 'file', 'w.pdf', 'application/pdf', 5, NOW, 5, 100, 100, 100)
+  d.exec('UPDATE homework_materials SET ready = 1')
+  const save = (links) => {
+    run(d, CLEAR_LINKS_SQL, 1)
+    run(d, ADD_LINKS_SQL, 1, JSON.stringify(parseLinks(links)), NOW)
+    return d.prepare(MATERIALS_SQL).all('[1]').map((m) => m.url)
+  }
+  assert.deepEqual(save(['z.com/1', 'a.com/2']), [null, 'https://z.com/1', 'https://a.com/2'])
+  assert.deepEqual(save(['b.com/3']), [null, 'https://b.com/3'], 'the file stays')
+  assert.deepEqual(save([]), [null])
+  assert.match(d.prepare('SELECT id FROM homework_materials').get().id, /./)
+})
+
+test('only real web links are accepted', () => {
+  assert.deepEqual(parseLinks([' www.drive.google.com/file?a=1&b=2 ', 'https://www.drive.google.com/file?a=1&b=2']),
+    [{ name: 'drive.google.com', url: 'https://www.drive.google.com/file?a=1&b=2' }], 'tidied, repeats dropped')
+  for (const bad of ['javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'data:text/html,x', 'file:///etc/passwd', 'https://bank.com@evil.com', 'homework', '', 'https://', `https://a.com/${'x'.repeat(2000)}`, 5, null])
+    assert.equal(parseLinks([bad]), null, String(bad).slice(0, 40))
+  assert.equal(parseLinks(['a.com', 'b.com', 'c.com', 'd.com', 'e.com', 'f.com']), null, 'too many')
+  assert.equal(parseLinks('a.com'), null)
+})
+
 test('schema.sql, the migration and the code create the same tables', () => {
   const shape = (d) => {
     const out = {}
-    for (const t of ['homework_completions', 'homework_submissions', 'homework_files', 'homework_storage'])
+    for (const t of ['homework_completions', 'homework_submissions', 'homework_files', 'homework_materials', 'homework_storage'])
       out[t] = d.prepare(`SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info('${t}')`).all().map((r) => ({ ...r }))
     return out
   }
@@ -135,6 +181,7 @@ test('schema.sql, the migration and the code create the same tables', () => {
   const migrated = new DatabaseSync(':memory:')
   migrated.exec('CREATE TABLE enrollments (course_id INTEGER)')
   migrated.exec(read('migrations/2026-12-25-homework-submissions.sql'))
+  migrated.exec(read('migrations/2026-12-25-homework-materials.sql'))
   assert.deepEqual(shape(migrated), shape(code))
   assert.equal(run(code, COMPLETE_SQL, 'u1', 1, NOW), 1)
 })

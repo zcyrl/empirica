@@ -39,7 +39,7 @@ export const COURSE_SQL = `SELECT c.id, c.name, c.teacher_id, t.user_id AS teach
   FROM ${ASSISTED} WHERE a.user_id = ?1 AND c.id = ?2`
 
 /** ?1 assistant, ?2 homework */
-export const HOMEWORK_COURSE_SQL = `SELECT c.id, c.teacher_id
+export const HOMEWORK_COURSE_SQL = `SELECT c.id, c.teacher_id, h.teacher_id = a.user_id AS mine
   FROM ${ASSISTED} JOIN homework h ON h.course_id = c.id WHERE a.user_id = ?1 AND h.id = ?2`
 
 /** No email, phone or payment details: those stay with the teacher. ?1 assistant */
@@ -54,7 +54,7 @@ export const STUDENTS_SQL = `SELECT u.id, u.display_name, u.first_name, u.last_n
   WHERE a.user_id = ?1 ORDER BY e.created_at DESC LIMIT 2000`
 
 /** ?1 assistant */
-export const HOMEWORK_SQL = `SELECT h.id, h.title, h.description, h.due_at, h.created_at, c.id AS course_id,
+export const HOMEWORK_SQL = `SELECT h.id, h.title, h.description, h.due_at, h.created_at, h.teacher_id = a.user_id AS mine, c.id AS course_id,
     c.name AS course_name, t.name AS teacher_name,
     (SELECT COUNT(*) FROM enrollments e WHERE e.course_id = c.id) AS students,
     (SELECT COUNT(*) FROM homework_submissions s WHERE s.homework_id = h.id AND s.status = 'submitted') AS to_mark,

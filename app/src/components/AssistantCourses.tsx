@@ -52,7 +52,7 @@ export default function AssistantCourses({
     <div className="border-border bg-surface-2/40 font-ui border-t px-4 py-3">
       <p className="text-[13px] font-semibold">Courses this assistant helps with</p>
       <p className="text-muted mt-0.5 text-[12px]">
-        They can see enrolled students, mark homework and schedule sessions there. They never see payments or contact details.
+        They can see enrolled students, set and mark homework, and schedule sessions there. They never see payments or contact details.
       </p>
       <div className="mt-2 max-h-64 overflow-y-auto">
         {picked === null ? (

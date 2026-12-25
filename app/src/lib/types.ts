@@ -109,6 +109,11 @@ export interface HomeworkFile {
   size: number
 }
 
+/** Set with the homework: a stored file, or a link when `url` is there. */
+export interface HomeworkMaterial extends HomeworkFile {
+  url: string | null
+}
+
 export interface HomeworkSubmission {
   status: 'draft' | 'submitted' | 'returned' | 'graded'
   answer: string | null
@@ -139,6 +144,7 @@ export interface HomeworkItem {
   description: string | null
   dueAt: number | null
   createdAt: number
+  materials?: HomeworkMaterial[]
   completed?: boolean
   completedAt?: number | null
   /** Student list only. */
@@ -148,6 +154,8 @@ export interface HomeworkItem {
   toMark?: number
   graded?: number
   bytes?: number
+  /** Assistant list only: set by this assistant, so they may edit it. */
+  mine?: boolean
 }
 
 export interface HistoryRow {

@@ -3,6 +3,8 @@ import type { HomeworkFile } from './types'
 
 /** Keep in sync with HOMEWORK_LIMITS in functions/api/_homework-rules.js. */
 export const MAX_FILES = 10
+export const MAX_MATERIAL_FILES = 5
+export const MAX_MATERIAL_LINKS = 5
 export const MAX_FILE_BYTES = 10_000_000
 export const ANSWER_MAX_CHARS = 5_000
 export const FILE_ACCEPT = '.pdf,.docx,image/jpeg,image/png,image/webp'
@@ -31,6 +33,20 @@ export const formatDay = (ts: number) =>
 export const formatMoment = (ts: number) =>
   new Date(ts).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
 
+/** A usable web address, adding https:// when it was left out; null if it is not one. */
+export function normalizeLink(raw: string): string | null {
+  const text = raw.trim()
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(text) ? text : `https://${text}`)
+    const ok = ['https:', 'http:'].includes(url.protocol) && url.hostname.includes('.') && !url.username && !url.password
+    return ok && !/\s/.test(text) ? url.href : null
+  } catch {
+    return null
+  }
+}
+
+export const shortLink = (url: string) => url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')
+
 /**
  * Shrink a phone photo (often 4–8 MB) to a readable few hundred KB before it is
  * uploaded. Falls back to the original if the browser cannot decode it.
@@ -57,13 +73,14 @@ async function shrinkPhoto(file: File): Promise<Blob> {
   }
 }
 
-export async function uploadHomeworkFile(homeworkId: number, file: File): Promise<HomeworkFile> {
+/** @param url where the file belongs, e.g. `/api/me/homework/12/files` */
+export async function uploadHomeworkFile(url: string, file: File): Promise<HomeworkFile> {
   const isPhoto = file.type.startsWith('image/')
   const body = isPhoto ? await shrinkPhoto(file) : file
   if (body.size > MAX_FILE_BYTES)
     throw new Error(`${file.name} is ${formatBytes(body.size)}. Each file can be up to ${formatBytes(MAX_FILE_BYTES)}.`)
   const name = body === file ? file.name : `${file.name.replace(/\.[^.]+$/, '')}.jpg`
-  return api<HomeworkFile>(`/api/me/homework/${homeworkId}/files?name=${encodeURIComponent(name)}`, {
+  return api<HomeworkFile>(`${url}?name=${encodeURIComponent(name)}`, {
     method: 'POST',
     headers: { 'content-type': 'application/octet-stream' },
     body,
