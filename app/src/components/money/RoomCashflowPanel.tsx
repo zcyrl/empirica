@@ -4,6 +4,7 @@ import {
   Cloud,
   Database,
   Eye,
+  HardDrive,
   Mail,
   Radio,
   Receipt,
@@ -11,6 +12,7 @@ import {
   TrendingUp,
 } from 'lucide-react'
 import { cn } from '../../lib/cn'
+import { formatBytes } from '../../lib/homework'
 import { useToastStore } from '../../store/toastStore'
 import InstaPayScreenshotsModal from './InstaPayScreenshotsModal'
 import { money, moneyApi } from './format'
@@ -126,6 +128,16 @@ interface TelemetryResponse {
       actualBillUsd: number
       paidRateEquivalentUsd: number
     }
+    fileStorage?: {
+      label: string
+      note: string
+      boardBytes: number
+      noteBytes: number
+      homeworkBytes: number
+      usedBytes: number
+      freeBytes: number
+    }
+    database?: { label: string; note: string; usedBytes: number; freeBytes: number }
     /** Missing on servers deployed before board voice moved to Cloudflare. */
     cloudflareRealtime?: {
       label: string
@@ -155,6 +167,9 @@ interface TelemetryResponse {
   }
   teachers: TelemetryTeacher[]
 }
+
+const storagePct = (s: { usedBytes: number; freeBytes: number }) =>
+  Math.min(100, Math.round((s.usedBytes / s.freeBytes) * 1000) / 10)
 
 const egpFmt = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 2 })
 const fmtEgp = (val: number) => `EGP ${egpFmt.format(val)}`
@@ -475,6 +490,28 @@ const RoomCashflowPanel = memo(function RoomCashflowPanel({
             }
             tone={freeVsPaid.r2.withinFreeLimit ? 'good' : 'warn'}
           />
+          {freeVsPaid.fileStorage && (
+            <PoolMeter
+              icon={<HardDrive size={13} className="text-emerald-500" />}
+              title={freeVsPaid.fileStorage.label}
+              subtitle={freeVsPaid.fileStorage.note}
+              pct={storagePct(freeVsPaid.fileStorage)}
+              footerLeft={`${formatBytes(freeVsPaid.fileStorage.usedBytes)} / ${formatBytes(freeVsPaid.fileStorage.freeBytes)}`}
+              footerRight={`Homework ${formatBytes(freeVsPaid.fileStorage.homeworkBytes)}`}
+              tone={storagePct(freeVsPaid.fileStorage) < 80 ? 'good' : 'warn'}
+            />
+          )}
+          {freeVsPaid.database && (
+            <PoolMeter
+              icon={<HardDrive size={13} className="text-emerald-500" />}
+              title={freeVsPaid.database.label}
+              subtitle={freeVsPaid.database.note}
+              pct={storagePct(freeVsPaid.database)}
+              footerLeft={`${formatBytes(freeVsPaid.database.usedBytes)} / ${formatBytes(freeVsPaid.database.freeBytes)}`}
+              footerRight={storagePct(freeVsPaid.database) < 80 ? 'Plenty of room' : 'Nearly full'}
+              tone={storagePct(freeVsPaid.database) < 80 ? 'good' : 'warn'}
+            />
+          )}
           {freeVsPaid.cloudflareRealtime && (
             <PoolMeter
               icon={<Database size={13} className="text-sky-500" />}

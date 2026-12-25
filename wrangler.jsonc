@@ -15,7 +15,8 @@
     "bindings": [
       { "name": "BOARD", "class_name": "BoardRoom", "script_name": "empirica-board" },
       { "name": "LIVE", "class_name": "LiveRoom", "script_name": "empirica-board" },
-      { "name": "NOTES", "class_name": "NotesRoom", "script_name": "empirica-board" }
+      { "name": "NOTES", "class_name": "NotesRoom", "script_name": "empirica-board" },
+      { "name": "HOMEWORK", "class_name": "HomeworkRoom", "script_name": "empirica-board" }
     ]
   },
   // Hosted HLS video is optional. Enable R2 in the Cloudflare dashboard,

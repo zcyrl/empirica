@@ -1,17 +1,14 @@
 name: Test and deploy
 
-# Every push to main is tested, then deployed to Cloudflare:
+# Every pull request is tested. Every push to main is tested, then deployed to Cloudflare:
 # the board worker, the scheduled jobs worker, then the Pages site.
 # Nothing deploys if a test, type check or build fails.
 
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
-
-concurrency:
-  group: production-deploy
-  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -41,10 +38,16 @@ jobs:
         with:
           name: dist
           path: dist
+          # dist/.well-known/security.txt is in a dot-folder, skipped by default.
+          include-hidden-files: true
           retention-days: 3
 
   deploy:
     needs: test
+    if: github.event_name != 'pull_request'
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production

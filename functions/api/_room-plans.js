@@ -87,6 +87,18 @@ export const FREE_POOL_LIMITS = {
     freeClassAPerMonth: 1_000_000,
     note: 'First 10 GB/month + 10M reads + 1M writes are $0 every month.',
   },
+  /** Workers Free: shared by boards, live rooms, saved notes and homework files. */
+  durableObjectStorage: {
+    label: 'File storage (Durable Objects)',
+    freeBytes: 5_000_000_000,
+    note: 'Boards, saved notes and homework files share 5 GB on the free plan. Uploads fail when it is full.',
+  },
+  /** Workers Free caps ONE database at 500 MB; the 5 GB figure is per account. */
+  d1Database: {
+    label: 'Database (D1)',
+    freeBytes: 500_000_000,
+    note: 'Accounts, courses and payment screenshots share 500 MB on the free plan. Every write, including sign-in, fails when it is full.',
+  },
   cloudflareRealtime: {
     label: 'Cloudflare Realtime (Board Voice/Camera)',
     freeEgressGbPerMonth: 1_000,

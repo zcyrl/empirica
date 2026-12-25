@@ -7,47 +7,50 @@ import Splash from './components/Splash'
 import TeacherInstapayGate from './components/InstapaySetup'
 import { useAuthStore } from './store/authStore'
 import { useThemeStore } from './store/themeStore'
-import { Suspense, lazy, useEffect, type ReactNode } from 'react'
+import { Suspense, useEffect, type ReactNode } from 'react'
+import { lazyPage } from './lib/lazyPage'
 
 import LoginPage from './pages/LoginPage'
 import SignupPage from './pages/SignupPage'
 import ResetPasswordPage from './pages/ResetPasswordPage'
 import Dashboard from './pages/Dashboard'
-import Courses from './pages/Courses'
-import ManageCourses from './pages/ManageCourses'
-import PayPage from './pages/Pay'
-import StudentLiveSessions from './pages/StudentLiveSessions'
-import Homework from './pages/Homework'
-import History from './pages/History'
-import ProfilePage from './pages/ProfilePage'
-import FeedbackPage from './pages/FeedbackPage'
-import RequestsPage from './pages/RequestsPage'
-import TeacherRoom from './pages/teacher/Room'
-import TeacherRoomPay from './pages/teacher/RoomPay'
-import TeacherLiveSessions from './pages/teacher/LiveSessions'
-import NotePreview from './pages/teacher/NotePreview'
-import UsersPage from './pages/UsersPage'
-import TeacherOverview from './pages/teacher/Overview'
-import TeacherLessons from './pages/teacher/Lessons'
-import TeacherHomework from './pages/teacher/Homework'
-import TeacherStudents from './pages/teacher/Students'
-import TeacherPayments from './pages/teacher/Payments'
-import TeacherHistory from './pages/teacher/History'
-import Therapy from './pages/Therapy'
-import TherapyOverview from './pages/therapy/Overview'
-import TherapyRequests from './pages/therapy/Requests'
-import TherapySessions from './pages/therapy/Sessions'
-import TherapyHistory from './pages/therapy/History'
-import LessonPlayer from './pages/LessonPlayer'
+
+// Every page but sign-in and the dashboard is fetched when it is first opened.
+const Courses = lazyPage(() => import('./pages/Courses'))
+const ManageCourses = lazyPage(() => import('./pages/ManageCourses'))
+const PayPage = lazyPage(() => import('./pages/Pay'))
+const StudentLiveSessions = lazyPage(() => import('./pages/StudentLiveSessions'))
+const Homework = lazyPage(() => import('./pages/Homework'))
+const History = lazyPage(() => import('./pages/History'))
+const ProfilePage = lazyPage(() => import('./pages/ProfilePage'))
+const FeedbackPage = lazyPage(() => import('./pages/FeedbackPage'))
+const RequestsPage = lazyPage(() => import('./pages/RequestsPage'))
+const TeacherRoom = lazyPage(() => import('./pages/teacher/Room'))
+const TeacherRoomPay = lazyPage(() => import('./pages/teacher/RoomPay'))
+const TeacherLiveSessions = lazyPage(() => import('./pages/teacher/LiveSessions'))
+const NotePreview = lazyPage(() => import('./pages/teacher/NotePreview'))
+const UsersPage = lazyPage(() => import('./pages/UsersPage'))
+const TeacherOverview = lazyPage(() => import('./pages/teacher/Overview'))
+const TeacherLessons = lazyPage(() => import('./pages/teacher/Lessons'))
+const TeacherHomework = lazyPage(() => import('./pages/teacher/Homework'))
+const TeacherStudents = lazyPage(() => import('./pages/teacher/Students'))
+const TeacherPayments = lazyPage(() => import('./pages/teacher/Payments'))
+const TeacherHistory = lazyPage(() => import('./pages/teacher/History'))
+const Therapy = lazyPage(() => import('./pages/Therapy'))
+const TherapyOverview = lazyPage(() => import('./pages/therapy/Overview'))
+const TherapyRequests = lazyPage(() => import('./pages/therapy/Requests'))
+const TherapySessions = lazyPage(() => import('./pages/therapy/Sessions'))
+const TherapyHistory = lazyPage(() => import('./pages/therapy/History'))
+const LessonPlayer = lazyPage(() => import('./pages/LessonPlayer'))
 
 // LiveKit is heavy; keep it out of the main bundle until someone opens a class.
-const TeacherLiveRoom = lazy(() => import('./components/live/TeacherLiveRoom'))
-const StudentLiveRoom = lazy(() => import('./components/live/StudentLiveRoom'))
+const TeacherLiveRoom = lazyPage(() => import('./components/live/TeacherLiveRoom'))
+const StudentLiveRoom = lazyPage(() => import('./components/live/StudentLiveRoom'))
 // The writing board (and pdf.js, loaded on demand inside it) is its own chunk too.
-const BoardRoom = lazy(() => import('./pages/BoardRoom'))
-const ExternalClassRoom = lazy(() => import('./pages/ExternalClassRoom'))
+const BoardRoom = lazyPage(() => import('./pages/BoardRoom'))
+const ExternalClassRoom = lazyPage(() => import('./pages/ExternalClassRoom'))
 // Admin money dashboard: its own chunk, only loaded by admins.
-const MoneyPage = lazy(() => import('./pages/admin/Money'))
+const MoneyPage = lazyPage(() => import('./pages/admin/Money'))
 
 function GuestOnly({ children }: { children: ReactNode }) {
   const status = useAuthStore((s) => s.status)
@@ -108,7 +111,9 @@ function AppLayout() {
       <MobileNav />
       <TeacherInstapayGate />
       <main className="w-full min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 py-4 pb-[calc(6rem+env(safe-area-inset-bottom))] sm:px-6 md:px-8 md:py-7 md:pb-8">
-        <Outlet />
+        <Suspense fallback={<Splash />}>
+          <Outlet />
+        </Suspense>
       </main>
     </div>
   )

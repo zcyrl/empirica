@@ -3,7 +3,8 @@
  *
  * No public route: this worker only runs on the daily cron
  * (`0 6 * * *`). It sends installment reminders that the lazy in-app scan may
- * have missed, and purges payment screenshots 12 months after confirmation.
+ * have missed, purges payment screenshots 12 months after confirmation, and
+ * removes expired sessions, links, codes and rate-limit counters.
  *
  * Deploy:  npm run jobs:deploy
  * Locally: npm run jobs:dev
@@ -18,6 +19,7 @@ import {
   purgeConfirmedProofs,
   scanPaymentReminders,
 } from '../../functions/api/_payment-reminders.js'
+import { purgeExpiredRows } from '../../functions/api/_cleanup.js'
 
 export default {
   async scheduled(_event, env, ctx) {
@@ -32,6 +34,7 @@ export default {
         } catch (err) {
           console.error('daily payments job failed:', err)
         }
+        console.log(`daily cleanup: ${await purgeExpiredRows(env)} expired rows removed`)
       })(),
     )
   },

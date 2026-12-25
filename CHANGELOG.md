@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased — 2026-12-25
+
+### Homework hand-in and marking
+
+- Students can hand in homework: photos, PDF or Word files, a written answer, or both. Phone photos are shrunk before upload. Work can be taken back and changed until it is marked, and late work is labelled.
+- Teachers open a homework to see who has and has not handed in, view the files, give a mark and feedback, or ask for it again. Students are notified when homework is set and when it is marked.
+- Teachers can now edit and delete homework. Deleting it also erases the files students handed in.
+- Homework due "today" is no longer shown as overdue during that day.
+- Files are private to the student and the course teacher. They are included in the account data export and erased with the account.
+
+### Storage
+
+- Homework files are stored on the free Durable Object plan, with limits per file, submission, teacher and platform. Teachers see how much space they use, and admins see file storage and database use on Cashflow.
+- Each teacher's notes Library is limited to 500 MB.
+- Expired sessions, links, codes and rate-limit counters are removed daily.
+
+### Speed and reliability
+
+- Pages load on demand: the first download is about 70% smaller. A tab left open during an update reloads itself instead of breaking.
+- Unknown addresses show a proper "page not found" page, and `security.txt` is published again.
+
 ## Unreleased — 2026-12-18
 
 ### Course notes Library

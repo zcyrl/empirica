@@ -74,6 +74,8 @@ const MAX_PAGES = 800
 const MAX_STROKES = 50_000
 const MAX_ASSET_BYTES = 2_000_000
 const MAX_BODY_BYTES = 14_000_000
+/** Per-teacher library cap. All teachers share one free 5 GB pool, and one object stops at 1 GB. */
+const MAX_LIBRARY_BYTES = 500 * 1024 * 1024
 
 const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n)
 
@@ -342,6 +344,13 @@ export class NotesRoom extends DurableObject<NotesEnv> {
         return Response.json({ error: 'Page image is too large.' }, { status: 413 })
       const digest = await crypto.subtle.digest('SHA-256', buf)
       const hash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+      const used = this.sql.exec<{ b: number }>(`SELECT COALESCE(SUM(size), 0) AS b FROM assets`).one().b
+      const known = this.sql.exec(`SELECT 1 FROM assets WHERE hash = ?`, hash).toArray().length > 0
+      if (!known && used + buf.byteLength > MAX_LIBRARY_BYTES)
+        return Response.json(
+          { error: 'Your notes library is full (500 MB). Delete notes you no longer need, then try again.' },
+          { status: 413 },
+        )
       const cur = this.sql.exec(
         `INSERT OR IGNORE INTO assets (hash, mime, size, data, created) VALUES (?, ?, ?, ?, ?)`,
         hash,

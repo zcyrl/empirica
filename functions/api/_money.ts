@@ -14,6 +14,8 @@
  */
 
 import { liveKitConfig, livekitRoomApi, type Env } from './[[route]]'
+import { ensureHomeworkSchema } from './_homework'
+import { notesStub } from './_notes'
 import {
   FREE_POOL_LIMITS,
   INFRA_UNIT_RATES,
@@ -529,6 +531,36 @@ function parseAmount(v: unknown): number | null {
 }
 
 /* ───────────────────────────── handler ───────────────────────────── */
+
+/** Bytes in each free storage pool (admin usage meters). */
+async function platformStorage(env: Env) {
+  await ensureHomeworkSchema(env)
+  const res = await env.DB.prepare(
+    `SELECT (SELECT COALESCE(SUM(board_bytes), 0) FROM teacher_sessions) AS boards,
+            (SELECT COALESCE(SUM(bytes), 0) FROM homework_storage) AS homework`,
+  ).all<{ boards: number; homework: number }>()
+  let noteBytes = 0
+  if (env.NOTES) {
+    const { results } = await env.DB.prepare('SELECT id FROM teachers ORDER BY id LIMIT 200').all<{ id: number }>()
+    const sizes = await Promise.all(
+      (results || []).map(async ({ id }) => {
+        try {
+          const info = await notesStub(env, id).fetch('https://notes/info')
+          return info.ok ? Number(((await info.json()) as { bytes?: number }).bytes) || 0 : 0
+        } catch {
+          return 0
+        }
+      }),
+    )
+    noteBytes = sizes.reduce((a, b) => a + b, 0)
+  }
+  return {
+    boardBytes: res.results[0]?.boards ?? 0,
+    homeworkBytes: res.results[0]?.homework ?? 0,
+    noteBytes,
+    databaseBytes: Number(res.meta.size_after ?? 0),
+  }
+}
 
 export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
   const { request, env, method, user, json } = ctx
@@ -1379,6 +1411,8 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
       },
     )
 
+    const storage = await platformStorage(env)
+
     const monthLkMins = Math.round(((monthUsageRows?.psec ?? 0) / 60) * 10) / 10
     const monthLkGb = Number(((monthUsageRows?.bytes ?? 0) / (1024 * 1024 * 1024)).toFixed(3))
     const monthR2Gb = Number(totals.storageGb.toFixed(3))
@@ -1492,6 +1526,21 @@ export async function handleAdminMoney(ctx: MoneyCtx): Promise<Response> {
           withinFreeLimit: monthR2Gb <= FREE_POOL_LIMITS.r2.freeStorageGbMonth,
           actualBillUsd: Number(r2ActualBillUsd.toFixed(2)),
           paidRateEquivalentUsd: Number((monthR2Gb * INFRA_UNIT_RATES.r2StoragePerGbMonthUsd).toFixed(2)),
+        },
+        fileStorage: {
+          label: FREE_POOL_LIMITS.durableObjectStorage.label,
+          note: FREE_POOL_LIMITS.durableObjectStorage.note,
+          boardBytes: storage.boardBytes,
+          noteBytes: storage.noteBytes,
+          homeworkBytes: storage.homeworkBytes,
+          usedBytes: storage.boardBytes + storage.noteBytes + storage.homeworkBytes,
+          freeBytes: FREE_POOL_LIMITS.durableObjectStorage.freeBytes,
+        },
+        database: {
+          label: FREE_POOL_LIMITS.d1Database.label,
+          note: FREE_POOL_LIMITS.d1Database.note,
+          usedBytes: storage.databaseBytes,
+          freeBytes: FREE_POOL_LIMITS.d1Database.freeBytes,
         },
         cloudflareRealtime: {
           label: rtPool.label,

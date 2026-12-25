@@ -8,7 +8,7 @@ Empirica is a learning platform for IGCSE and national-curriculum teachers and s
 
 ## What the platform does
 
-- Students browse courses, enroll, follow lessons, review homework assignments, and track progress.
+- Students browse courses, enroll, follow lessons, hand in homework (photos, PDF, Word or a written answer), see marks and feedback, and track progress.
 - Teachers manage courses, lessons, students, live sessions, and their own room plan.
 - Admins manage accounts, roles, teacher room plans, course-to-teacher assignment, feedback, and email announcements. Banned accounts are removed automatically after 90 days and can be deleted permanently sooner.
 - Therapists review private session requests, confirm dates and prices, and release Google Meet links after payment.

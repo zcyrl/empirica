@@ -102,6 +102,32 @@ export interface LessonRow {
   done?: boolean
 }
 
+export interface HomeworkFile {
+  id: string
+  name: string
+  mime: string
+  size: number
+}
+
+export interface HomeworkSubmission {
+  status: 'draft' | 'submitted' | 'returned' | 'graded'
+  answer: string | null
+  submittedAt: number | null
+  late: boolean
+  mark: string | null
+  feedback: string | null
+  reviewedAt: number | null
+  files: HomeworkFile[]
+}
+
+/** One student's row on the teacher's marking page. */
+export interface HomeworkStudent {
+  userId: string
+  name: string
+  code: string | null
+  submission: HomeworkSubmission | null
+}
+
 export interface HomeworkItem {
   id: number
   courseId: number
@@ -113,6 +139,13 @@ export interface HomeworkItem {
   createdAt: number
   completed?: boolean
   completedAt?: number | null
+  /** Student list only. */
+  submission?: HomeworkSubmission | null
+  /** Teacher list only. */
+  studentCount?: number
+  toMark?: number
+  graded?: number
+  bytes?: number
 }
 
 export interface HistoryRow {

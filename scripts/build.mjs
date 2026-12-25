@@ -17,6 +17,7 @@ mkdirSync(dist, { recursive: true })
 // 1. Landing page (static) + security headers
 for (const item of [
   'index.html',
+  '404.html',
   'css',
   'js',
   'img',

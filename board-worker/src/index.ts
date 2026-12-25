@@ -62,6 +62,7 @@ import { BoardMedia, MEDIA_SCHEMA, type MediaEnv, type SqlLike } from './media'
 import { LiveRoomCore, type LiveOpResult, type SocketAtt } from './live'
 import { ChatCore } from './chat'
 export { NotesRoom } from './notes'
+export { HomeworkRoom } from './homework'
 
 export interface Env extends MediaEnv {
   BOARD: DurableObjectNamespace<BoardRoom>

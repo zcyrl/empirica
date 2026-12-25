@@ -120,11 +120,17 @@ Board sessions have **two separate cost pieces**:
 ---
 
 ### 2.4 Database (Cloudflare D1) & Payment Proof Screenshots
-- **Free Tier:** **5 GB storage**, **5M row reads/day** (~150M/mo), **100k row writes/day** (~3M/mo).
+- **Free Tier:** **500 MB per database** (5 GB is the total across all databases on the account), **5M row reads/day** (~150M/mo), **100k row writes/day** (~3M/mo).
 - **Workers Paid (`$5/mo`):** **5 GB included** (`$0.75/GB` extra), **25B reads/mo**, **50M writes/mo**.
 - **Watch out for `payment_proofs`:** InstaPay screenshots are resized in the browser to `≤ 1.5 MB` (typically `150–350 KB` compressed JPEG/WebP) and stored in D1 for **12 months** before `jobs-worker` auto-purges them.
-  - At `250 KB` average per screenshot, **1,000 payment proofs = ~250 MB** (`5%` of the free 5 GB D1 limit).
-  - **Capacity:** D1's free 5 GB easily holds **~15,000–18,000 active payment proofs** plus all users, courses, lessons, and ledger rows.
+  - At `250 KB` average per screenshot, **1,000 payment proofs = ~250 MB** (`50%` of the free 500 MB database).
+  - **Capacity:** about **1,500 active payment proofs** plus users, courses, lessons, and ledger rows. The admin Cashflow page shows how full the database is; plan the move to Workers Paid (or R2 for proofs) at 80%.
+- `jobs-worker` also removes expired sessions, sign-in links, codes and old rate-limit rows every day.
+
+#### Homework files, notes and boards (Durable Object storage)
+- **Free Tier:** **5 GB for the whole account**, no payment card needed. Boards, the notes Library and homework files share it. (R2 has 10 GB free but needs a payment method on the account.)
+- **Homework limits:** 10 MB per file, 10 files and 25 MB per submission, 500 MB per teacher, 2 GB for the platform (`HOMEWORK_LIMITS` in `functions/api/_homework-rules.js`). Photos are shrunk in the browser, typically to 0.3–0.8 MB, so 2 GB holds roughly **2,500–6,500 photo pages**.
+- Deleting a homework erases its files at once and frees the space.
 
 ---
 

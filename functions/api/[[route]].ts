@@ -16,6 +16,14 @@ import { levelSegment, retitleStudentCode, studentCodeForId } from './_student-i
 import { verifyTurnstile } from './_turnstile.js'
 import { boardDoBytes, boardStub, handleBoardRoute, isBoardAssetUpload, isBoardMediaCall, isLiveMediaCall } from './_board'
 import { fetchNote, handleNotesRoute } from './_notes'
+import {
+  deleteCourseHomework,
+  deleteUserHomework,
+  exportUserHomework,
+  handleStudentHomework,
+  handleTeacherHomework,
+  isHomeworkUpload,
+} from './_homework'
 import { handleLiveRoute, liveStub } from './_live'
 import {
   BOARD_INVITE_TTL_MS,
@@ -127,6 +135,8 @@ export interface Env {
   BOARD?: DurableObjectNamespace
   /* Saved course notes Durable Object (NotesRoom in the same worker). */
   NOTES?: DurableObjectNamespace
+  /* Files students hand in (HomeworkRoom in the same worker). */
+  HOMEWORK?: DurableObjectNamespace
   /* Board voice/camera: "cloudflare" (Realtime SFU, default) or "livekit".
      The Realtime secrets live on the board worker, not here. */
   BOARD_MEDIA_PROVIDER?: string
@@ -1370,7 +1380,7 @@ async function resolveUser(env: Env, request: Request): Promise<UserRow | null> 
 
   // Expired bans are removed lazily even if the account still has a session.
   if (row.banned === 1 && row.banned_at && row.banned_at < Date.now() - BAN_RETENTION_MS) {
-    await deleteUserPermanently(env, row)
+    await deleteUserPermanently(env, row).catch((err) => console.error('expired ban purge failed', err))
     return null
   }
 
@@ -1600,6 +1610,9 @@ const isLockdown = (env: Env) => (env.LOCKDOWN || '').trim() === '1'
 /** Permanently remove an account and its login artefacts. Teacher/therapist
  *  rooms and courses are kept but unlinked so they can be reassigned. */
 async function deleteUserPermanently(env: Env, user: { id: string; email: string }): Promise<void> {
+  // Handed-in files first: if they cannot be erased, keep the account so it can be retried.
+  if (!(await deleteUserHomework(env, user.id)))
+    throw new HttpError(502, 'Could not erase the stored homework files. Nothing was deleted; please try again.')
   await env.DB.batch([
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(user.id),
     env.DB.prepare('DELETE FROM password_resets WHERE user_id = ?1').bind(user.id),
@@ -1623,6 +1636,7 @@ async function deleteUserPermanently(env: Env, user: { id: string; email: string
   await env.DB.prepare('DELETE FROM session_invite_grants WHERE user_id = ?1').bind(user.id).run().catch(() => {})
   await env.DB.prepare('DELETE FROM trusted_devices WHERE user_id = ?1').bind(user.id).run().catch(() => {})
   await env.DB.prepare('DELETE FROM login_events WHERE user_id = ?1').bind(user.id).run().catch(() => {})
+  await env.DB.prepare('DELETE FROM student_session_attendance WHERE user_id = ?1').bind(user.id).run().catch(() => {})
 }
 
 /** Lazy cleanup: called when the admin user list loads. */
@@ -1633,10 +1647,17 @@ async function purgeExpiredBans(env: Env): Promise<number> {
   )
     .bind(cutoff)
     .all<{ id: string; email: string }>()
+  let purged = 0
   for (const row of results || []) {
-    await deleteUserPermanently(env, row)
+    try {
+      await deleteUserPermanently(env, row)
+      purged++
+    } catch (err) {
+      // Retried the next time the list loads; one account must not break the page.
+      console.error('expired ban purge failed', err)
+    }
   }
-  return (results || []).length
+  return purged
 }
 
 /* ─────────────────── email verification (6-digit code) ────────── */
@@ -1970,7 +1991,7 @@ async function handleLogin(
 
   if (row.banned === 1) {
     if (row.banned_at && row.banned_at < Date.now() - BAN_RETENTION_MS) {
-      await deleteUserPermanently(env, row)
+      await deleteUserPermanently(env, row).catch((err) => console.error('expired ban purge failed', err))
       return json({ error: 'Wrong email or password.' }, 401)
     }
     return bannedResponse(env, row)
@@ -3872,13 +3893,9 @@ async function deleteCourseSafely(
   const lessons = await env.DB.prepare('SELECT storage_path FROM lessons WHERE course_id = ?1 AND storage_path IS NOT NULL')
     .bind(courseId)
     .all<{ storage_path: string }>()
-  // Created lazily by the homework feature, so it may not exist yet.
-  await env.DB.prepare('DELETE FROM homework_completions WHERE homework_id IN (SELECT id FROM homework WHERE course_id = ?1)')
-    .bind(courseId)
-    .run()
-    .catch(() => {})
+  if (!(await deleteCourseHomework(env, courseId)))
+    return { ok: false, status: 502, error: 'Could not erase the stored homework files. Please try again.' }
   await env.DB.batch([
-    env.DB.prepare('DELETE FROM homework WHERE course_id = ?1').bind(courseId),
     env.DB.prepare('DELETE FROM lesson_progress WHERE lesson_id IN (SELECT id FROM lessons WHERE course_id = ?1)').bind(courseId),
     env.DB.prepare('DELETE FROM watch_positions WHERE lesson_id IN (SELECT id FROM lessons WHERE course_id = ?1)').bind(courseId),
     env.DB.prepare('DELETE FROM lessons WHERE course_id = ?1').bind(courseId),
@@ -4288,7 +4305,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
 
     // Reject absurd bodies before parsing or touching D1.
     const declared = Number(request.headers.get('content-length') || 0)
-    if (Number.isFinite(declared) && declared > MAX_JSON_BYTES) {
+    if (Number.isFinite(declared) && declared > MAX_JSON_BYTES && !isHomeworkUpload(path, method)) {
       return json({ error: 'Request body is too large.' }, 413)
     }
 
@@ -4300,8 +4317,9 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
 
     // Shared flood guard for every mutating endpoint. Per-action limits below
     // are stricter for expensive or spam-prone operations. Board page images
-    // (one per PDF page) have their own, larger budget after authentication.
-    if (!isBoardAssetUpload(path, method) && !(await checkRate(env, `write:ip:${clientIp(request)}`, 120, 60 * 1000))) {
+    // (one per PDF page) and homework files have their own budget after
+    // authentication: a whole class may upload from one school connection.
+    if (!isBoardAssetUpload(path, method) && !isHomeworkUpload(path, method) && !(await checkRate(env, `write:ip:${clientIp(request)}`, 120, 60 * 1000))) {
       return json({ error: 'Too many requests from this connection. Please slow down.' }, 429)
     }
   }
@@ -4868,6 +4886,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       lessonProgress: progress || [],
       feedback: feedback || [],
       therapyRequests: therapyRequests || [],
+      homework: await exportUserHomework(env, user.id),
     })
   }
 
@@ -5840,6 +5859,7 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
   if (
     mutating &&
     !isBoardAssetUpload(path, method) &&
+    !isHomeworkUpload(path, method) &&
     !isBoardMediaCall(path, method) &&
     !isLiveMediaCall(path, method) &&
     !(await checkRate(env, `write:user:${user.id}`, 90, 60 * 1000))
@@ -7718,97 +7738,11 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
     )
   }
 
-  if (path === '/api/me/homework' && method === 'GET') {
-    const allowedCourses =
-      user.is_admin === 1 ? null : await accessibleCourseIds(env, user.id)
-    let completedMap = new Map<number, number>()
-    try {
-      const { results: compRows } = await env.DB.prepare(
-        'SELECT homework_id, completed_at FROM homework_completions WHERE user_id = ?1',
-      )
-        .bind(user.id)
-        .all<{ homework_id: number; completed_at: number }>()
-      for (const c of compRows || []) completedMap.set(c.homework_id, c.completed_at)
-    } catch {
-      /* table may not exist yet */
-    }
-    const { results } = await env.DB.prepare(
-      `SELECT h.id, h.title, h.description, h.due_at, h.created_at, h.course_id,
-              c.name AS course_name, t.name AS teacher_name
-       FROM homework h
-       JOIN courses c ON c.id = h.course_id
-       JOIN teachers t ON t.id = c.teacher_id
-       WHERE h.course_id IN (SELECT course_id FROM enrollments WHERE user_id = ?1)
-       ORDER BY COALESCE(h.due_at, h.created_at) ASC`,
-    )
-      .bind(user.id)
-      .all<{
-        id: number
-        title: string
-        description: string | null
-        due_at: number | null
-        created_at: number
-        course_id: number
-        course_name: string
-        teacher_name: string
-      }>()
-    return json(
-      (results || [])
-        .filter((r) => !allowedCourses || allowedCourses.has(r.course_id))
-        .map((r) => {
-          const completedAt = completedMap.get(r.id) ?? null
-          return {
-            id: r.id,
-            title: r.title,
-            description: r.description,
-            dueAt: r.due_at,
-            createdAt: r.created_at,
-            courseId: r.course_id,
-            courseName: r.course_name,
-            teacherName: r.teacher_name,
-            completed: completedAt !== null,
-            completedAt,
-          }
-        }),
-    )
-  }
-
-  const hwToggleMatch = path.match(/^\/api\/me\/homework\/(\d+)\/toggle$/)
-  if (hwToggleMatch && method === 'POST') {
-    const homeworkId = Number(hwToggleMatch[1])
-    const hw = await env.DB.prepare(
-      `SELECT h.id, h.course_id FROM homework h
-       WHERE h.id = ?1 AND h.course_id IN (SELECT course_id FROM enrollments WHERE user_id = ?2)`,
-    )
-      .bind(homeworkId, user.id)
-      .first<{ id: number; course_id: number }>()
-    if (!hw) return json({ error: 'Homework not found.' }, 404)
-    const body = await readJson<{ done?: boolean }>(request)
-    await env.DB.prepare(
-      `CREATE TABLE IF NOT EXISTS homework_completions (
-         user_id TEXT NOT NULL,
-         homework_id INTEGER NOT NULL,
-         completed_at INTEGER NOT NULL,
-         PRIMARY KEY (user_id, homework_id)
-       )`,
-    ).run()
-    const now = Date.now()
-    if (body.done === false) {
-      await env.DB.prepare(
-        'DELETE FROM homework_completions WHERE user_id = ?1 AND homework_id = ?2',
-      )
-        .bind(user.id, homeworkId)
-        .run()
-      return json({ ok: true, completed: false, completedAt: null })
-    }
-    await env.DB.prepare(
-      `INSERT INTO homework_completions (user_id, homework_id, completed_at)
-       VALUES (?1, ?2, ?3)
-       ON CONFLICT (user_id, homework_id) DO UPDATE SET completed_at = ?3`,
-    )
-      .bind(user.id, homeworkId, now)
-      .run()
-    return json({ ok: true, completed: true, completedAt: now })
+  if (path === '/api/me/homework' || path.startsWith('/api/me/homework/')) {
+    return handleStudentHomework({
+      request, env, path, method, json, clean, checkRate, background, user, courseAccessDenied,
+      notify: (...args) => createNotification(env, ...args),
+    })
   }
 
   if (path === '/api/me/tour-done' && method === 'POST') {
@@ -9009,43 +8943,11 @@ async function routeRequest(context: Parameters<PagesFunction<Env>>[0]): Promise
       })
     }
 
-    if (path === '/api/teacher/homework' && method === 'GET') {
-      const courseFilter = Number(url.searchParams.get('courseId'))
-      const filterSql = Number.isSafeInteger(courseFilter) && courseFilter > 0 ? 'AND c.id = ?2' : ''
-      const stmt = env.DB.prepare(
-        `SELECT h.id, h.title, h.description, h.due_at, h.created_at, h.course_id, c.name AS course_name
-         FROM homework h JOIN courses c ON c.id = h.course_id
-         WHERE c.teacher_id = ?1 ${filterSql} ORDER BY h.created_at DESC LIMIT 100`,
-      )
-      const { results } =
-        Number.isSafeInteger(courseFilter) && courseFilter > 0
-          ? await stmt.bind(room.id, courseFilter).all()
-          : await stmt.bind(room.id).all()
-      return json(
-        (results || []).map((r: Record<string, unknown>) => ({
-          id: r.id,
-          title: r.title,
-          description: r.description,
-          dueAt: r.due_at,
-          createdAt: r.created_at,
-          courseId: r.course_id,
-          courseName: r.course_name,
-        })),
-      )
-    }
-
-    if (path === '/api/teacher/homework' && method === 'POST') {
-      const body = await readJson<{ courseId?: number; title?: string; description?: string; dueAt?: number | null }>(request)
-      const courseId = Number(body.courseId)
-      const title = clean(body.title, 200)
-      if (!courseId || !title) return json({ error: 'Course and title are required.' }, 400)
-      if (!(await ownsCourse(env, room.id, courseId))) return json({ error: 'Not your room.' }, 403)
-      await env.DB.prepare(
-        'INSERT INTO homework (course_id, teacher_id, title, description, due_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)',
-      )
-        .bind(courseId, user.id, title, clean(body.description, 2000) || null, body.dueAt ?? null, Date.now())
-        .run()
-      return json({ ok: true })
+    if (path === '/api/teacher/homework' || path.startsWith('/api/teacher/homework/')) {
+      return handleTeacherHomework({
+        request, env, path, method, json, clean, checkRate, background, user, teacherId: room.id,
+        notify: (...args) => createNotification(env, ...args),
+      })
     }
 
     /* ---------- teacher live sessions (counted against the plan) ---------- */

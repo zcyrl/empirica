@@ -68,10 +68,3 @@ export async function checkRates(env, rules) {
   }
   return true
 }
-
-/** Remove stale fixed-window counters. Safe to call from a maintenance script. */
-export async function purgeRateLimits(env, olderThanMs = 7 * 24 * 60 * 60 * 1000) {
-  await env.DB.prepare('DELETE FROM rate_limits WHERE window_start < ?1')
-    .bind(Date.now() - olderThanMs)
-    .run()
-}
